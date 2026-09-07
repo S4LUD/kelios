@@ -1,0 +1,9 @@
+[package]
+name = "kelios-encode"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+crossbeam-channel = "0.5"
+tracing = "0.1"

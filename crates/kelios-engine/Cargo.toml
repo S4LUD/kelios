@@ -1,0 +1,16 @@
+[package]
+name = "kelios-engine"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+kelios-focus = { path = "../kelios-focus" }
+kelios-capture = { path = "../kelios-capture" }
+kelios-encode = { path = "../kelios-encode" }
+kelios-hotkeys = { path = "../kelios-hotkeys" }
+anyhow = "1"
+crossbeam-channel = "0.5"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+pollster = "0.4"
+wgpu = "25"
