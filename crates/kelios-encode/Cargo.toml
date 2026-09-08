@@ -6,4 +6,5 @@ edition = "2024"
 [dependencies]
 anyhow = "1"
 crossbeam-channel = "0.5"
+fs2 = "0.4"
 tracing = "0.1"

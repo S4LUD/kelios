@@ -8,6 +8,8 @@ kelios-focus = { path = "../kelios-focus" }
 kelios-capture = { path = "../kelios-capture" }
 kelios-encode = { path = "../kelios-encode" }
 kelios-hotkeys = { path = "../kelios-hotkeys" }
+kelios-audio = { path = "../kelios-audio" }
+kelios-cam = { path = "../kelios-cam" }
 anyhow = "1"
 crossbeam-channel = "0.5"
 tracing = "0.1"

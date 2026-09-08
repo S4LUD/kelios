@@ -21,6 +21,7 @@ use std::{
 };
 
 use kelios_engine::{start, EngineConfig, ToggleSource};
+use kelios_focus;
 
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -33,12 +34,24 @@ fn main() -> anyhow::Result<()> {
     let mut out_dir = PathBuf::from("recordings");
     let mut format = kelios_engine::OutputFormat::Mp4;
     let mut live = false;
+    let mut mic_device: Option<String> = None;
+    let mut system_device: Option<String> = None;
+    let mut camera: Option<String> = None;
+    let mut pip_corner = String::from("br");
+    let mut pip_size = String::from("m");
+    let mut cam_prefer_encoded = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--seconds" => seconds = args.next().unwrap().parse().unwrap(),
             "--fps" => fps_arg = args.next().unwrap().parse().unwrap(),
             "--out" => out_dir = PathBuf::from(args.next().unwrap()),
+            "--mic-device" => mic_device = args.next(),
+            "--system-device" => system_device = args.next(),
+            "--camera" => camera = args.next(),
+            "--cam-prefer-encoded" => cam_prefer_encoded = true,
+            "--pip-size" => pip_size = args.next().unwrap(),
+            "--pip-corner" => pip_corner = args.next().unwrap(),
             "--format" => {
                 format = match args.next().unwrap().as_str() {
                     "mp4" => kelios_engine::OutputFormat::Mp4,
@@ -80,8 +93,30 @@ fn main() -> anyhow::Result<()> {
         format,
         idle_zoomout_ms: 0, // scripted demo: keep the schedule authoritative
         transition_ms: 250.0,
-        follow_smoothing: 0.35,
+        follow_smoothing: 0.25,
         dead_zone_px: 20.0,
+        // Capture both sources; missing devices degrade to video-only.
+        audio_mic: true,
+        audio_system: true,
+        audio_mic_device: mic_device,
+        audio_system_device: system_device,
+        camera: camera.map(|c| kelios_engine::CameraConfig {
+            device_id: if c == "default" { None } else { Some(c) },
+            pip_width: match pip_size.as_str() {
+                "s" => 240,
+                "l" => 480,
+                _ => 320,
+            },
+            prefer_encoded: cam_prefer_encoded,
+            position: match pip_corner.as_str() {
+                "tl" => kelios_focus::PipCorner::TopLeft,
+                "tr" => kelios_focus::PipCorner::TopRight,
+                "bl" => kelios_focus::PipCorner::BottomLeft,
+                "auto" => kelios_focus::PipCorner::Auto,
+                _ => kelios_focus::PipCorner::BottomRight,
+            },
+            mirror: false,
+        }),
         toggles,
     };
 

@@ -276,6 +276,149 @@ button.seg.active {
 
 button.seg:active { transform: translate(1px, 1px); }
 
+select.picker {
+    font: inherit;
+    font-size: 13px;
+    font-weight: 800;
+    color: var(--ink);
+    background: var(--cream);
+    border: 2px solid var(--ink);
+    border-radius: 999px;
+    box-shadow: 2px 2px 0 var(--ink);
+    padding: 7px 12px;
+    max-width: 58%;
+    text-overflow: ellipsis;
+    cursor: pointer;
+}
+
+select.picker:disabled { opacity: 0.45; cursor: default; }
+
+.meter {
+    display: flex;
+    gap: 4px;
+    flex: 0 1 220px;
+}
+
+.meter span {
+    flex: 1;
+    height: 16px;
+    border-radius: 999px;
+    background: #eadfc8;
+}
+
+.meter span.seg-on {
+    background: var(--lime);
+    box-shadow: 2px 2px 0 var(--ink);
+}
+
+.meter span.seg-on.hot { background: var(--coral); }
+
+/* ---------- camera bubble (own window, transparent) ---------- */
+
+.bubble-shell {
+    position: relative;
+    width: 100vw;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: visible;
+}
+
+.bubble-preview {
+    position: relative;
+    width: 100%;
+    height: calc(100% - 52px);
+    flex: 0 0 auto;
+    overflow: hidden;
+    cursor: grab;
+}
+
+.bubble-preview:active { cursor: grabbing; }
+.bubble-circle { border-radius: 50%; }
+.bubble-rectangle { border-radius: 18px; }
+
+.bubble-canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    box-sizing: border-box;
+    object-fit: cover;
+    border: 3px solid var(--ink);
+    background: #101024;
+}
+
+.bubble-circle .bubble-canvas { border-radius: 50%; }
+.bubble-rectangle .bubble-canvas { border-radius: 18px; }
+
+.bubble-controller {
+    height: 52px;
+    flex: 0 0 52px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    overflow: visible;
+}
+
+.bubble-options {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 7px;
+    border: 2px solid var(--ink);
+    border-radius: 999px;
+    background: rgba(255, 251, 240, 0.96);
+    box-shadow: 2px 2px 0 rgba(20, 20, 40, 0.75);
+}
+
+.bubble-control-button,
+.bubble-menu-button {
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border: 2px solid var(--ink);
+    border-radius: 50%;
+    color: var(--ink);
+    background: var(--lime);
+    font: 900 21px/1 var(--sans);
+    cursor: pointer;
+}
+
+.bubble-menu-button {
+    width: 44px;
+    background: var(--cream);
+    letter-spacing: 2px;
+    font-size: 15px;
+    padding-bottom: 7px;
+    box-shadow: 2px 2px 0 rgba(20, 20, 40, 0.75);
+}
+
+.bubble-shape-button { background: var(--coral); font-size: 18px; }
+.bubble-plus-button { background: var(--yellow); }
+.bubble-control-button:hover,
+.bubble-menu-button:hover { transform: translateY(-1px); }
+.bubble-control-button:active,
+.bubble-menu-button:active { transform: translateY(1px); }
+
+.bubble-recording .bubble-preview { height: 100%; }
+.bubble-recording .bubble-controller { display: none; }
+
+.bubble-caption {
+    position: absolute;
+    inset: auto 0 10px 0;
+    margin: 0 auto;
+    width: max-content;
+    font-size: 12px;
+    font-weight: 800;
+    color: var(--ink);
+    background: var(--paper);
+    border: 2px solid var(--ink);
+    border-radius: 999px;
+    padding: 3px 12px;
+}
+
 /* ---------- hint / error / done ---------- */
 
 .hint {
@@ -338,6 +481,19 @@ button.seg:active { transform: translate(1px, 1px); }
     font-size: 16px;
     font-weight: 900;
     letter-spacing: -0.3px;
+}
+
+.toast-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 4px;
+}
+
+button.toast-btn {
+    flex: 1;
+    font-size: 13px;
+    padding: 9px 0;
+    background: var(--sunny);
 }
 
 .toast-close {

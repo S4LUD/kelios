@@ -26,6 +26,7 @@ async fn sleep_ms(ms: i32) {
 #[derive(Deserialize, Clone, PartialEq, Default)]
 struct StatusInfo {
     recording: bool,
+    fps: u32,
     elapsed_ms: u64,
     frames_captured: u64,
     frames_encoded: u64,
@@ -33,6 +34,8 @@ struct StatusInfo {
     zoom_active: bool,
     zoom_scale: f32,
     zoom_preset: String,
+    #[serde(default)]
+    error: Option<String>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -43,6 +46,145 @@ struct RecordingDone {
     backend: String,
     fps: u32,
     duration_s: f64,
+    #[serde(default)]
+    audio: bool,
+}
+
+#[derive(Deserialize, Clone, Default)]
+struct AudioDevice {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Deserialize, Clone, Default)]
+struct AudioDeviceLists {
+    #[serde(default)]
+    outputs: Vec<AudioDevice>,
+    #[serde(default)]
+    inputs: Vec<AudioDevice>,
+}
+
+#[derive(Deserialize, Clone, Default)]
+struct CameraDevice {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Serialize)]
+struct PathArgs {
+    path: String,
+}
+
+/// Minimal ack for commands that only report success/failure in-band.
+#[derive(Deserialize)]
+struct Ack {
+    ok: bool,
+    error: Option<String>,
+}
+
+/// Optional device selector for the media commands.
+#[derive(Serialize)]
+struct DeviceArgs {
+    device: Option<String>,
+}
+
+#[derive(Serialize)]
+struct MeterArgs {
+    enabled: bool,
+    device: Option<String>,
+}
+
+#[derive(Serialize)]
+struct CornerArgs {
+    corner: String,
+}
+
+#[derive(Serialize)]
+struct BubbleResizeArgs {
+    delta: i32,
+}
+
+#[derive(Deserialize)]
+struct BubbleAppearance {
+    circle: bool,
+}
+
+#[derive(Deserialize)]
+struct BubbleAppearanceResp {
+    ok: bool,
+    data: Option<BubbleAppearance>,
+}
+
+#[derive(Serialize)]
+struct CameraFrameArgs {
+    after: Option<u64>,
+}
+
+/// Blits a binary camera IPC response directly onto the canvas. Returns the
+/// capture sequence, or `None` for an empty/malformed response.
+fn blit_camera_frame(raw: &JsValue) -> Option<u64> {
+    const HEADER: u32 = 16;
+    let bytes = js_sys::Uint8Array::new(raw);
+    if bytes.length() < HEADER {
+        return None;
+    }
+    let read_u32 = |offset: u32| {
+        u32::from_le_bytes([
+            bytes.get_index(offset),
+            bytes.get_index(offset + 1),
+            bytes.get_index(offset + 2),
+            bytes.get_index(offset + 3),
+        ])
+    };
+    let width = read_u32(0);
+    let height = read_u32(4);
+    let sequence = u64::from(read_u32(8)) | (u64::from(read_u32(12)) << 32);
+    let pixel_len = width.checked_mul(height)?.checked_mul(4)?;
+    if bytes.length() != HEADER.checked_add(pixel_len)? {
+        return None;
+    }
+    let Some(window) = web_sys::window() else {
+        return None;
+    };
+    let Some(document) = window.document() else {
+        return None;
+    };
+    let canvas: web_sys::HtmlCanvasElement = match document
+        .get_element_by_id("cam-preview")
+        .and_then(|el| el.dyn_into().ok())
+    {
+        Some(c) => c,
+        None => return None,
+    };
+    if canvas.width() != width || canvas.height() != height {
+        canvas.set_width(width);
+        canvas.set_height(height);
+    }
+    let buffer: JsValue = bytes.buffer().into();
+    let pixels = js_sys::Uint8ClampedArray::new_with_byte_offset_and_length(
+        &buffer,
+        bytes.byte_offset() + HEADER,
+        pixel_len,
+    );
+    let img = match web_sys::ImageData::new_with_js_u8_clamped_array_and_sh(&pixels, width, height)
+    {
+        Ok(d) => d,
+        Err(_) => return None,
+    };
+    let ctx = match canvas.get_context("2d") {
+        Ok(Some(v)) => v,
+        _ => return None,
+    };
+    let ctx: web_sys::CanvasRenderingContext2d = match ctx.dyn_into() {
+        Ok(c) => c,
+        Err(_) => return None,
+    };
+    let _ = ctx.put_image_data(&img, 0.0, 0.0);
+    Some(sequence)
 }
 
 #[derive(Serialize)]
@@ -50,6 +192,10 @@ struct StartArgs<'a> {
     format: &'a str,
     fps: &'a str,
     idle_zoom: bool,
+    mic: bool,
+    system: bool,
+    mic_device: Option<String>,
+    system_device: Option<String>,
 }
 
 /// Mirrors the engine's `OpResult<T>` payload (errors ride in-band).
@@ -71,44 +217,354 @@ fn fmt_duration(ms: u64) -> String {
     format!("{:02}:{:02}", s / 60, s % 60)
 }
 
+/// The cam-bubble window loads the same bundle with a `#bubble` hash and
+/// renders only the floating camera tile (no settings, no hooks shared).
+fn is_bubble_window() -> bool {
+    (|| {
+        let loc = web_sys::window()?.location();
+        if loc.hash().ok().as_deref() == Some("#bubble") {
+            return Some(true);
+        }
+        Some(loc.search().ok().as_deref() == Some("?bubble"))
+    })()
+    .unwrap_or(false)
+}
+
+fn Bubble() -> Element {
+    let mut live = use_signal(|| false);
+    let mut circle = use_signal(|| true);
+    let mut menu_open = use_signal(|| false);
+
+    // Transparent window chrome: the tile floats bare on the screen.
+    // Camera frames arrive via the backend preview while recording.
+    use_future(move || async move {
+        if let Some(window) = web_sys::window() {
+            if let Some(document) = window.document() {
+                if let Some(body) = document.body() {
+                    let _ = body
+                        .set_attribute("style", "background: transparent; background-image: none;");
+                }
+            }
+        }
+        let mut last_sequence = None;
+        let mut idle_polls = 0u32;
+        loop {
+            let args = serde_wasm_bindgen::to_value(&CameraFrameArgs {
+                after: last_sequence,
+            })
+            .unwrap();
+            let raw = invoke("get_camera_frame", args).await;
+            if let Some(sequence) = blit_camera_frame(&raw) {
+                last_sequence = Some(sequence);
+                idle_polls = 0;
+                live.set(true);
+            } else {
+                idle_polls = idle_polls.saturating_add(1);
+                if idle_polls > 120 {
+                    live.set(false);
+                }
+            }
+            // Poll at display cadence, but binary IPC transfers only when the
+            // camera sequence changes (normally 30 frames per second).
+            sleep_ms(16).await;
+        }
+    });
+
+    rsx! {
+        link { rel: "stylesheet", href: CSS }
+        div {
+            class: "bubble-shell",
+            div {
+                class: if circle() { "bubble-preview bubble-circle" } else { "bubble-preview bubble-rectangle" },
+                "data-tauri-drag-region": true,
+                canvas {
+                    id: "cam-preview",
+                    class: "bubble-canvas",
+                    width: "480",
+                    height: "270",
+                    "data-tauri-drag-region": true,
+                }
+                if !live() {
+                    p { class: "bubble-caption", "No camera signal" }
+                }
+            }
+            div {
+                class: if menu_open() { "bubble-controller open" } else { "bubble-controller" },
+                if menu_open() {
+                    div {
+                        class: "bubble-options",
+                        button {
+                            class: "bubble-control-button",
+                            title: "Make camera smaller",
+                            aria_label: "Make camera smaller",
+                            onclick: move |_| async move {
+                                let args = serde_wasm_bindgen::to_value(&BubbleResizeArgs { delta: -1 })
+                                    .unwrap();
+                                let _ = invoke("resize_camera_bubble", args).await;
+                            },
+                            "−"
+                        }
+                        button {
+                            class: "bubble-control-button bubble-shape-button",
+                            title: if circle() { "Switch to rectangle" } else { "Switch to circle" },
+                            aria_label: if circle() { "Switch camera preview to rectangle" } else { "Switch camera preview to circle" },
+                            onclick: move |_| async move {
+                                let raw = invoke("toggle_camera_shape", JsValue::UNDEFINED).await;
+                                if let Ok(response) = serde_wasm_bindgen::from_value::<BubbleAppearanceResp>(raw) {
+                                    if response.ok {
+                                        if let Some(appearance) = response.data {
+                                            circle.set(appearance.circle);
+                                        }
+                                    }
+                                }
+                            },
+                            if circle() { "▭" } else { "●" }
+                        }
+                        button {
+                            class: "bubble-control-button bubble-plus-button",
+                            title: "Make camera larger",
+                            aria_label: "Make camera larger",
+                            onclick: move |_| async move {
+                                let args = serde_wasm_bindgen::to_value(&BubbleResizeArgs { delta: 1 })
+                                    .unwrap();
+                                let _ = invoke("resize_camera_bubble", args).await;
+                            },
+                            "+"
+                        }
+                    }
+                }
+                button {
+                    class: "bubble-menu-button",
+                    title: if menu_open() { "Hide camera options" } else { "Show camera options" },
+                    aria_label: if menu_open() { "Hide camera options" } else { "Show camera options" },
+                    onclick: move |_| menu_open.toggle(),
+                    "•••"
+                }
+            }
+        }
+    }
+}
+
 pub fn App() -> Element {
+    if is_bubble_window() {
+        return rsx! { Bubble {} };
+    }
     let mut status = use_signal(StatusInfo::default);
     let mut done = use_signal(|| None::<RecordingDone>);
-    let error = use_signal(|| String::new());
+    let mut error = use_signal(|| String::new());
     let busy = use_signal(|| false);
     let mut format = use_signal(|| String::from("mp4"));
     let mut fps = use_signal(|| String::from("auto"));
     let mut idle_zoom = use_signal(|| true);
+    let mut mic = use_signal(|| true);
+    let mut system = use_signal(|| true);
+    let mut mic_devices = use_signal(Vec::<AudioDevice>::new);
+    let mut sys_devices = use_signal(Vec::<AudioDevice>::new);
+    // Empty string = Windows default endpoint.
+    let mut mic_device = use_signal(String::new);
+    let mut system_device = use_signal(String::new);
+    let mut cam_devices = use_signal(Vec::<CameraDevice>::new);
+    // Empty = camera off; "__default__" = first available camera.
+    let mut camera_sel = use_signal(String::new);
+    let mut corner = use_signal(|| String::from("br"));
+    let mut mic_level = use_signal(|| 0.0f32);
+    let mut meter_state = use_signal(String::new);
+    let mut meter_failed = use_signal(|| false);
+    let mut bubble_state = use_signal(String::new);
+    let mut bubble_failed = use_signal(|| false);
+    // Last saved recording path, for the toast actions.
+    let saved_path = use_signal(String::new);
 
     // Poll engine status twice a second.
     use_future(move || async move {
         loop {
             let raw = invoke("get_status", JsValue::UNDEFINED).await;
             if let Ok(info) = serde_wasm_bindgen::from_value::<StatusInfo>(raw) {
+                if let Some(problem) = info.error.clone() {
+                    error.set(format!("Recording pipeline failed: {problem}"));
+                }
                 status.set(info);
             }
             sleep_ms(500).await;
         }
     });
 
+    // Load audio endpoints once for the source pickers.
+    use_future(move || async move {
+        let raw = invoke("list_audio_devices", JsValue::UNDEFINED).await;
+        if let Ok(lists) = serde_wasm_bindgen::from_value::<AudioDeviceLists>(raw) {
+            mic_devices.set(lists.inputs);
+            sys_devices.set(lists.outputs);
+        }
+        let raw = invoke("list_cameras", JsValue::UNDEFINED).await;
+        if let Ok(cams) = serde_wasm_bindgen::from_value::<Vec<CameraDevice>>(raw) {
+            cam_devices.set(cams);
+        }
+    });
+
+    // Mic level meter plus floating-bubble ownership: the bubble
+    // follows camera selection (idle and recording alike) and the corner
+    // picker repositions it. Keys: "" = hidden, else device-key + corner.
+    use_future(move || async move {
+        loop {
+            let meter_enabled = *mic.read();
+            let meter_device = mic_device.read().clone();
+            let meter_want = format!("{}@{}", meter_enabled, meter_device);
+            if meter_state.read().as_str() != meter_want {
+                let args = serde_wasm_bindgen::to_value(&MeterArgs {
+                    enabled: meter_enabled,
+                    device: if meter_device.is_empty() {
+                        None
+                    } else {
+                        Some(meter_device)
+                    },
+                })
+                .unwrap();
+                match serde_wasm_bindgen::from_value::<Ack>(
+                    invoke("configure_mic_meter", args).await,
+                ) {
+                    Ok(ack) if ack.ok => {
+                        if *meter_failed.read() {
+                            error.set(String::new());
+                            meter_failed.set(false);
+                        }
+                    }
+                    Ok(ack) => {
+                        error.set(
+                            ack.error
+                                .unwrap_or_else(|| String::from("microphone meter failed")),
+                        );
+                        meter_failed.set(true);
+                    }
+                    Err(_) => {
+                        error.set(String::from("unexpected response from microphone meter"));
+                        meter_failed.set(true);
+                    }
+                }
+                meter_state.set(meter_want);
+            }
+
+            if meter_enabled {
+                let raw = invoke("get_mic_level", JsValue::UNDEFINED).await;
+                if let Ok(level) = serde_wasm_bindgen::from_value::<f32>(raw) {
+                    mic_level.set(level.clamp(0.0, 1.0));
+                }
+            } else {
+                mic_level.set(0.0);
+            }
+
+            let cam = camera_sel.read().clone();
+            let place = corner.read().clone();
+            // Stable key so device/corner changes are detected, including
+            // "__default__" vs explicit IDs. Size is owned by the bubble.
+            let want = if cam.is_empty() {
+                String::new()
+            } else {
+                format!("{cam}@{place}")
+            };
+            if bubble_state.read().as_str() != want.as_str() {
+                let mut problem = String::new();
+                if want.is_empty() {
+                    let _ = invoke("stop_camera_preview", JsValue::UNDEFINED).await;
+                    let _ = invoke("hide_bubble_window", JsValue::UNDEFINED).await;
+                } else {
+                    let dev = if cam == "__default__" {
+                        None
+                    } else {
+                        Some(cam)
+                    };
+                    let args = serde_wasm_bindgen::to_value(&DeviceArgs { device: dev }).unwrap();
+                    match serde_wasm_bindgen::from_value::<Ack>(
+                        invoke("start_camera_preview", args).await,
+                    ) {
+                        Ok(ack) if ack.ok => {}
+                        Ok(ack) => {
+                            problem = ack
+                                .error
+                                .unwrap_or_else(|| String::from("camera preview failed"));
+                        }
+                        Err(_) => {
+                            problem = String::from("unexpected response from engine");
+                        }
+                    }
+                    if problem.is_empty() {
+                        let args =
+                            serde_wasm_bindgen::to_value(&CornerArgs { corner: place }).unwrap();
+                        match serde_wasm_bindgen::from_value::<Ack>(
+                            invoke("show_bubble_window", args).await,
+                        ) {
+                            Ok(ack) if ack.ok => {}
+                            Ok(ack) => {
+                                problem = ack
+                                    .error
+                                    .unwrap_or_else(|| String::from("camera bubble failed"))
+                            }
+                            Err(_) => {
+                                problem = String::from("unexpected response from engine");
+                            }
+                        }
+                    }
+                }
+                if problem.is_empty() {
+                    // Clear only our own earlier bubble failure, never
+                    // someone else's error.
+                    if *bubble_failed.read() {
+                        error.set(String::new());
+                        bubble_failed.set(false);
+                    }
+                } else {
+                    error.set(problem);
+                    bubble_failed.set(true);
+                }
+                bubble_state.set(want);
+            }
+            sleep_ms(150).await;
+        }
+    });
+
     let start = move |_| {
-        to_owned![busy, error, done, format, fps, idle_zoom];
+        to_owned![
+            busy,
+            error,
+            done,
+            format,
+            fps,
+            idle_zoom,
+            mic,
+            system,
+            mic_device,
+            system_device,
+            saved_path
+        ];
         async move {
             busy.set(true);
             error.set(String::new());
             done.set(None);
+            saved_path.set(String::new());
+            let mic_sel = mic_device.read().clone();
+            let sys_sel = system_device.read().clone();
             let args = serde_wasm_bindgen::to_value(&StartArgs {
                 format: &format.read().clone(),
                 fps: &fps.read().clone(),
                 idle_zoom: *idle_zoom.read(),
+                mic: *mic.read(),
+                system: *system.read(),
+                mic_device: if mic_sel.is_empty() {
+                    None
+                } else {
+                    Some(mic_sel)
+                },
+                system_device: if sys_sel.is_empty() {
+                    None
+                } else {
+                    Some(sys_sel)
+                },
             })
             .unwrap();
             let raw = invoke("start_recording", args).await;
             match serde_wasm_bindgen::from_value::<StartResp>(raw) {
                 Ok(res) if res.ok => {}
-                Ok(res) => {
-                    error.set(res.error.unwrap_or_else(|| String::from("failed to start")))
-                }
+                Ok(res) => error.set(res.error.unwrap_or_else(|| String::from("failed to start"))),
                 Err(_) => error.set(String::from("unexpected response from engine")),
             }
             busy.set(false);
@@ -116,7 +572,7 @@ pub fn App() -> Element {
     };
 
     let stop = move |_| {
-        to_owned![busy, error, done];
+        to_owned![busy, error, done, saved_path];
         async move {
             busy.set(true);
             error.set(String::new());
@@ -125,6 +581,7 @@ pub fn App() -> Element {
                 Ok(StopResp { ok: true, data, .. }) => {
                     match data {
                         Some(info) => {
+                            saved_path.set(info.output_path.clone());
                             done.set(Some(info));
                             // Toast, not a banner: dismiss itself after a bit.
                             spawn(async move {
@@ -135,14 +592,57 @@ pub fn App() -> Element {
                         None => error.set(String::from("could not read recording info")),
                     }
                 }
-                Ok(StopResp { ok: false, error: Some(msg), .. }) => error.set(msg),
+                Ok(StopResp {
+                    ok: false,
+                    error: Some(msg),
+                    ..
+                }) => error.set(msg),
                 _ => error.set(String::from("unexpected response from engine")),
             }
             busy.set(false);
         }
     };
 
+    // Toast actions: open the file / reveal it in Explorer.
+    let open_file = move |_| {
+        to_owned![saved_path, error];
+        async move {
+            let args = serde_wasm_bindgen::to_value(&PathArgs {
+                path: saved_path.read().clone(),
+            })
+            .unwrap();
+            let raw = invoke("open_recording", args).await;
+            match serde_wasm_bindgen::from_value::<Ack>(raw) {
+                Ok(ack) if ack.ok => {}
+                Ok(ack) => error.set(
+                    ack.error
+                        .unwrap_or_else(|| String::from("could not open file")),
+                ),
+                Err(_) => error.set(String::from("unexpected response from engine")),
+            }
+        }
+    };
+    let reveal_file = move |_| {
+        to_owned![saved_path, error];
+        async move {
+            let args = serde_wasm_bindgen::to_value(&PathArgs {
+                path: saved_path.read().clone(),
+            })
+            .unwrap();
+            let raw = invoke("reveal_recording", args).await;
+            match serde_wasm_bindgen::from_value::<Ack>(raw) {
+                Ok(ack) if ack.ok => {}
+                Ok(ack) => error.set(
+                    ack.error
+                        .unwrap_or_else(|| String::from("could not open folder")),
+                ),
+                Err(_) => error.set(String::from("unexpected response from engine")),
+            }
+        }
+    };
+
     let recording = status.read().recording;
+    let recording_fps = status.read().fps;
     let elapsed = fmt_duration(status.read().elapsed_ms);
     let encoded = status.read().frames_encoded;
     let dropped = status.read().frames_dropped;
@@ -162,7 +662,7 @@ pub fn App() -> Element {
                 }
                 span {
                     class: if recording { "badge live" } else { "badge" },
-                    {if recording { "REC" } else { "IDLE" }}
+                    {if recording { format!("REC · {recording_fps} FPS") } else { String::from("IDLE") }}
                 }
             }
 
@@ -291,6 +791,159 @@ pub fn App() -> Element {
                 }
             }
 
+            div {
+                class: "format-row",
+                span { class: "format-label", "Microphone" }
+                div {
+                    class: "segmented",
+                    button {
+                        class: if *mic.read() { "seg active" } else { "seg" },
+                        disabled: busy() || recording,
+                        onclick: move |_| mic.set(true),
+                        "On"
+                    }
+                    button {
+                        class: if !*mic.read() { "seg active" } else { "seg" },
+                        disabled: busy() || recording,
+                        onclick: move |_| mic.set(false),
+                        "Off"
+                    }
+                }
+            }
+
+            div {
+                class: "format-row",
+                span { class: "format-label", "Mic source" }
+                select {
+                    class: "picker",
+                    disabled: busy() || recording,
+                    onchange: move |e| mic_device.set(e.value()),
+                    option { value: "", selected: mic_device.read().is_empty(), "System default" }
+                    for d in mic_devices.read().iter() {
+                        option {
+                            value: "{d.id}",
+                            selected: *mic_device.read() == d.id,
+                            "{d.name}"
+                        }
+                    }
+                }
+            }
+
+            div {
+                class: "format-row",
+                span { class: "format-label", "Mic level" }
+                div { class: "meter",
+                    for i in 0..12u32 {
+                        span {
+                            class: if *mic_level.read() * 12.0 > i as f32 {
+                                if i >= 9 { "seg-on hot" } else { "seg-on" }
+                            } else {
+                                ""
+                            }
+                        }
+                    }
+                }
+            }
+
+            div {
+                class: "format-row",
+                span { class: "format-label", "System audio" }
+                div {
+                    class: "segmented",
+                    button {
+                        class: if *system.read() { "seg active" } else { "seg" },
+                        disabled: busy() || recording,
+                        onclick: move |_| system.set(true),
+                        "On"
+                    }
+                    button {
+                        class: if !*system.read() { "seg active" } else { "seg" },
+                        disabled: busy() || recording,
+                        onclick: move |_| system.set(false),
+                        "Off"
+                    }
+                }
+            }
+
+            div {
+                class: "format-row",
+                span { class: "format-label", "System audio source" }
+                select {
+                    class: "picker",
+                    disabled: busy() || recording,
+                    onchange: move |e| system_device.set(e.value()),
+                    option { value: "", selected: system_device.read().is_empty(), "System default" }
+                    for d in sys_devices.read().iter() {
+                        option {
+                            value: "{d.id}",
+                            selected: *system_device.read() == d.id,
+                            "{d.name}"
+                        }
+                    }
+                }
+            }
+
+            div {
+                class: "format-row",
+                span { class: "format-label", "Camera" }
+                select {
+                    class: "picker",
+                    disabled: busy() || recording,
+                    onchange: move |e| camera_sel.set(e.value()),
+                    option { value: "", selected: camera_sel.read().is_empty(), "Off" }
+                    option {
+                        value: "__default__",
+                        selected: *camera_sel.read() == "__default__",
+                        "System default"
+                    }
+                    for d in cam_devices.read().iter() {
+                        option {
+                            value: "{d.id}",
+                            selected: *camera_sel.read() == d.id,
+                            "{d.name}"
+                        }
+                    }
+                }
+            }
+
+            div {
+                class: "format-row",
+                span { class: "format-label", "Camera corner" }
+                div {
+                    class: "segmented",
+                    button {
+                        class: if corner.read().as_str() == "auto" { "seg active" } else { "seg" },
+                        disabled: busy() || recording,
+                        onclick: move |_| corner.set(String::from("auto")),
+                        "Auto"
+                    }
+                    button {
+                        class: if corner.read().as_str() == "tl" { "seg active" } else { "seg" },
+                        disabled: busy() || recording,
+                        onclick: move |_| corner.set(String::from("tl")),
+                        "TL"
+                    }
+                    button {
+                        class: if corner.read().as_str() == "tr" { "seg active" } else { "seg" },
+                        disabled: busy() || recording,
+                        onclick: move |_| corner.set(String::from("tr")),
+                        "TR"
+                    }
+                    button {
+                        class: if corner.read().as_str() == "bl" { "seg active" } else { "seg" },
+                        disabled: busy() || recording,
+                        onclick: move |_| corner.set(String::from("bl")),
+                        "BL"
+                    }
+                    button {
+                        class: if corner.read().as_str() == "br" { "seg active" } else { "seg" },
+                        disabled: busy() || recording,
+                        onclick: move |_| corner.set(String::from("br")),
+                        "BR"
+                    }
+                }
+            }
+
             // Start/stop live in the hero card above.
 
             if !error.read().is_empty() {
@@ -309,7 +962,21 @@ pub fn App() -> Element {
                     b { "Recording saved" }
                     div { class: "done-row", "File: " span { class: "mono", "{info.output_path}" } }
                     div { class: "done-row",
-                        "Duration: {info.duration_s:.1}s · {info.frames_written} frames · {info.backend} · {info.fps} fps · .{info.format}" }
+                        "Duration: {info.duration_s:.1}s · {info.frames_written} frames · {info.backend} · {info.fps} fps · .{info.format}"
+                        {if info.audio { " · with audio" } else { "" }}
+                    }
+                    div { class: "toast-actions",
+                        button {
+                            class: "toast-btn",
+                            onclick: open_file,
+                            "Open file"
+                        }
+                        button {
+                            class: "toast-btn",
+                            onclick: reveal_file,
+                            "Show folder"
+                        }
+                    }
                 }
             }
         }

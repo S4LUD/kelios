@@ -470,7 +470,7 @@ fn run_capture(
         staging: Mutex::new(None),
     }));
 
-    let interval = Duration::from_millis(1000 / config.fps.max(1) as u64);
+    let interval = Duration::from_secs_f64(1.0 / config.fps.max(1) as f64);
     let last_emit = Arc::new(Mutex::new(Instant::now() - interval));
     let handler_state = FrameHandler {
         state: callback_state,
@@ -577,7 +577,14 @@ fn handle_frame_arrived(
         if last.elapsed() < handler.interval {
             return Ok(());
         }
-        *last = Instant::now();
+        let now = Instant::now();
+        // Advance from the prior deadline to avoid accumulating callback
+        // scheduling jitter. Resync after a long stall instead of catching up.
+        if now.duration_since(*last) > handler.interval * 3 {
+            *last = now;
+        } else {
+            *last += handler.interval;
+        }
     }
 
     let width = content.Width as u32;

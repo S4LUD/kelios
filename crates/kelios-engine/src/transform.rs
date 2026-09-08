@@ -169,7 +169,11 @@ impl WgpuTransformer {
         let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
         let source_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("kelios-source"),
-            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -180,7 +184,11 @@ impl WgpuTransformer {
         let out_usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
         let out_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("kelios-out"),
-            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -223,9 +231,18 @@ impl WgpuTransformer {
             label: Some("kelios-bind-group"),
             layout: &bgl,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: uniform_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
             ],
         });
 
@@ -256,7 +273,10 @@ impl WgpuTransformer {
         let h = self.height;
         let expected = (w * h * 4) as usize;
         if bgra.len() != expected {
-            anyhow::bail!("transform input size mismatch: {} != {expected}", bgra.len());
+            anyhow::bail!(
+                "transform input size mismatch: {} != {expected}",
+                bgra.len()
+            );
         }
 
         // 1. Upload source frame (rows padded to the aligned pitch).
@@ -285,7 +305,9 @@ impl WgpuTransformer {
         }
         let mut encoder = self
             .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("kelios-frame") });
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("kelios-frame"),
+            });
         encoder.copy_buffer_to_texture(
             wgpu::TexelCopyBufferInfo {
                 buffer: &self.upload_buf,
@@ -301,7 +323,11 @@ impl WgpuTransformer {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
         );
 
         // 2. Crop uniform (normalized).
@@ -314,7 +340,9 @@ impl WgpuTransformer {
 
         // 3. Render pass.
         {
-            let view = self.out_tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let view = self
+                .out_tex
+                .create_view(&wgpu::TextureViewDescriptor::default());
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("kelios-zoom-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -350,7 +378,11 @@ impl WgpuTransformer {
                     rows_per_image: None,
                 },
             },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
         );
         self.queue.submit([encoder.finish()]);
 
@@ -533,14 +565,7 @@ pub const RIPPLE_DURATION_MS: u64 = 450;
 /// (press instant) to 1 (fully faded) — values outside `[0, 1)` draw
 /// nothing. The ring expands with an ease-out curve while fading, so
 /// clicks read clearly at any zoom level without obscuring content.
-pub fn overlay_ripple(
-    frame: &mut [u8],
-    width: u32,
-    height: u32,
-    x: f32,
-    y: f32,
-    progress: f32,
-) {
+pub fn overlay_ripple(frame: &mut [u8], width: u32, height: u32, x: f32, y: f32, progress: f32) {
     if !(0.0..1.0).contains(&progress) {
         return;
     }
@@ -576,6 +601,63 @@ pub fn overlay_ripple(
                 // Dark rim for contrast on light backgrounds.
                 let rim = (alpha as u16 * 3 / 4) as u8;
                 blend_pixel(&mut frame[idx..idx + 4], 10, 10, 10, rim);
+            }
+        }
+    }
+}
+
+/// Composites a webcam PiP tile onto a contiguous BGRA `frame`.
+///
+/// `pip` is BGRA at exactly `w`×`h`, drawn with its top-left at (`x`,`y`)
+/// inside a rounded rect with an ink outline (the sticker look). Pixels
+/// outside the rounded rect keep the frame. Fully clipped.
+pub fn overlay_pip(
+    frame: &mut [u8],
+    width: u32,
+    height: u32,
+    pip: &[u8],
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    radius: u32,
+    border: u32,
+) {
+    if w == 0 || h == 0 || pip.len() != (w * h * 4) as usize {
+        return;
+    }
+    if frame.len() != (width * height * 4) as usize {
+        return;
+    }
+    // Ink outline, matching the UI sticker style.
+    const INK: (u8, u8, u8) = (30, 30, 60);
+    let (radius, border) = (radius as f32, border as f32);
+    let x0 = x.min(width);
+    let y0 = y.min(height);
+    let x1 = (x + w).min(width);
+    let y1 = (y + h).min(height);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    for py in y0..y1 {
+        for px in x0..x1 {
+            // Signed distance to the rounded rect (negative = inside).
+            let lx = px as f32 - x as f32;
+            let ly = py as f32 - y as f32;
+            let qx = (lx - w as f32 * 0.5).abs() - (w as f32 * 0.5 - radius);
+            let qy = (ly - h as f32 * 0.5).abs() - (h as f32 * 0.5 - radius);
+            let ax = qx.max(0.0);
+            let ay = qy.max(0.0);
+            let d = (ax * ax + ay * ay).sqrt() + qx.max(qy).min(0.0) - radius;
+            let idx = ((py * width + px) * 4) as usize;
+            if d <= -border {
+                let s = (((py - y) * w + (px - x)) * 4) as usize;
+                frame[idx..idx + 4].copy_from_slice(&pip[s..s + 4]);
+            } else if d <= 0.0 {
+                frame[idx] = INK.0;
+                frame[idx + 1] = INK.1;
+                frame[idx + 2] = INK.2;
+                frame[idx + 3] = 255;
             }
         }
     }
@@ -719,7 +801,10 @@ mod cursor_tests {
         let small = count(1.0);
         let big = count(4.0);
         assert!(small > 0, "nothing drawn at 1x");
-        assert!(big > small * 4, "cursor did not grow with zoom ({small} → {big})");
+        assert!(
+            big > small * 4,
+            "cursor did not grow with zoom ({small} → {big})"
+        );
     }
 
     #[test]
@@ -729,7 +814,15 @@ mod cursor_tests {
         overlay_cursor(&mut frame, w, h, -500.0, -500.0, 4.0, CursorKind::Hand);
         assert!(frame.iter().all(|&b| b == 0x80));
         // Partially clipped tip still draws without panicking.
-        overlay_cursor(&mut frame, w, h, w as f32 - 2.0, h as f32 - 2.0, 2.0, CursorKind::IBeam);
+        overlay_cursor(
+            &mut frame,
+            w,
+            h,
+            w as f32 - 2.0,
+            h as f32 - 2.0,
+            2.0,
+            CursorKind::IBeam,
+        );
     }
 
     #[test]
@@ -737,6 +830,94 @@ mod cursor_tests {
         let mut frame = vec![0x80; 16];
         overlay_cursor(&mut frame, 320, 200, 50.0, 50.0, 2.0, CursorKind::Arrow);
         assert!(frame.iter().all(|&b| b == 0x80));
+    }
+
+    fn pip_tile(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
+        let mut pip = Vec::with_capacity((w * h * 4) as usize);
+        for _ in 0..w * h {
+            pip.extend_from_slice(&rgba);
+        }
+        pip
+    }
+
+    #[test]
+    fn pip_pastes_center_and_keeps_corners() {
+        let (w, h) = (200, 120);
+        let mut frame = gray_frame(w, h);
+        // Opaque red tile, big radius: center pasted, corners kept.
+        overlay_pip(
+            &mut frame,
+            w,
+            h,
+            &pip_tile(60, 40, [0, 0, 255, 255]),
+            50,
+            30,
+            60,
+            40,
+            12,
+            3,
+        );
+        let center = ((50 * w + 80) * 4) as usize;
+        assert_eq!(&frame[center..center + 4], &[0, 0, 255, 255]);
+        // Far corner of the tile (outside the rounded rect) stays gray.
+        let corner = ((30 * w + 50) * 4) as usize;
+        assert_eq!(&frame[corner..corner + 4], &[0x80, 0x80, 0x80, 0x80]);
+    }
+
+    #[test]
+    fn pip_draws_ink_border_ring() {
+        let (w, h) = (200, 120);
+        let mut frame = gray_frame(w, h);
+        overlay_pip(
+            &mut frame,
+            w,
+            h,
+            &pip_tile(60, 40, [0, 0, 255, 255]),
+            50,
+            30,
+            60,
+            40,
+            12,
+            3,
+        );
+        // Top edge middle: on the straight border band, not the tile.
+        let edge = ((30 * w + 80) * 4) as usize;
+        assert_eq!(&frame[edge..edge + 4], &[30, 30, 60, 255]);
+    }
+
+    #[test]
+    fn pip_clipped_and_bad_inputs_are_safe() {
+        let (w, h) = (200, 120);
+        let mut frame = gray_frame(w, h);
+        // Half off-screen: draws without panicking, content stays aligned.
+        overlay_pip(
+            &mut frame,
+            w,
+            h,
+            &pip_tile(60, 40, [0, 0, 255, 255]),
+            170,
+            100,
+            60,
+            40,
+            12,
+            3,
+        );
+        let inside = ((110 * w + 180) * 4) as usize;
+        assert_eq!(&frame[inside..inside + 4], &[0, 0, 255, 255]);
+        // Wrong-size tile / frame are ignored.
+        overlay_pip(&mut frame, w, h, &[1, 2, 3], 10, 10, 60, 40, 12, 3);
+        overlay_pip(
+            &mut frame,
+            w,
+            h,
+            &pip_tile(60, 40, [0, 0, 255, 255]),
+            10,
+            10,
+            0,
+            40,
+            12,
+            3,
+        );
     }
 
     #[test]
@@ -752,7 +933,10 @@ mod cursor_tests {
         for p in [1.0, 1.5, -0.5] {
             let mut frame = gray_frame(w, h);
             overlay_ripple(&mut frame, w, h, 100.0, 60.0, p);
-            assert!(frame.iter().all(|&b| b == 0x80), "ripple drew at progress {p}");
+            assert!(
+                frame.iter().all(|&b| b == 0x80),
+                "ripple drew at progress {p}"
+            );
         }
     }
 

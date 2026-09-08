@@ -138,6 +138,83 @@ pub fn cursor_output_pos(
     Vec2::new((cursor.x - crop.x) * sx, (cursor.y - crop.y) * sy)
 }
 
+/// PiP placement: fixed corners, or `Auto` (farthest from the focus, so
+/// the camera never covers the zoom subject).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PipCorner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    #[default]
+    BottomRight,
+    Auto,
+}
+
+/// Top-left output position of a `pw`×`ph` PiP overlay at a resolved
+/// (non-`Auto`) corner, `margin` px from the edges.
+pub fn pip_position(
+    source_w: f32,
+    source_h: f32,
+    pw: f32,
+    ph: f32,
+    margin: f32,
+    corner: PipCorner,
+) -> (f32, f32) {
+    match corner {
+        PipCorner::TopLeft => (margin, margin),
+        PipCorner::TopRight => (source_w - pw - margin, margin),
+        PipCorner::BottomLeft => (margin, source_h - ph - margin),
+        PipCorner::BottomRight => (source_w - pw - margin, source_h - ph - margin),
+        PipCorner::Auto => (source_w - pw - margin, source_h - ph - margin),
+    }
+}
+
+/// Resolves which corner a PiP belongs in.
+///
+/// Fixed corners return themselves. `Auto` keeps `current` until another
+/// corner's center is closer to the focus by more than 12% of the screen
+/// diagonal — the hysteresis stops the PiP hopping when the focus crosses
+/// the middle. `Auto` as `current` (first frame) starts bottom-right.
+pub fn resolve_pip_corner(
+    source_w: f32,
+    source_h: f32,
+    focus: Vec2,
+    pw: f32,
+    ph: f32,
+    margin: f32,
+    corner: PipCorner,
+    current: PipCorner,
+) -> PipCorner {
+    if corner != PipCorner::Auto {
+        return corner;
+    }
+    let base = if current == PipCorner::Auto {
+        PipCorner::BottomRight
+    } else {
+        current
+    };
+    let corners = [
+        PipCorner::TopLeft,
+        PipCorner::TopRight,
+        PipCorner::BottomLeft,
+        PipCorner::BottomRight,
+    ];
+    let center = |c: PipCorner| {
+        let (x, y) = pip_position(source_w, source_h, pw, ph, margin, c);
+        Vec2::new(x + pw * 0.5, y + ph * 0.5)
+    };
+    let mut best = base;
+    let diag = (source_w * source_w + source_h * source_h).sqrt();
+    for c in corners {
+        let here = (center(c) - focus).length();
+        let best_dist = (center(best) - focus).length();
+        if here > best_dist + diag * 0.12 {
+            best = c;
+        }
+    }
+    best
+}
+
 /// Toggle-mode zoom state machine (`zoom.mode = "toggle"`).
 ///
 /// A toggle flips the target between the base scale (1.0) and the active
@@ -414,6 +491,68 @@ mod tests {
             let crop = crop_rect(1920.0, 1080.0, Vec2::new(480.0, 270.0), 2.0);
             let p = cursor_output_pos(1920.0, 1080.0, crop, Vec2::new(1800.0, 1000.0));
             assert!(p.x > 1920.0 || p.y > 1080.0, "expected out-of-bounds: {p:?}");
+        }
+    }
+
+    mod pip {
+        use super::*;
+
+        const MARGIN: f32 = 24.0;
+
+        #[test]
+        fn fixed_corners_hug_edges() {
+            let (x, y) = pip_position(1920.0, 1080.0, 320.0, 180.0, MARGIN, PipCorner::BottomRight);
+            assert_close(x, 1920.0 - 320.0 - MARGIN, 1e-4);
+            assert_close(y, 1080.0 - 180.0 - MARGIN, 1e-4);
+            let (x, y) = pip_position(1920.0, 1080.0, 320.0, 180.0, MARGIN, PipCorner::TopLeft);
+            assert_close(x, MARGIN, 1e-4);
+            assert_close(y, MARGIN, 1e-4);
+        }
+
+        #[test]
+        fn auto_picks_farthest_corner() {
+            // Focus top-left → PiP goes bottom-right.
+            let won = resolve_pip_corner(
+                1920.0,
+                1080.0,
+                Vec2::new(100.0, 100.0),
+                320.0,
+                180.0,
+                MARGIN,
+                PipCorner::Auto,
+                PipCorner::Auto,
+            );
+            assert_eq!(won, PipCorner::BottomRight);
+            let (x, y) = pip_position(1920.0, 1080.0, 320.0, 180.0, MARGIN, won);
+            assert_close(x, 1920.0 - 320.0 - MARGIN, 1e-4);
+            assert_close(y, 1080.0 - 180.0 - MARGIN, 1e-4);
+        }
+
+        #[test]
+        fn auto_hysteresis_holds_through_middle() {
+            // Focus dead-center: nearest-corner jitter must not move the PiP.
+            let first = resolve_pip_corner(
+                1920.0,
+                1080.0,
+                Vec2::new(960.0, 540.0),
+                320.0,
+                180.0,
+                MARGIN,
+                PipCorner::Auto,
+                PipCorner::Auto,
+            );
+            let second = resolve_pip_corner(
+                1920.0,
+                1080.0,
+                Vec2::new(1000.0, 560.0),
+                320.0,
+                180.0,
+                MARGIN,
+                PipCorner::Auto,
+                PipCorner::BottomRight,
+            );
+            assert_eq!(first, PipCorner::BottomRight);
+            assert_eq!(first, second);
         }
     }
 

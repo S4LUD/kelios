@@ -13,10 +13,29 @@
     "withGlobalTauri": true,
     "windows": [
       {
+        "label": "main",
         "title": "kelios",
         "width": 800,
         "height": 600,
-        "resizable": false
+        "resizable": false,
+        "center": true
+      },
+      {
+        "label": "cam-bubble",
+        "url": "/#bubble",
+        "width": 240,
+        "height": 292,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "visible": false,
+        "resizable": false,
+        "minimizable": false,
+        "maximizable": false,
+        "closable": false,
+        "shadow": false
       }
     ],
     "security": {
@@ -26,6 +45,12 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "externalBin": [
+      "binaries/ffmpeg"
+    ],
+    "resources": [
+      "resources/licenses/*"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

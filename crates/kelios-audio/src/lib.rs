@@ -1,0 +1,959 @@
+//! kelios-audio — desktop (loopback) + microphone capture for Windows.
+//!
+//! Two WASAPI capture threads (system loopback + mic) feed raw chunks into a
+//! shared [`Mixer`], which normalizes everything to mono 48 kHz float. The
+//! engine's monotonic clock paces the mix, and missing device packets become
+//! silence. Queue caps absorb device-clock drift without unbounded memory.
+//!
+//! Device code is Windows-only; the [`Mixer`] and [`to_mono_48k`] converter
+//! are pure and unit-tested on any platform.
+
+use std::{
+    collections::VecDeque,
+    sync::{
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        Arc, Mutex,
+    },
+    thread::JoinHandle,
+    time::Duration,
+};
+
+use tracing::{info, warn};
+use wasapi::{AudioCaptureClient, DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat};
+
+/// Mix rate every source is converted to.
+pub const MIX_RATE: u32 = 48_000;
+/// One stereo frame on the shared 48 kHz media clock.
+pub type StereoFrame = [f32; 2];
+/// If a source exceeds 250 ms of queued audio, catch it up to 100 ms. This
+/// absorbs normal scheduling jitter without allowing device-clock drift to
+/// become noticeable A/V latency.
+const MAX_QUEUED_FRAMES: usize = MIX_RATE as usize / 4;
+const RECOVERY_QUEUED_FRAMES: usize = MIX_RATE as usize / 10;
+/// Lock-free microphone level shared between native capture and the UI.
+/// The atomic stores the IEEE-754 bits of a finite value in `0.0..=1.0`.
+pub type SharedLevel = Arc<AtomicU32>;
+
+pub fn shared_level() -> SharedLevel {
+    Arc::new(AtomicU32::new(0.0f32.to_bits()))
+}
+
+pub fn load_level(level: &SharedLevel) -> f32 {
+    f32::from_bits(level.load(Ordering::Relaxed)).clamp(0.0, 1.0)
+}
+
+fn update_level(level: &SharedLevel, peak: f32) {
+    let peak = if peak.is_finite() {
+        peak.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let previous = load_level(level);
+    // Fast attack and a short visual decay prevent the UI meter flickering
+    // between the 10 ms WASAPI packets.
+    let displayed = if peak >= previous {
+        peak
+    } else {
+        peak.max(previous * 0.96)
+    };
+    level.store(displayed.to_bits(), Ordering::Relaxed);
+}
+
+// ---------------------------------------------------------------------------
+// Pure DSP: converter + mixer (unit-tested, platform-independent).
+// ---------------------------------------------------------------------------
+
+fn decode_sample(raw: &[u8], offset: usize, kind: SampleType, bits: u16) -> Option<f32> {
+    let bps = (bits / 8) as usize;
+    if bps == 0 || offset.checked_add(bps)? > raw.len() {
+        return None;
+    }
+    let value = match (kind, bits) {
+        (SampleType::Float, 32) => f32::from_le_bytes(raw[offset..offset + 4].try_into().ok()?),
+        (SampleType::Int, 16) => {
+            i16::from_le_bytes(raw[offset..offset + 2].try_into().ok()?) as f32 / 32_768.0
+        }
+        (SampleType::Int, 24) => {
+            let n = i32::from_le_bytes([raw[offset], raw[offset + 1], raw[offset + 2], 0]);
+            ((n << 8) >> 8) as f32 / 8_388_608.0
+        }
+        (SampleType::Int, 32) => {
+            i32::from_le_bytes(raw[offset..offset + 4].try_into().ok()?) as f32 / 2_147_483_648.0
+        }
+        _ => return None,
+    };
+    Some(if value.is_finite() {
+        value.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    })
+}
+
+/// Stateful PCM converter. System audio preserves stereo; microphone input is
+/// intentionally centered. Resampling phase carries across WASAPI packets so
+/// non-48-kHz fallback formats cannot accumulate a per-packet timing error.
+struct PcmConverter {
+    channels: usize,
+    rate: u32,
+    kind: SampleType,
+    bits: u16,
+    preserve_stereo: bool,
+    previous: Option<StereoFrame>,
+    phase: f64,
+}
+
+impl PcmConverter {
+    fn new(channels: u16, rate: u32, kind: SampleType, bits: u16, preserve_stereo: bool) -> Self {
+        Self {
+            channels: channels.max(1) as usize,
+            rate: rate.max(1),
+            kind,
+            bits,
+            preserve_stereo,
+            previous: None,
+            phase: 0.0,
+        }
+    }
+
+    fn convert(&mut self, raw: &[u8]) -> Vec<StereoFrame> {
+        let bytes_per_sample = (self.bits / 8) as usize;
+        let block = bytes_per_sample.saturating_mul(self.channels);
+        if block == 0 || raw.len() < block {
+            return Vec::new();
+        }
+        let mut decoded = Vec::with_capacity(raw.len() / block + 1);
+        for frame in raw.chunks_exact(block) {
+            let sample = |channel: usize| {
+                decode_sample(
+                    frame,
+                    channel.min(self.channels - 1) * bytes_per_sample,
+                    self.kind,
+                    self.bits,
+                )
+            };
+            let stereo = if self.preserve_stereo {
+                match (sample(0), sample(1)) {
+                    (Some(left), Some(right)) => [left, right],
+                    (Some(mono), None) => [mono, mono],
+                    _ => return Vec::new(),
+                }
+            } else {
+                let mut sum = 0.0;
+                for channel in 0..self.channels {
+                    let Some(value) = sample(channel) else {
+                        return Vec::new();
+                    };
+                    sum += value;
+                }
+                let mono = (sum / self.channels as f32).clamp(-1.0, 1.0);
+                [mono, mono]
+            };
+            decoded.push(stereo);
+        }
+        if self.rate == MIX_RATE {
+            return decoded;
+        }
+        if let Some(previous) = self.previous {
+            decoded.insert(0, previous);
+        }
+        if decoded.len() < 2 {
+            self.previous = decoded.last().copied();
+            return Vec::new();
+        }
+        let step = self.rate as f64 / MIX_RATE as f64;
+        let mut position = self.phase;
+        let end = (decoded.len() - 1) as f64;
+        let mut output = Vec::with_capacity((decoded.len() as f64 / step).ceil() as usize);
+        while position < end {
+            let a = position.floor() as usize;
+            let b = (a + 1).min(decoded.len() - 1);
+            let fraction = (position - a as f64) as f32;
+            output.push([
+                decoded[a][0] + (decoded[b][0] - decoded[a][0]) * fraction,
+                decoded[a][1] + (decoded[b][1] - decoded[a][1]) * fraction,
+            ]);
+            position += step;
+        }
+        self.phase = position - end;
+        self.previous = decoded.last().copied();
+        output
+    }
+}
+
+/// Compatibility helper used by DSP tests and diagnostics.
+pub fn to_mono_48k(raw: &[u8], channels: u16, rate: u32, kind: SampleType, bits: u16) -> Vec<f32> {
+    PcmConverter::new(channels, rate, kind, bits, false)
+        .convert(raw)
+        .into_iter()
+        .map(|frame| frame[0])
+        .collect()
+}
+
+/// Wall-clock-paced mic/system mixer (mono 48 kHz float, not thread-safe —
+/// share behind a `Mutex`).
+pub struct Mixer {
+    sys: VecDeque<StereoFrame>,
+    mic: VecDeque<StereoFrame>,
+    system_enabled: bool,
+    mic_enabled: bool,
+    limiter_gain: f32,
+    sys_received: u64,
+    mic_received: u64,
+}
+
+impl Mixer {
+    pub fn new(system_enabled: bool, mic_enabled: bool) -> Self {
+        Self {
+            sys: VecDeque::new(),
+            mic: VecDeque::new(),
+            system_enabled,
+            mic_enabled,
+            limiter_gain: 1.0,
+            sys_received: 0,
+            mic_received: 0,
+        }
+    }
+
+    pub fn push_sys(&mut self, samples: &[StereoFrame]) {
+        self.sys_received = self.sys_received.saturating_add(samples.len() as u64);
+        push_capped(&mut self.sys, samples);
+    }
+
+    pub fn push_mic(&mut self, samples: &[StereoFrame]) {
+        if self.mic_enabled {
+            self.mic_received = self.mic_received.saturating_add(samples.len() as u64);
+            push_capped(&mut self.mic, samples);
+        }
+    }
+
+    /// Pops exactly `frames` mixed samples. Missing packets become silence;
+    /// the engine's wall clock, not either physical device, owns A/V timing.
+    pub fn pop_mixed(&mut self, frames: usize) -> Option<Vec<StereoFrame>> {
+        if !self.system_enabled && !self.mic_enabled {
+            return None;
+        }
+        let mut out = Vec::with_capacity(frames);
+        for _ in 0..frames {
+            let system = if self.system_enabled {
+                self.sys.pop_front().unwrap_or([0.0; 2])
+            } else {
+                [0.0; 2]
+            };
+            let mic = if self.mic_enabled {
+                self.mic.pop_front().unwrap_or([0.0; 2])
+            } else {
+                [0.0; 2]
+            };
+            let mixed = match (self.system_enabled, self.mic_enabled) {
+                (true, true) => [system[0] + mic[0], system[1] + mic[1]],
+                (true, false) => system,
+                (false, true) => mic,
+                (false, false) => [0.0; 2],
+            };
+            out.push(mixed);
+        }
+        // Block look-ahead limiter: immediate attack prevents clipping while
+        // the gradual release avoids gain pumping after a loud overlap.
+        let peak = out
+            .iter()
+            .flat_map(|frame| frame.iter())
+            .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+        let target = if peak > 0.98 { 0.98 / peak } else { 1.0 };
+        self.limiter_gain = self.limiter_gain.min(target);
+        for frame in &mut out {
+            frame[0] = (frame[0] * self.limiter_gain).clamp(-1.0, 1.0);
+            frame[1] = (frame[1] * self.limiter_gain).clamp(-1.0, 1.0);
+        }
+        self.limiter_gain = (self.limiter_gain + 0.02).min(1.0);
+        Some(out)
+    }
+
+    /// Buffered (unmixed) sample count, for diagnostics.
+    pub fn buffered(&self) -> (usize, usize) {
+        (self.sys.len(), self.mic.len())
+    }
+
+    /// Total real device frames received, excluding writer-generated silence.
+    pub fn received(&self) -> (u64, u64) {
+        (self.sys_received, self.mic_received)
+    }
+}
+
+fn push_capped(queue: &mut VecDeque<StereoFrame>, samples: &[StereoFrame]) {
+    queue.extend(samples.iter().copied());
+    if queue.len() > MAX_QUEUED_FRAMES {
+        let stale = queue.len().saturating_sub(RECOVERY_QUEUED_FRAMES);
+        queue.drain(..stale);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Device capture (Windows/WASAPI).
+// ---------------------------------------------------------------------------
+
+/// Which sources to capture. `None` device IDs mean the Windows default
+/// for that direction; stale IDs fall back to the default, never an error.
+#[derive(Debug, Clone, Default)]
+pub struct AudioSources {
+    pub system: bool,
+    pub mic: bool,
+    pub system_device: Option<String>,
+    pub mic_device: Option<String>,
+}
+
+/// A selectable audio endpoint.
+#[derive(Debug, Clone)]
+pub struct AudioDevice {
+    /// Stable endpoint ID for capture selection.
+    pub id: String,
+    /// Human label, e.g. "Speakers (Wuzhi Audio)".
+    pub name: String,
+}
+
+/// Lists active render (speakers) and capture (mic) endpoints.
+///
+/// Never fails: unavailable enumeration yields empty vecs and the UI
+/// falls back to a "System default" choice.
+pub fn list_devices() -> (Vec<AudioDevice>, Vec<AudioDevice>) {
+    // Queries need COM on this thread; harmless when already initialized.
+    let _ = wasapi::initialize_mta();
+    (
+        endpoints(&Direction::Render),
+        endpoints(&Direction::Capture),
+    )
+}
+
+fn endpoints(direction: &Direction) -> Vec<AudioDevice> {
+    let enumerator = match DeviceEnumerator::new() {
+        Ok(e) => e,
+        Err(_) => return Vec::new(),
+    };
+    let collection = match enumerator.get_device_collection(direction) {
+        Ok(c) => c,
+        Err(_) => return Vec::new(),
+    };
+    let count = collection.get_nbr_devices().unwrap_or(0);
+    let mut out = Vec::new();
+    for i in 0..count {
+        let device = match collection.get_device_at_index(i) {
+            Ok(d) => d,
+            Err(_) => continue,
+        };
+        match (device.get_id(), device.get_friendlyname()) {
+            (Ok(id), Ok(name)) => out.push(AudioDevice { id, name }),
+            _ => continue,
+        }
+    }
+    out
+}
+
+/// Samples the microphone for `millis` ms and returns the peak level
+/// 0.0–1.0 (0 on any failure: no device, busy, unsupported format).
+///
+/// Blocking, single-threaded, self-contained: opens the endpoint (default
+/// or explicit ID with default fallback), captures, stops. Shared-mode
+/// capture coexists with an in-progress recording, so the settings meter
+/// stays live while recording too.
+pub fn sample_input_level(device_id: Option<&str>, millis: u64) -> f32 {
+    // COM on this thread; harmless when already initialized.
+    let _ = wasapi::initialize_mta();
+    let level = sample_inner(device_id, millis);
+    level.unwrap_or(0.0).clamp(0.0, 1.0)
+}
+
+fn sample_inner(device_id: Option<&str>, millis: u64) -> anyhow::Result<f32> {
+    use anyhow::Context;
+    let enumerator = DeviceEnumerator::new().context("no audio device enumerator")?;
+    let device = match device_id.filter(|s| !s.is_empty()) {
+        Some(id) => enumerator
+            .get_device(id)
+            .or_else(|_| enumerator.get_default_device(&Direction::Capture))?,
+        None => enumerator.get_default_device(&Direction::Capture)?,
+    };
+    let mut client = device.get_iaudioclient().context("no audio client")?;
+    let desired = WaveFormat::new(32, 32, &SampleType::Float, MIX_RATE as usize, 2, None);
+    let (_def, min) = client.get_device_period().context("no device period")?;
+    let mode = StreamMode::PollingShared {
+        autoconvert: true,
+        buffer_duration_hns: min,
+    };
+    let delivered = if client
+        .initialize_client(&desired, &Direction::Capture, &mode)
+        .is_ok()
+    {
+        (2u16, MIX_RATE, SampleType::Float, 32u16)
+    } else {
+        let mix = client.get_mixformat().context("no mix format")?;
+        let fmt = (
+            mix.get_nchannels(),
+            mix.get_samplespersec(),
+            mix.get_subformat().unwrap_or(SampleType::Float),
+            mix.get_bitspersample(),
+        );
+        client
+            .initialize_client(&mix, &Direction::Capture, &mode)
+            .context("audio client init failed")?;
+        fmt
+    };
+    let (channels, rate, kind, bits) = delivered;
+    let blockalign = (channels as usize * (bits as usize / 8)).max(1);
+    let capture: AudioCaptureClient = client
+        .get_audiocaptureclient()
+        .context("no capture client")?;
+    client.start_stream().context("stream start failed")?;
+    let deadline = std::time::Instant::now() + Duration::from_millis(millis.max(20));
+    let mut bytes: VecDeque<u8> = VecDeque::new();
+    while std::time::Instant::now() < deadline {
+        let _ = capture.read_from_device_to_deque(&mut bytes);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = client.stop_stream();
+    let whole = bytes.len() / blockalign;
+    if whole == 0 {
+        return Ok(0.0);
+    }
+    let contiguous = bytes.make_contiguous();
+    let mono = to_mono_48k(
+        &contiguous[..whole * blockalign],
+        channels,
+        rate,
+        kind,
+        bits,
+    );
+    Ok(mono.iter().fold(0.0f32, |a, &b| a.max(b.abs())))
+}
+
+/// A persistent microphone meter. The WASAPI endpoint lives entirely on its
+/// worker thread; callers only perform a lock-free read of the latest value.
+pub struct MicMeterHandle {
+    level: SharedLevel,
+    stop: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl MicMeterHandle {
+    pub fn level(&self) -> f32 {
+        load_level(&self.level)
+    }
+
+    pub fn stop(mut self) {
+        self.shutdown();
+    }
+
+    fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+        self.level.store(0.0f32.to_bits(), Ordering::Relaxed);
+    }
+}
+
+impl Drop for MicMeterHandle {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Opens one long-lived WASAPI capture stream and keeps it alive until the
+/// handle is stopped. Device failures are retried so unplugging a microphone
+/// does not permanently kill the meter.
+pub fn spawn_mic_meter(device_id: Option<String>) -> anyhow::Result<MicMeterHandle> {
+    use anyhow::Context;
+
+    let level = shared_level();
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_level = level.clone();
+    let worker_stop = stop.clone();
+    let join = std::thread::Builder::new()
+        .name("kelios-mic-meter".into())
+        .spawn(move || {
+            while !worker_stop.load(Ordering::Relaxed) {
+                if let Err(err) = meter_session(
+                    device_id.as_deref(),
+                    worker_level.clone(),
+                    worker_stop.clone(),
+                ) {
+                    worker_level.store(0.0f32.to_bits(), Ordering::Relaxed);
+                    if !worker_stop.load(Ordering::Relaxed) {
+                        warn!("microphone meter unavailable, retrying: {err:#}");
+                    }
+                }
+                // Stop-aware retry delay, bounded so shutdown remains quick.
+                for _ in 0..10 {
+                    if worker_stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        })
+        .context("failed to spawn microphone meter thread")?;
+
+    Ok(MicMeterHandle {
+        level,
+        stop,
+        join: Some(join),
+    })
+}
+
+fn meter_session(
+    device_id: Option<&str>,
+    level: SharedLevel,
+    stop: Arc<AtomicBool>,
+) -> anyhow::Result<()> {
+    use anyhow::Context;
+
+    let _ = wasapi::initialize_mta();
+    let enumerator = DeviceEnumerator::new().context("no audio device enumerator")?;
+    let device = match device_id.filter(|s| !s.is_empty()) {
+        Some(id) => enumerator
+            .get_device(id)
+            .or_else(|_| enumerator.get_default_device(&Direction::Capture))?,
+        None => enumerator.get_default_device(&Direction::Capture)?,
+    };
+    let mut client = device.get_iaudioclient().context("no audio client")?;
+    let desired = WaveFormat::new(32, 32, &SampleType::Float, MIX_RATE as usize, 2, None);
+    let (_default_period, min_period) = client.get_device_period().context("no device period")?;
+    let mode = StreamMode::EventsShared {
+        autoconvert: true,
+        buffer_duration_hns: min_period,
+    };
+    let delivered = if client
+        .initialize_client(&desired, &Direction::Capture, &mode)
+        .is_ok()
+    {
+        (2u16, MIX_RATE, SampleType::Float, 32u16)
+    } else {
+        let mix = client.get_mixformat().context("no mix format")?;
+        let format = (
+            mix.get_nchannels(),
+            mix.get_samplespersec(),
+            mix.get_subformat().unwrap_or(SampleType::Float),
+            mix.get_bitspersample(),
+        );
+        client
+            .initialize_client(&mix, &Direction::Capture, &mode)
+            .context("microphone meter client init failed")?;
+        format
+    };
+    let (channels, rate, kind, bits) = delivered;
+    let blockalign = (channels as usize * (bits as usize / 8)).max(1);
+    let capture: AudioCaptureClient = client
+        .get_audiocaptureclient()
+        .context("no microphone capture client")?;
+    let event = client
+        .set_get_eventhandle()
+        .context("no microphone meter event")?;
+    client
+        .start_stream()
+        .context("microphone meter stream start failed")?;
+    info!("microphone meter live: {channels}ch @{rate}Hz ({bits}-bit)");
+
+    let mut bytes = VecDeque::with_capacity(1 << 16);
+    let mut failures = 0u32;
+    while !stop.load(Ordering::Relaxed) {
+        if event.wait_for_event(100).is_err() {
+            update_level(&level, 0.0);
+            continue;
+        }
+        let mut read_any = false;
+        loop {
+            match capture.get_next_packet_size() {
+                Ok(Some(frames)) if frames > 0 => {
+                    if capture.read_from_device_to_deque(&mut bytes).is_err() {
+                        failures += 1;
+                        break;
+                    }
+                    failures = 0;
+                    read_any = true;
+                }
+                Ok(_) => break,
+                Err(_) => {
+                    failures += 1;
+                    break;
+                }
+            }
+        }
+        if failures > 20 {
+            let _ = client.stop_stream();
+            anyhow::bail!("microphone stopped responding");
+        }
+        let whole = bytes.len() / blockalign;
+        if read_any && whole > 0 {
+            let take = whole * blockalign;
+            let chunk: Vec<u8> = bytes.drain(..take).collect();
+            let mono = to_mono_48k(&chunk, channels, rate, kind, bits);
+            let peak = mono
+                .iter()
+                .fold(0.0f32, |value, sample| value.max(sample.abs()));
+            update_level(&level, peak);
+        } else {
+            update_level(&level, 0.0);
+        }
+    }
+    let _ = client.stop_stream();
+    level.store(0.0f32.to_bits(), Ordering::Relaxed);
+    info!("microphone meter stopped");
+    Ok(())
+}
+
+/// Spawns loopback and/or mic capture threads feeding `mixer`.
+///
+/// Each source is best-effort: a missing device logs a warning and that
+/// source stays silent instead of failing the recording. Returns the
+/// thread handles (joined by the engine on stop).
+pub fn spawn_audio_capture(
+    sources: AudioSources,
+    mixer: Arc<Mutex<Mixer>>,
+    stop: Arc<AtomicBool>,
+    mic_level: SharedLevel,
+) -> Vec<JoinHandle<()>> {
+    let mut joins = Vec::new();
+    if sources.system {
+        let (mixer, stop) = (mixer.clone(), stop.clone());
+        let device = sources.system_device.clone();
+        joins.push(
+            std::thread::Builder::new()
+                .name("kelios-audio-sys".into())
+                .spawn(move || {
+                    capture_with_retry(Direction::Render, true, device, mixer, stop, None);
+                })
+                .expect("failed to spawn system audio thread"),
+        );
+    }
+    if sources.mic {
+        let (mixer, stop) = (mixer.clone(), stop.clone());
+        let device = sources.mic_device.clone();
+        joins.push(
+            std::thread::Builder::new()
+                .name("kelios-audio-mic".into())
+                .spawn(move || {
+                    capture_with_retry(
+                        Direction::Capture,
+                        false,
+                        device,
+                        mixer,
+                        stop,
+                        Some(mic_level),
+                    );
+                })
+                .expect("failed to spawn mic thread"),
+        );
+    }
+    joins
+}
+
+/// Keeps a requested source alive across endpoint invalidation, default-device
+/// changes, sleep/resume, and USB reconnects.
+fn capture_with_retry(
+    endpoint: Direction,
+    loopback: bool,
+    device_id: Option<String>,
+    mixer: Arc<Mutex<Mixer>>,
+    stop: Arc<AtomicBool>,
+    level: Option<SharedLevel>,
+) {
+    while !stop.load(Ordering::Relaxed) {
+        if let Err(err) = capture_loop(
+            endpoint.clone(),
+            loopback,
+            device_id.clone(),
+            mixer.clone(),
+            stop.clone(),
+            level.clone(),
+        ) {
+            if !stop.load(Ordering::Relaxed) {
+                warn!(
+                    "{} audio unavailable, retrying: {err:#}",
+                    if loopback { "system" } else { "microphone" }
+                );
+            }
+        }
+        if let Some(level) = &level {
+            level.store(0.0f32.to_bits(), Ordering::Relaxed);
+        }
+        for _ in 0..10 {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// One device capture loop.
+///
+/// `loopback` selects a capture client on the default *render* endpoint
+/// (WASAPI loopback) instead of the default capture endpoint (mic).
+/// An explicit `device_id` opens that endpoint; missing/stale IDs fall
+/// back to the direction default so unplugging never fails a recording.
+fn capture_loop(
+    endpoint: Direction,
+    loopback: bool,
+    device_id: Option<String>,
+    mixer: Arc<Mutex<Mixer>>,
+    stop: Arc<AtomicBool>,
+    level: Option<SharedLevel>,
+) -> anyhow::Result<()> {
+    use anyhow::Context;
+    // Every worker owns its COM apartment.
+    let _ = wasapi::initialize_mta();
+    let enumerator = DeviceEnumerator::new().context("no audio device enumerator")?;
+    let device = match device_id.as_deref().filter(|s| !s.is_empty()) {
+        Some(id) => match enumerator.get_device(id) {
+            Ok(d) => {
+                info!("audio: using selected endpoint");
+                d
+            }
+            Err(_) => {
+                warn!("selected audio endpoint gone, using default");
+                enumerator
+                    .get_default_device(&endpoint)
+                    .context("no default audio device for capture")?
+            }
+        },
+        None => enumerator
+            .get_default_device(&endpoint)
+            .context("no default audio device for capture")?,
+    };
+    let mut client = device.get_iaudioclient().context("no audio client")?;
+
+    // Prefer device-rate-independent f32 stereo 48 kHz and let WASAPI
+    // convert; fall back to the raw mix format on stubborn devices.
+    let desired = WaveFormat::new(32, 32, &SampleType::Float, MIX_RATE as usize, 2, None);
+    let (_def_period, min_period) = client.get_device_period().context("no device period")?;
+    // Event-driven shared mode avoids polling COM on the process scheduler.
+    // The separate media-clock writer supplies silence for packet underruns.
+    let mode = StreamMode::EventsShared {
+        autoconvert: true,
+        buffer_duration_hns: min_period,
+    };
+    let delivered = if client
+        .initialize_client(&desired, &Direction::Capture, &mode)
+        .is_ok()
+    {
+        (2u16, MIX_RATE, SampleType::Float, 32u16)
+    } else {
+        let mix = client.get_mixformat().context("no mix format")?;
+        let fmt = (
+            mix.get_nchannels(),
+            mix.get_samplespersec(),
+            mix.get_subformat().unwrap_or(SampleType::Float),
+            mix.get_bitspersample(),
+        );
+        client
+            .initialize_client(&mix, &Direction::Capture, &mode)
+            .context("audio client init failed")?;
+        fmt
+    };
+    let (channels, rate, kind, bits) = delivered;
+    let blockalign = (channels as usize * (bits as usize / 8)).max(1);
+    let mut converter = PcmConverter::new(channels, rate, kind, bits, loopback);
+    info!(
+        "audio capture live: {} {}ch @{}Hz ({}-bit {})",
+        if loopback { "loopback" } else { "mic" },
+        channels,
+        rate,
+        bits,
+        if kind == SampleType::Float {
+            "float"
+        } else {
+            "int"
+        }
+    );
+
+    let capture: AudioCaptureClient = client
+        .get_audiocaptureclient()
+        .context("no capture client")?;
+    let event = client
+        .set_get_eventhandle()
+        .context("no audio capture event")?;
+    client.start_stream().context("audio stream start failed")?;
+
+    let mut bytes: VecDeque<u8> = VecDeque::with_capacity(1 << 20);
+    let mut failures = 0u32;
+    let mut frames_total: u64 = 0;
+    while !stop.load(Ordering::Relaxed) {
+        if event.wait_for_event(100).is_err() {
+            continue;
+        }
+        loop {
+            match capture.get_next_packet_size() {
+                Ok(Some(frames)) if frames > 0 => {
+                    if capture.read_from_device_to_deque(&mut bytes).is_err() {
+                        failures += 1;
+                        break;
+                    }
+                    failures = 0;
+                }
+                Ok(_) => break,
+                Err(_) => {
+                    failures += 1;
+                    break;
+                }
+            }
+        }
+        if failures > 20 {
+            warn!("audio device stopped responding, ending source");
+            break;
+        }
+        let whole = bytes.len() / blockalign;
+        if whole > 0 {
+            let take = whole * blockalign;
+            let chunk: Vec<u8> = bytes.drain(..take).collect();
+            let converted = converter.convert(&chunk);
+            if !converted.is_empty() {
+                if let Some(level) = &level {
+                    let peak = converted
+                        .iter()
+                        .flat_map(|frame| frame.iter())
+                        .fold(0.0f32, |value, sample| value.max(sample.abs()));
+                    update_level(level, peak);
+                }
+                frames_total += converted.len() as u64;
+                let mut mixer = mixer.lock().unwrap();
+                if loopback {
+                    mixer.push_sys(&converted);
+                } else {
+                    mixer.push_mic(&converted);
+                }
+            }
+        }
+    }
+    let _ = client.stop_stream();
+    if let Some(level) = &level {
+        level.store(0.0f32.to_bits(), Ordering::Relaxed);
+    }
+    info!(
+        "audio {} stopped: {} frames captured",
+        if loopback { "loopback" } else { "mic" },
+        frames_total
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_level_has_fast_attack_and_bounded_decay() {
+        let level = shared_level();
+        assert_eq!(load_level(&level), 0.0);
+        update_level(&level, 0.8);
+        assert!((load_level(&level) - 0.8).abs() < f32::EPSILON);
+        update_level(&level, 0.0);
+        let decayed = load_level(&level);
+        assert!(decayed > 0.0 && decayed < 0.8);
+        update_level(&level, f32::NAN);
+        assert!(load_level(&level).is_finite());
+    }
+
+    fn sine_i16_stereo(rate: u32, secs: f32, amp: f32) -> Vec<u8> {
+        let n = (rate as f32 * secs) as usize;
+        let mut raw = Vec::with_capacity(n * 4);
+        for i in 0..n {
+            let v = (amp
+                * (i as f32 * 440.0 * 2.0 * std::f32::consts::PI / rate as f32).sin()
+                * 32767.0) as i16;
+            raw.extend_from_slice(&v.to_le_bytes());
+            raw.extend_from_slice(&v.to_le_bytes());
+        }
+        raw
+    }
+
+    #[test]
+    fn converts_i16_stereo_441_to_mono_48k() {
+        let raw = sine_i16_stereo(44100, 0.1, 0.5);
+        let out = to_mono_48k(&raw, 2, 44100, SampleType::Int, 16);
+        // A streaming resampler retains one boundary frame for interpolation
+        // with the next packet.
+        assert!((4799..=4800).contains(&out.len()));
+        let peak = out.iter().fold(0.0f32, |a, &b| a.max(b.abs()));
+        assert!(peak > 0.4 && peak <= 0.5, "peak={peak}");
+    }
+
+    #[test]
+    fn f32_48k_mono_passthrough() {
+        let raw: Vec<u8> = [0.25f32, -0.5, 0.0, 1.0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let out = to_mono_48k(&raw, 1, MIX_RATE, SampleType::Float, 32);
+        assert_eq!(out, vec![0.25, -0.5, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn unsupported_layout_yields_silence_gap() {
+        assert!(to_mono_48k(&[0u8; 100], 2, 44100, SampleType::Int, 8).is_empty());
+        assert!(to_mono_48k(&[], 2, 44100, SampleType::Int, 16).is_empty());
+    }
+
+    #[test]
+    fn mixer_passes_system_through_without_mic() {
+        let mut m = Mixer::new(true, false);
+        assert_eq!(m.pop_mixed(100).unwrap(), vec![[0.0; 2]; 100]);
+        m.push_sys(&vec![[0.4; 2]; 200]);
+        let out = m.pop_mixed(100).unwrap();
+        assert_eq!(out, vec![[0.4; 2]; 100]);
+        let out = m.pop_mixed(200).unwrap();
+        assert_eq!(&out[..100], &vec![[0.4; 2]; 100]);
+        assert_eq!(&out[100..], &vec![[0.0; 2]; 100]);
+    }
+
+    #[test]
+    fn mixer_averages_mic_and_system() {
+        let mut m = Mixer::new(true, true);
+        m.push_sys(&vec![[0.6; 2]; 100]);
+        m.push_mic(&vec![[0.2; 2]; 100]);
+        let out = m.pop_mixed(100).unwrap();
+        assert!(out.iter().flatten().all(|&v| (v - 0.8).abs() < 1e-6));
+    }
+
+    #[test]
+    fn mixer_pads_mic_underrun_with_silence() {
+        let mut m = Mixer::new(true, true);
+        m.push_sys(&vec![[0.6; 2]; 100]);
+        m.push_mic(&vec![[0.2; 2]; 40]);
+        let out = m.pop_mixed(100).unwrap();
+        assert!((out[0][0] - 0.8).abs() < 1e-6);
+        // Mic ran dry: system audio keeps its original loudness.
+        assert!((out[80][0] - 0.6).abs() < 1e-6);
+    }
+
+    #[test]
+    fn mixer_caps_queues_against_stall() {
+        let mut m = Mixer::new(true, true);
+        m.push_sys(&vec![[0.1; 2]; MAX_QUEUED_FRAMES + 1000]);
+        let (sys, _) = m.buffered();
+        assert_eq!(sys, RECOVERY_QUEUED_FRAMES);
+    }
+
+    #[test]
+    fn mixer_uses_mic_as_clock_when_system_audio_is_off() {
+        let mut m = Mixer::new(false, true);
+        m.push_mic(&[[0.35; 2]; 100]);
+        assert_eq!(m.pop_mixed(100).unwrap(), vec![[0.35; 2]; 100]);
+    }
+
+    #[test]
+    fn system_converter_preserves_stereo() {
+        let raw: Vec<u8> = [0.25f32, -0.5, 0.75, -0.25]
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect();
+        let out = PcmConverter::new(2, MIX_RATE, SampleType::Float, 32, true).convert(&raw);
+        assert_eq!(out, vec![[0.25, -0.5], [0.75, -0.25]]);
+    }
+
+    #[test]
+    fn limiter_prevents_dual_source_clipping() {
+        let mut mixer = Mixer::new(true, true);
+        mixer.push_sys(&[[1.0; 2]; 960]);
+        mixer.push_mic(&[[1.0; 2]; 960]);
+        let out = mixer.pop_mixed(960).unwrap();
+        let peak = out.iter().flatten().fold(0.0f32, |a, &b| a.max(b.abs()));
+        assert!(peak <= 0.981, "peak was {peak}");
+    }
+}
