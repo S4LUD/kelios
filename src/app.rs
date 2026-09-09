@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 
 use dioxus::prelude::*;
+use lucide_dioxus::{Circle, Ellipsis, Minus, Plus, RectangleHorizontal, X};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
@@ -90,6 +91,18 @@ struct Ack {
 #[derive(Serialize)]
 struct DeviceArgs {
     device: Option<String>,
+}
+
+#[derive(Serialize)]
+struct CameraBackgroundArgs {
+    kind: String,
+}
+
+#[derive(Deserialize)]
+struct StringResp {
+    ok: bool,
+    data: Option<String>,
+    error: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -289,56 +302,66 @@ fn Bubble() -> Element {
                 }
             }
             div {
-                class: if menu_open() { "bubble-controller open" } else { "bubble-controller" },
-                if menu_open() {
-                    div {
-                        class: "bubble-options",
-                        button {
-                            class: "bubble-control-button",
-                            title: "Make camera smaller",
-                            aria_label: "Make camera smaller",
-                            onclick: move |_| async move {
-                                let args = serde_wasm_bindgen::to_value(&BubbleResizeArgs { delta: -1 })
-                                    .unwrap();
-                                let _ = invoke("resize_camera_bubble", args).await;
-                            },
-                            "−"
-                        }
-                        button {
-                            class: "bubble-control-button bubble-shape-button",
-                            title: if circle() { "Switch to rectangle" } else { "Switch to circle" },
-                            aria_label: if circle() { "Switch camera preview to rectangle" } else { "Switch camera preview to circle" },
-                            onclick: move |_| async move {
-                                let raw = invoke("toggle_camera_shape", JsValue::UNDEFINED).await;
-                                if let Ok(response) = serde_wasm_bindgen::from_value::<BubbleAppearanceResp>(raw) {
-                                    if response.ok {
-                                        if let Some(appearance) = response.data {
-                                            circle.set(appearance.circle);
-                                        }
+                class: "bubble-controller",
+                div {
+                    class: if menu_open() { "bubble-control-pill open" } else { "bubble-control-pill" },
+                    button {
+                        class: "bubble-control-button",
+                        title: "Make camera smaller",
+                        aria_label: "Make camera smaller",
+                        tabindex: if menu_open() { "0" } else { "-1" },
+                        onclick: move |_| async move {
+                            let args = serde_wasm_bindgen::to_value(&BubbleResizeArgs { delta: -1 })
+                                .unwrap();
+                            let _ = invoke("resize_camera_bubble", args).await;
+                        },
+                        Minus { class: "bubble-control-icon", size: 14, stroke_width: 3 }
+                    }
+                    button {
+                        class: "bubble-control-button bubble-shape-button",
+                        title: if circle() { "Switch to rectangle" } else { "Switch to circle" },
+                        aria_label: if circle() { "Switch camera preview to rectangle" } else { "Switch camera preview to circle" },
+                        tabindex: if menu_open() { "0" } else { "-1" },
+                        onclick: move |_| async move {
+                            let raw = invoke("toggle_camera_shape", JsValue::UNDEFINED).await;
+                            if let Ok(response) = serde_wasm_bindgen::from_value::<BubbleAppearanceResp>(raw) {
+                                if response.ok {
+                                    if let Some(appearance) = response.data {
+                                        circle.set(appearance.circle);
                                     }
                                 }
-                            },
-                            if circle() { "▭" } else { "●" }
-                        }
-                        button {
-                            class: "bubble-control-button bubble-plus-button",
-                            title: "Make camera larger",
-                            aria_label: "Make camera larger",
-                            onclick: move |_| async move {
-                                let args = serde_wasm_bindgen::to_value(&BubbleResizeArgs { delta: 1 })
-                                    .unwrap();
-                                let _ = invoke("resize_camera_bubble", args).await;
-                            },
-                            "+"
+                            }
+                        },
+                        if circle() {
+                            RectangleHorizontal { class: "bubble-control-icon", size: 14, stroke_width: 3 }
+                        } else {
+                            Circle { class: "bubble-control-icon", size: 14, stroke_width: 3 }
                         }
                     }
-                }
-                button {
-                    class: "bubble-menu-button",
-                    title: if menu_open() { "Hide camera options" } else { "Show camera options" },
-                    aria_label: if menu_open() { "Hide camera options" } else { "Show camera options" },
-                    onclick: move |_| menu_open.toggle(),
-                    "•••"
+                    button {
+                        class: "bubble-control-button bubble-plus-button",
+                        title: "Make camera larger",
+                        aria_label: "Make camera larger",
+                        tabindex: if menu_open() { "0" } else { "-1" },
+                        onclick: move |_| async move {
+                            let args = serde_wasm_bindgen::to_value(&BubbleResizeArgs { delta: 1 })
+                                .unwrap();
+                            let _ = invoke("resize_camera_bubble", args).await;
+                        },
+                        Plus { class: "bubble-control-icon", size: 14, stroke_width: 3 }
+                    }
+                    button {
+                        class: if menu_open() { "bubble-menu-button open" } else { "bubble-menu-button" },
+                        title: if menu_open() { "Close camera options" } else { "Show camera options" },
+                        aria_label: if menu_open() { "Close camera options" } else { "Show camera options" },
+                        aria_expanded: menu_open(),
+                        onclick: move |_| menu_open.toggle(),
+                        if menu_open() {
+                            X { class: "bubble-menu-glyph", size: 14, stroke_width: 3 }
+                        } else {
+                            Ellipsis { class: "bubble-menu-glyph", size: 14, stroke_width: 3 }
+                        }
+                    }
                 }
             }
         }
@@ -366,6 +389,9 @@ pub fn App() -> Element {
     let mut cam_devices = use_signal(Vec::<CameraDevice>::new);
     // Empty = camera off; "__default__" = first available camera.
     let mut camera_sel = use_signal(String::new);
+    let camera_background = use_signal(|| String::from("none"));
+    let camera_background_name = use_signal(String::new);
+    let camera_background_busy = use_signal(|| false);
     let mut corner = use_signal(|| String::from("br"));
     let mut mic_level = use_signal(|| 0.0f32);
     let mut meter_state = use_signal(String::new);
@@ -641,6 +667,61 @@ pub fn App() -> Element {
         }
     };
 
+    let set_background = move |kind: &'static str| {
+        to_owned![camera_background, camera_background_busy, error];
+        async move {
+            camera_background_busy.set(true);
+            let args = serde_wasm_bindgen::to_value(&CameraBackgroundArgs {
+                kind: kind.to_owned(),
+            })
+            .unwrap();
+            match serde_wasm_bindgen::from_value::<StringResp>(
+                invoke("set_camera_background", args).await,
+            ) {
+                Ok(response) if response.ok => camera_background.set(kind.to_owned()),
+                Ok(response) => error.set(
+                    response
+                        .error
+                        .unwrap_or_else(|| String::from("could not change camera background")),
+                ),
+                Err(_) => error.set(String::from("unexpected camera background response")),
+            }
+            camera_background_busy.set(false);
+        }
+    };
+
+    let choose_background = move |_| {
+        to_owned![
+            camera_background,
+            camera_background_name,
+            camera_background_busy,
+            error
+        ];
+        async move {
+            camera_background_busy.set(true);
+            match serde_wasm_bindgen::from_value::<StringResp>(
+                invoke("choose_camera_background", JsValue::UNDEFINED).await,
+            ) {
+                Ok(StringResp {
+                    ok: true,
+                    data: Some(name),
+                    ..
+                }) if !name.is_empty() => {
+                    camera_background.set(String::from("image"));
+                    camera_background_name.set(name);
+                }
+                Ok(StringResp { ok: true, .. }) => {}
+                Ok(response) => error.set(
+                    response
+                        .error
+                        .unwrap_or_else(|| String::from("could not load camera background")),
+                ),
+                Err(_) => error.set(String::from("unexpected camera background response")),
+            }
+            camera_background_busy.set(false);
+        }
+    };
+
     let recording = status.read().recording;
     let recording_fps = status.read().fps;
     let elapsed = fmt_duration(status.read().elapsed_ms);
@@ -908,6 +989,46 @@ pub fn App() -> Element {
 
             div {
                 class: "format-row",
+                div {
+                    class: "setting-copy",
+                    span { class: "format-label", "Camera background" }
+                    if camera_background.read().as_str() == "image" && !camera_background_name.read().is_empty() {
+                        span { class: "setting-note", title: "{camera_background_name}", "{camera_background_name}" }
+                    } else {
+                        span { class: "setting-note", "AI person cutout · no green screen" }
+                    }
+                }
+                div {
+                    class: "segmented camera-background-options",
+                    button {
+                        class: if camera_background.read().as_str() == "none" { "seg active" } else { "seg" },
+                        disabled: busy() || recording || camera_background_busy(),
+                        onclick: move |_| set_background("none"),
+                        "Off"
+                    }
+                    button {
+                        class: if camera_background.read().as_str() == "blur" { "seg active" } else { "seg" },
+                        disabled: busy() || recording || camera_background_busy(),
+                        onclick: move |_| set_background("blur"),
+                        "Blur"
+                    }
+                    button {
+                        class: if camera_background.read().as_str() == "color" { "seg active" } else { "seg" },
+                        disabled: busy() || recording || camera_background_busy(),
+                        onclick: move |_| set_background("color"),
+                        "Color"
+                    }
+                    button {
+                        class: if camera_background.read().as_str() == "image" { "seg active" } else { "seg" },
+                        disabled: busy() || recording || camera_background_busy(),
+                        onclick: choose_background,
+                        "Image…"
+                    }
+                }
+            }
+
+            div {
+                class: "format-row",
                 span { class: "format-label", "Camera corner" }
                 div {
                     class: "segmented",
@@ -956,8 +1077,10 @@ pub fn App() -> Element {
                     role: "status",
                     button {
                         class: "toast-close",
+                        title: "Dismiss",
+                        aria_label: "Dismiss recording saved notification",
                         onclick: move |_| done.set(None),
-                        "×"
+                        X { class: "toast-close-icon", size: 15, stroke_width: 3 }
                     }
                     b { "Recording saved" }
                     div { class: "done-row", "File: " span { class: "mono", "{info.output_path}" } }

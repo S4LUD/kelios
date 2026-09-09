@@ -31,6 +31,12 @@ use windows::{
     },
 };
 
+mod background;
+pub use background::{
+    load_background_image, spawn_background_pipeline, BackgroundEffect, BackgroundImage,
+    BackgroundSettings,
+};
+
 /// First video stream index for the source reader.
 const FIRST_VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 /// Media-type-changed flag on read samples.
