@@ -738,7 +738,7 @@ pub fn App() -> Element {
             header {
                 class: "header",
                 div {
-                    span { class: "eyebrow", "Hey, champ!" }
+                    span { class: "eyebrow", "Screen recorder" }
                     h1 { "Kelios" span { class: "dot", "." } }
                 }
                 span {
@@ -752,15 +752,15 @@ pub fn App() -> Element {
                 div {
                     class: "hero-text",
                     if recording {
-                        h2 { "You're " span { class: "pop", "live!" } }
+                        h2 { "Recording in progress" }
                     } else {
-                        h2 { "Let's get " span { class: "pop", "recording!" } }
+                        h2 { "Ready to record" }
                     }
                     p { class: "hero-sub",
                         {if recording {
-                            format!("{elapsed} on the clock — looking smooth.")
+                            format!("Capturing your screen · {elapsed} elapsed")
                         } else {
-                            String::from("Buttery cursor-following zoom, live on your hotkeys.")
+                            String::from("Capture your screen, audio, camera, and cursor-focused zoom.")
                         }}
                     }
                 }
@@ -782,11 +782,10 @@ pub fn App() -> Element {
             }
 
             p { class: "hint",
-                "Record the primary monitor at your display's refresh rate "
-                "(Auto, e.g. 75 Hz → 75 fps) or pin 24/30/60 fps. While recording: "
+                span { class: "hint-title", "Keyboard shortcuts" }
+                "During recording: "
                 b { "F6" } " → 1.5×, " b { "F7" } " → 2.5×, " b { "Shift+F8" } " → 4×. "
-                "Press the combo again to zoom back out. The zoom follows your cursor; "
-                "with auto zoom on, an idle mouse releases the zoom and movement zooms back in."
+                "Press the active shortcut again to reset zoom. Auto uses your display refresh rate."
             }
 
             div {
@@ -800,6 +799,13 @@ pub fn App() -> Element {
                         "{zoom_scale:.2}× {zoom_preset}" } }
             }
 
+            section {
+                class: "settings-panel",
+                div {
+                    class: "panel-heading",
+                    h3 { "Recording" }
+                    p { "Video format, frame rate, and zoom behavior" }
+                }
             div {
                 class: "format-row",
                 span { class: "format-label", "Output format" }
@@ -871,6 +877,16 @@ pub fn App() -> Element {
                     }
                 }
             }
+
+            }
+
+            section {
+                class: "settings-panel",
+                div {
+                    class: "panel-heading",
+                    h3 { "Audio" }
+                    p { "Microphone and system sound sources" }
+                }
 
             div {
                 class: "format-row",
@@ -963,6 +979,16 @@ pub fn App() -> Element {
                     }
                 }
             }
+
+            }
+
+            section {
+                class: "settings-panel",
+                div {
+                    class: "panel-heading",
+                    h3 { "Camera" }
+                    p { "Preview source, background, and placement" }
+                }
 
             div {
                 class: "format-row",
@@ -1063,6 +1089,8 @@ pub fn App() -> Element {
                         "BR"
                     }
                 }
+            }
+
             }
 
             // Start/stop live in the hero card above.
