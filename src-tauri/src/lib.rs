@@ -53,6 +53,64 @@ struct AudioDeviceLists {
     inputs: Vec<AudioDeviceInfo>,
 }
 
+#[derive(Serialize, Clone)]
+struct CaptureTargetInfo {
+    id: String,
+    name: String,
+    kind: String,
+    width: u32,
+    height: u32,
+    primary: bool,
+}
+
+impl From<kelios_engine::CaptureSource> for CaptureTargetInfo {
+    fn from(source: kelios_engine::CaptureSource) -> Self {
+        Self {
+            id: source.id,
+            name: source.name,
+            kind: match source.kind {
+                kelios_engine::CaptureSourceKind::Display => String::from("display"),
+                kelios_engine::CaptureSourceKind::Window => String::from("window"),
+            },
+            width: source.bounds.width,
+            height: source.bounds.height,
+            primary: source.primary,
+        }
+    }
+}
+
+#[tauri::command]
+fn list_capture_targets() -> Vec<CaptureTargetInfo> {
+    kelios_engine::list_capture_sources()
+        .into_iter()
+        .map(Into::into)
+        .collect()
+}
+
+/// Returns width/height (u32 LE) followed by RGBA pixels for a source card.
+/// WGC initialization is serialized: opening many sessions simultaneously is
+/// expensive on some GPU drivers and can make the picker itself stutter.
+#[tauri::command]
+async fn get_capture_target_preview(id: String) -> tauri::ipc::Response {
+    static PREVIEW_CAPTURE_LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let lock = PREVIEW_CAPTURE_LOCK.get_or_init(|| Mutex::new(()));
+        let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        kelios_engine::capture_source_thumbnail(&id, 320, 180)
+    })
+    .await;
+    match result {
+        Ok(Ok(frame)) => {
+            let mut payload = Vec::with_capacity(8 + frame.data.len());
+            payload.extend_from_slice(&frame.width.to_le_bytes());
+            payload.extend_from_slice(&frame.height.to_le_bytes());
+            extend_rgba_from_bgra(&mut payload, &frame.data);
+            tauri::ipc::Response::new(payload)
+        }
+        _ => tauri::ipc::Response::new(Vec::<u8>::new()),
+    }
+}
+
 #[tauri::command]
 fn list_audio_devices() -> AudioDeviceLists {
     let (outputs, inputs) = kelios_engine::list_devices();
@@ -233,11 +291,12 @@ fn default_out_dir(app: &tauri::AppHandle) -> std::path::PathBuf {
 fn start_recording(
     format: String,
     fps: Option<String>,
-    idle_zoom: Option<bool>,
+    capture_target: Option<String>,
     mic: Option<bool>,
     system: Option<bool>,
     mic_device: Option<String>,
     system_device: Option<String>,
+    corner: Option<String>,
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> OpResult<StartInfo> {
@@ -253,14 +312,65 @@ fn start_recording(
         "mkv" => OutputFormat::Mkv,
         other => return OpResult::err(format!("unknown format: {other}")),
     };
-    // "auto" (the default) paces the recording at what the device can do:
-    // the display's refresh rate, capped on the software-encoder fallback.
+    let capture_target = match resolve_capture_target_id(capture_target.as_deref()) {
+        Ok(target) => target,
+        Err(err) => return OpResult::err(format!("invalid capture target: {err}")),
+    };
+    // "auto" paces at the selected display, or the display containing the
+    // selected window, then remains subject to the encoder safety fallback.
     let fps = match fps.as_deref() {
-        None | Some("auto") => kelios_engine::recommended_fps(),
+        None | Some("auto") => kelios_engine::recommended_fps_for_target(&capture_target),
         Some("24") => 24,
         Some("30") => 30,
         Some("60") => 60,
         Some(other) => return OpResult::err(format!("unknown fps: {other}")),
+    };
+    let captures_full_display = matches!(
+        &capture_target,
+        kelios_engine::CaptureTarget::Display { .. }
+            | kelios_engine::CaptureTarget::PrimaryDisplay
+    );
+    let target_bounds = capture_target.desktop_bounds();
+    let external_camera = if captures_full_display {
+        None
+    } else {
+        let slot = state
+            .1
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|preview| preview.slot.clone());
+        slot.map(|slot| {
+            let bubble = state.3.lock().unwrap();
+            let (pip_width, _) = bubble_dimensions(bubble.size_index, bubble.circle);
+            let bubble_window = app.get_webview_window("cam-bubble");
+            let scale = bubble_window
+                .as_ref()
+                .and_then(|window| window.scale_factor().ok())
+                .unwrap_or(1.0)
+                .max(0.5);
+            let placement = bubble_window
+                .and_then(|window| window.outer_position().ok())
+                .map(|position| kelios_engine::CameraPlacement::Absolute {
+                    x: position.x - target_bounds.x,
+                    y: position.y - target_bounds.y,
+                })
+                .unwrap_or_else(|| {
+                    kelios_engine::CameraPlacement::Corner(match corner.as_deref() {
+                        Some("tl") => kelios_engine::PipCorner::TopLeft,
+                        Some("tr") => kelios_engine::PipCorner::TopRight,
+                        Some("bl") => kelios_engine::PipCorner::BottomLeft,
+                        Some("auto") => kelios_engine::PipCorner::Auto,
+                        _ => kelios_engine::PipCorner::BottomRight,
+                    })
+                });
+            kelios_engine::ExternalCameraConfig {
+                slot,
+                pip_width: (pip_width * scale).round().max(64.0) as u32,
+                placement,
+                circle: bubble.circle,
+            }
+        })
     };
     let recording_name = format!(
         "kelios-{}",
@@ -272,11 +382,10 @@ fn start_recording(
     let out_dir = default_out_dir(&app);
     let config = EngineConfig {
         fps,
+        capture_target,
         out_dir: out_dir.clone(),
         recording_name: recording_name.clone(),
         format,
-        // While zoomed: idle mouse for 3s → smooth zoom out; movement → in.
-        idle_zoomout_ms: if idle_zoom.unwrap_or(true) { 3000 } else { 0 },
         transition_ms: 250.0,
         follow_smoothing: 0.25,
         dead_zone_px: 20.0,
@@ -289,6 +398,7 @@ fn start_recording(
         // screen recorder) is the camera feature, so the engine bakes
         // no PiP of its own.
         camera: None,
+        external_camera,
         toggles: ToggleSource::Hotkeys,
     };
     // The recorder publishes a level from its own microphone stream. Pause
@@ -297,6 +407,13 @@ fn start_recording(
     // Remove the controller before capture starts so it can never appear in
     // the recording. The preview itself remains visible and draggable.
     set_bubble_controls_visible(&app, &state, false);
+    if !captures_full_display {
+        // A WGC window source cannot naturally include a separate
+        // top-level camera bubble; the engine composites its shared feed.
+        if let Some(bubble) = app.get_webview_window("cam-bubble") {
+            set_window_capture_excluded(&bubble, true);
+        }
+    }
     match start(config) {
         Ok(handle) => {
             let effective_fps = handle.fps;
@@ -789,6 +906,13 @@ fn work_area_near(x: i32, y: i32) -> (i32, i32, u32, u32) {
     work_area()
 }
 
+fn resolve_capture_target_id(id: Option<&str>) -> Result<kelios_engine::CaptureTarget, String> {
+    let Some(id) = id.filter(|id| !id.is_empty()) else {
+        return Err(String::from("choose a display or application window"));
+    };
+    kelios_engine::resolve_capture_target(Some(id)).map_err(|err| format!("{err:#}"))
+}
+
 /// Shows the camera bubble at the configured corner of the primary
 /// monitor's work area, so it sits above the taskbar instead of behind
 /// it. The screen recorder captures it naturally (Loom-style), so the
@@ -1112,6 +1236,8 @@ pub fn run() {
             stop_recording,
             get_status,
             list_audio_devices,
+            list_capture_targets,
+            get_capture_target_preview,
             list_cameras,
             configure_mic_meter,
             get_mic_level,

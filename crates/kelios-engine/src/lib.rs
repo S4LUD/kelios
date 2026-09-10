@@ -31,6 +31,11 @@ use tracing::info;
 
 /// Audio device listing/selection (surfaced for the settings UI).
 pub use kelios_audio::{list_devices, AudioDevice};
+/// Native screen/window target discovery and validation for the shell.
+pub use kelios_capture::{
+    capture_source_thumbnail, list_capture_sources, resolve_capture_target, resolve_region_target,
+    CaptureSource, CaptureSourceKind, CaptureTarget,
+};
 /// Camera device listing (surfaced for the settings UI).
 pub use kelios_cam::{list_cameras, CameraDevice};
 pub use kelios_encode::{OutputFormat, RecordingOutput};
@@ -59,11 +64,29 @@ pub struct CameraConfig {
     pub prefer_encoded: bool,
 }
 
+/// Existing camera output owned by the shell. Window and region capture use
+/// this to composite the visible preview without opening the device twice.
+#[derive(Debug, Clone)]
+pub struct ExternalCameraConfig {
+    pub slot: kelios_cam::CamSlot,
+    pub pip_width: u32,
+    pub placement: CameraPlacement,
+    pub circle: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum CameraPlacement {
+    Corner(kelios_focus::PipCorner),
+    Absolute { x: i32, y: i32 },
+}
+
 /// A live camera feed for the transform thread.
 #[derive(Clone)]
 struct CamFeed {
     slot: kelios_cam::CamSlot,
-    corner: kelios_focus::PipCorner,
+    placement: CameraPlacement,
+    pip_width: Option<u32>,
+    circle: bool,
 }
 
 /// Where zoom-toggle events come from.
@@ -83,13 +106,11 @@ pub enum ToggleSource {
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
     pub fps: u32,
+    pub capture_target: CaptureTarget,
     pub out_dir: PathBuf,
     pub recording_name: String,
     /// Container the user wants on disk (MP4 via crash-safe remux, or MKV).
     pub format: OutputFormat,
-    /// While zoomed, auto-release the zoom after the mouse has been idle
-    /// this long, and zoom back in when it moves again. 0 disables it.
-    pub idle_zoomout_ms: u64,
     pub transition_ms: f32,
     pub follow_smoothing: f32,
     pub dead_zone_px: f32,
@@ -103,6 +124,8 @@ pub struct EngineConfig {
     pub audio_system_device: Option<String>,
     /// Webcam PiP (`None` = off).
     pub camera: Option<CameraConfig>,
+    /// Reuse a camera preview already running in the shell.
+    pub external_camera: Option<ExternalCameraConfig>,
     pub toggles: ToggleSource,
 }
 
@@ -113,6 +136,13 @@ pub struct EngineConfig {
 /// rule 2, §4).
 pub fn recommended_fps() -> u32 {
     kelios_capture::primary_refresh_hz()
+        .unwrap_or(30)
+        .clamp(1, 240)
+}
+
+pub fn recommended_fps_for_target(target: &CaptureTarget) -> u32 {
+    kelios_capture::target_refresh_hz(target)
+        .or_else(kelios_capture::primary_refresh_hz)
         .unwrap_or(30)
         .clamp(1, 240)
 }
@@ -209,7 +239,7 @@ impl EngineHandle {
     }
 }
 
-/// Starts a recording pipeline for the primary monitor.
+/// Starts a recording pipeline for the selected display, window, or region.
 ///
 /// Returns once capture is live (WGC initialized) — the transform and
 /// encoder keep running on their own threads.
@@ -245,8 +275,11 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
 
     // Capture → transform channel (bounded: backpressure drops oldest).
     let (frame_tx, frame_rx) = bounded::<kelios_capture::CapturedFrame>(4);
-    let capture = kelios_capture::spawn_monitor_capture(
-        &CaptureConfig { fps },
+    let capture = kelios_capture::spawn_capture(
+        &CaptureConfig {
+            fps,
+            target: config.capture_target,
+        },
         epoch,
         frame_tx,
         frame_rx.clone(),
@@ -301,23 +334,15 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
         }
     };
 
-    // Control thread: preset toggles → zoom state + optional idle auto-zoom.
+    // Control thread: preset toggles → zoom state.
     let control_stop = stop.clone();
     let control_zoom = zoom_state.clone();
     let control_status = zoom_status.clone();
     let control_epoch = epoch;
-    let control_cursor = capture.cursor.clone();
-    let control_idle_ms = config.idle_zoomout_ms;
     let control_join = std::thread::Builder::new()
         .name("kelios-zoom-ctl".into())
         .spawn(move || {
-            // User intent from the hotkey toggles, independent of the
-            // auto-idle release: true while the user wants the zoom on.
             let mut manual_on = false;
-            let mut active_scale = 1.0_f32;
-            let mut last_move_ms: u64 = 0;
-            let mut auto_released = false;
-            let mut released_at_move: u64 = 0;
             while !control_stop.load(Ordering::Relaxed) {
                 match toggle_rx.recv_timeout(Duration::from_millis(100)) {
                     Ok(event) => {
@@ -333,16 +358,6 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
                         };
                         manual_on = target > 1.0;
                         zoom.set_target(target, now as f64);
-                        if manual_on {
-                            active_scale = preset.scale;
-                            // Restart the idle window at the toggle: zooming
-                            // in with an already-idle mouse must still hold
-                            // the full idle duration before auto-releasing
-                            // (last_move_ms would otherwise still be an old
-                            // or zero timestamp and release immediately).
-                            last_move_ms = now;
-                        }
-                        auto_released = false;
                         control_status.active.store(manual_on, Ordering::Relaxed);
                         *control_status.preset_id.lock().unwrap() = if manual_on {
                             preset.id.to_string()
@@ -356,36 +371,6 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
                     }
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => break,
-                }
-
-                if control_idle_ms == 0 {
-                    continue;
-                }
-                let now = control_epoch.elapsed().as_millis() as u64;
-                let sample = *control_cursor.lock().unwrap();
-                if sample.updated_ms > last_move_ms {
-                    last_move_ms = sample.updated_ms;
-                }
-                if manual_on
-                    && !auto_released
-                    && now.saturating_sub(last_move_ms) >= control_idle_ms
-                {
-                    // Zoomed and the mouse has been idle → release smoothly.
-                    control_zoom.lock().unwrap().set_target(1.0, now as f64);
-                    auto_released = true;
-                    released_at_move = sample.updated_ms;
-                    control_status.active.store(false, Ordering::Relaxed);
-                    *control_status.preset_id.lock().unwrap() = String::from("-");
-                    info!("auto zoom release: mouse idle for {control_idle_ms}ms (t={now}ms)");
-                } else if manual_on && auto_released && sample.updated_ms > released_at_move {
-                    // The mouse moved again after an auto release → zoom in.
-                    control_zoom
-                        .lock()
-                        .unwrap()
-                        .set_target(active_scale, now as f64);
-                    auto_released = false;
-                    control_status.active.store(true, Ordering::Relaxed);
-                    info!("auto zoom resume: mouse moved (t={now}ms)");
                 }
             }
         })?;
@@ -441,25 +426,38 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
     // Webcam PiP. The capture thread keeps only the newest pre-scaled
     // frame in the slot; a missing/busy camera logs and records without
     // PiP instead of failing.
-    let cam_feed: Option<CamFeed> = config.camera.as_ref().and_then(|cfg| {
-        let slot: kelios_cam::CamSlot = Arc::new(Mutex::new(None));
-        let join = kelios_cam::spawn_camera_capture(
-            kelios_cam::CamRequest {
-                device_id: cfg.device_id.clone(),
-                target_width: cfg.pip_width,
-                target_height: (cfg.pip_width * 9 / 16).max(36),
-                mirror: cfg.mirror,
-                prefer_encoded: cfg.prefer_encoded,
-            },
-            slot.clone(),
-            stop.clone(),
-        )?;
-        extra_joins.push(join);
-        Some(CamFeed {
-            slot,
-            corner: cfg.position,
+    let cam_feed: Option<CamFeed> = config
+        .external_camera
+        .as_ref()
+        .map(|cfg| CamFeed {
+            slot: cfg.slot.clone(),
+            placement: cfg.placement,
+            pip_width: Some(cfg.pip_width),
+            circle: cfg.circle,
         })
-    });
+        .or_else(|| {
+            config.camera.as_ref().and_then(|cfg| {
+                let slot: kelios_cam::CamSlot = Arc::new(Mutex::new(None));
+                let join = kelios_cam::spawn_camera_capture(
+                    kelios_cam::CamRequest {
+                        device_id: cfg.device_id.clone(),
+                        target_width: cfg.pip_width,
+                        target_height: (cfg.pip_width * 9 / 16).max(36),
+                        mirror: cfg.mirror,
+                        prefer_encoded: cfg.prefer_encoded,
+                    },
+                    slot.clone(),
+                    stop.clone(),
+                )?;
+                extra_joins.push(join);
+                Some(CamFeed {
+                    slot,
+                    placement: CameraPlacement::Corner(cfg.position),
+                    pip_width: None,
+                    circle: false,
+                })
+            })
+        });
 
     let encoder = kelios_encode::spawn_encoder(
         EncodeConfig {
@@ -655,6 +653,7 @@ fn run_transform(
     let mut focus = kelios_focus::Vec2::new(src_w * 0.5, src_h * 0.5);
     let mut last_advance_ms: Option<u64> = None;
     let mut pip_current = kelios_focus::PipCorner::BottomRight;
+    let mut prepared_cam: Option<kelios_cam::CamFrame> = None;
     let mut ripples: Vec<kelios_capture::ClickEvent> = Vec::new();
 
     // Constant-fps output: WGC is change-driven (a static screen produces no
@@ -728,28 +727,60 @@ fn run_transform(
         // Webcam PiP under the cursor overlay: latest frame only, placed
         // per the configured corner (`Auto` avoids the zoom focus).
         if let Some(feed) = cam.as_ref() {
-            if let Some(cf) = feed.slot.lock().unwrap().clone() {
-                pip_current = kelios_focus::resolve_pip_corner(
-                    src_w,
-                    src_h,
-                    focus,
-                    cf.width as f32,
-                    cf.height as f32,
-                    24.0,
-                    feed.corner,
-                    pip_current,
-                );
-                let (px, py) = kelios_focus::pip_position(
-                    src_w,
-                    src_h,
-                    cf.width as f32,
-                    cf.height as f32,
-                    24.0,
-                    pip_current,
-                );
+            let raw = feed.slot.lock().unwrap().clone();
+            if let Some(raw) = raw {
+                if let Some(requested_width) = feed.pip_width {
+                    let max_width = (source.0 * 2 / 5).max(64);
+                    let width = requested_width.clamp(64, max_width);
+                    let height = if feed.circle {
+                        width
+                    } else {
+                        (width * 9 / 16).max(36)
+                    };
+                    let stale = prepared_cam.as_ref().is_none_or(|frame| {
+                        frame.sequence != raw.sequence
+                            || frame.width != width
+                            || frame.height != height
+                    });
+                    if stale {
+                        prepared_cam = kelios_cam::resize_bgra_frame(&raw, width, height);
+                    }
+                } else {
+                    prepared_cam = Some(raw);
+                }
+            }
+            if let Some(cf) = prepared_cam.as_ref() {
+                let (px, py) = match feed.placement {
+                    CameraPlacement::Corner(corner) => {
+                        pip_current = kelios_focus::resolve_pip_corner(
+                            src_w,
+                            src_h,
+                            focus,
+                            cf.width as f32,
+                            cf.height as f32,
+                            24.0,
+                            corner,
+                            pip_current,
+                        );
+                        kelios_focus::pip_position(
+                            src_w,
+                            src_h,
+                            cf.width as f32,
+                            cf.height as f32,
+                            24.0,
+                            pip_current,
+                        )
+                    }
+                    CameraPlacement::Absolute { x, y } => (
+                        x.clamp(0, source.0.saturating_sub(cf.width) as i32) as f32,
+                        y.clamp(0, source.1.saturating_sub(cf.height) as i32) as f32,
+                    ),
+                };
                 transform::overlay_pip(
                     &mut out, source.0, source.1, &cf.data, px as u32, py as u32, cf.width,
-                    cf.height, 16, 3,
+                    cf.height,
+                    if feed.circle { cf.width / 2 } else { 16 },
+                    3,
                 );
             }
         }

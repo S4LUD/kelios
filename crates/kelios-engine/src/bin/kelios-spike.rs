@@ -88,10 +88,10 @@ fn main() -> anyhow::Result<()> {
     let timestamp = chrono_stamp();
     let config = EngineConfig {
         fps,
+        capture_target: kelios_engine::CaptureTarget::PrimaryDisplay,
         out_dir: out_dir.clone(),
         recording_name: format!("kelios-{timestamp}"),
         format,
-        idle_zoomout_ms: 0, // scripted demo: keep the schedule authoritative
         transition_ms: 250.0,
         follow_smoothing: 0.25,
         dead_zone_px: 20.0,
@@ -117,6 +117,7 @@ fn main() -> anyhow::Result<()> {
             },
             mirror: false,
         }),
+        external_camera: None,
         toggles,
     };
 

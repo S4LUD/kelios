@@ -75,6 +75,22 @@ struct CameraDevice {
     name: String,
 }
 
+#[derive(Deserialize, Clone, PartialEq, Default)]
+struct CaptureTargetInfo {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    width: u32,
+    #[serde(default)]
+    height: u32,
+    #[serde(default)]
+    primary: bool,
+}
+
 #[derive(Serialize)]
 struct PathArgs {
     path: String,
@@ -119,6 +135,80 @@ struct CornerArgs {
 #[derive(Serialize)]
 struct BubbleResizeArgs {
     delta: i32,
+}
+
+#[derive(Serialize)]
+struct CapturePreviewArgs {
+    id: String,
+}
+
+/// Paints a binary native source preview onto one picker card.
+fn blit_capture_preview(canvas_id: &str, raw: &JsValue) -> bool {
+    const HEADER: u32 = 8;
+    let bytes = js_sys::Uint8Array::new(raw);
+    if bytes.length() < HEADER {
+        return false;
+    }
+    let read_u32 = |offset: u32| {
+        u32::from_le_bytes([
+            bytes.get_index(offset),
+            bytes.get_index(offset + 1),
+            bytes.get_index(offset + 2),
+            bytes.get_index(offset + 3),
+        ])
+    };
+    let width = read_u32(0);
+    let height = read_u32(4);
+    let Some(pixel_len) = width.checked_mul(height).and_then(|pixels| pixels.checked_mul(4)) else {
+        return false;
+    };
+    if bytes.length() != HEADER + pixel_len {
+        return false;
+    }
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return false;
+    };
+    let Some(canvas) = document
+        .get_element_by_id(canvas_id)
+        .and_then(|element| element.dyn_into::<web_sys::HtmlCanvasElement>().ok())
+    else {
+        return false;
+    };
+    canvas.set_width(width);
+    canvas.set_height(height);
+    let buffer: JsValue = bytes.buffer().into();
+    let pixels = js_sys::Uint8ClampedArray::new_with_byte_offset_and_length(
+        &buffer,
+        bytes.byte_offset() + HEADER,
+        pixel_len,
+    );
+    let Ok(image) = web_sys::ImageData::new_with_js_u8_clamped_array_and_sh(
+        &pixels,
+        width,
+        height,
+    ) else {
+        return false;
+    };
+    let Ok(Some(context)) = canvas.get_context("2d") else {
+        return false;
+    };
+    let Ok(context) = context.dyn_into::<web_sys::CanvasRenderingContext2d>() else {
+        return false;
+    };
+    if context.put_image_data(&image, 0.0, 0.0).is_ok() {
+        canvas.set_class_name("loaded");
+        true
+    } else {
+        false
+    }
+}
+
+fn capture_preview_canvas_id(id: &str) -> String {
+    let safe = id
+        .chars()
+        .map(|character| if character.is_ascii_alphanumeric() { character } else { '-' })
+        .collect::<String>();
+    format!("capture-preview-{safe}")
 }
 
 #[derive(Deserialize)]
@@ -201,14 +291,16 @@ fn blit_camera_frame(raw: &JsValue) -> Option<u64> {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct StartArgs<'a> {
     format: &'a str,
     fps: &'a str,
-    idle_zoom: bool,
+    capture_target: Option<String>,
     mic: bool,
     system: bool,
     mic_device: Option<String>,
     system_device: Option<String>,
+    corner: String,
 }
 
 /// Mirrors the engine's `OpResult<T>` payload (errors ride in-band).
@@ -378,7 +470,9 @@ pub fn App() -> Element {
     let busy = use_signal(|| false);
     let mut format = use_signal(|| String::from("mp4"));
     let mut fps = use_signal(|| String::from("auto"));
-    let mut idle_zoom = use_signal(|| true);
+    let mut capture_targets = use_signal(Vec::<CaptureTargetInfo>::new);
+    let mut capture_target = use_signal(String::new);
+    let mut source_picker_open = use_signal(|| false);
     let mut mic = use_signal(|| true);
     let mut system = use_signal(|| true);
     let mut mic_devices = use_signal(Vec::<AudioDevice>::new);
@@ -415,7 +509,30 @@ pub fn App() -> Element {
         }
     });
 
-    // Load audio endpoints once for the source pickers.
+    // Refresh volatile display/window handles and titles while the app runs.
+    use_future(move || async move {
+        loop {
+            let raw = invoke("list_capture_targets", JsValue::UNDEFINED).await;
+            if let Ok(targets) =
+                serde_wasm_bindgen::from_value::<Vec<CaptureTargetInfo>>(raw)
+            {
+                let selected = capture_target.read().clone();
+                if selected.is_empty() || !targets.iter().any(|target| target.id == selected) {
+                    let default_id = targets
+                        .iter()
+                        .find(|target| target.kind == "display" && target.primary)
+                        .or_else(|| targets.iter().find(|target| target.kind == "display"))
+                        .map(|target| target.id.clone())
+                        .unwrap_or_default();
+                    capture_target.set(default_id);
+                }
+                capture_targets.set(targets);
+            }
+            sleep_ms(2500).await;
+        }
+    });
+
+    // Load audio and camera endpoints once for their source pickers.
     use_future(move || async move {
         let raw = invoke("list_audio_devices", JsValue::UNDEFINED).await;
         if let Ok(lists) = serde_wasm_bindgen::from_value::<AudioDeviceLists>(raw) {
@@ -427,6 +544,31 @@ pub fn App() -> Element {
             cam_devices.set(cams);
         }
     });
+
+    let open_source_picker = move |_| {
+        source_picker_open.set(true);
+        let targets = capture_targets
+            .read()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        spawn(async move {
+            // Let Dioxus mount the canvases before native previews arrive.
+            sleep_ms(60).await;
+            for target in targets {
+                if !source_picker_open() {
+                    return;
+                }
+                let canvas_id = capture_preview_canvas_id(&target.id);
+                let args = serde_wasm_bindgen::to_value(&CapturePreviewArgs {
+                    id: target.id,
+                })
+                .unwrap();
+                let raw = invoke("get_capture_target_preview", args).await;
+                let _ = blit_capture_preview(&canvas_id, &raw);
+            }
+        });
+    };
 
     // Mic level meter plus floating-bubble ownership: the bubble
     // follows camera selection (idle and recording alike) and the corner
@@ -555,11 +697,12 @@ pub fn App() -> Element {
             done,
             format,
             fps,
-            idle_zoom,
+            capture_target,
             mic,
             system,
             mic_device,
             system_device,
+            corner,
             saved_path
         ];
         async move {
@@ -572,7 +715,11 @@ pub fn App() -> Element {
             let args = serde_wasm_bindgen::to_value(&StartArgs {
                 format: &format.read().clone(),
                 fps: &fps.read().clone(),
-                idle_zoom: *idle_zoom.read(),
+                capture_target: if capture_target.read().is_empty() {
+                    None
+                } else {
+                    Some(capture_target.read().clone())
+                },
                 mic: *mic.read(),
                 system: *system.read(),
                 mic_device: if mic_sel.is_empty() {
@@ -585,6 +732,7 @@ pub fn App() -> Element {
                 } else {
                     Some(sys_sel)
                 },
+                corner: corner.read().clone(),
             })
             .unwrap();
             let raw = invoke("start_recording", args).await;
@@ -768,7 +916,7 @@ pub fn App() -> Element {
                     class: "actions",
                     button {
                         class: if recording { "primary hidden" } else { "primary" },
-                        disabled: busy() || recording,
+                        disabled: busy() || recording || capture_target.read().is_empty(),
                         onclick: start,
                         "Start recording"
                     }
@@ -804,8 +952,92 @@ pub fn App() -> Element {
                 div {
                     class: "panel-heading",
                     h3 { "Recording" }
-                    p { "Video format, frame rate, and zoom behavior" }
+                    p { "Capture source, video format, frame rate, and zoom behavior" }
                 }
+            div {
+                class: "format-row capture-target-row",
+                div {
+                    class: "setting-copy",
+                    span { class: "format-label", "Capture target" }
+                    span { class: "setting-note", "Display or application window" }
+                }
+                div {
+                    class: "capture-target-controls",
+                    button {
+                        class: "source-picker-trigger",
+                        disabled: busy() || recording,
+                        onclick: open_source_picker,
+                        span { class: "source-picker-trigger-copy",
+                            b {
+                                {capture_targets.read().iter()
+                                    .find(|target| target.id == *capture_target.read())
+                                    .map(|target| target.name.clone())
+                                    .unwrap_or_else(|| String::from("Choose a source"))}
+                            }
+                            small { "Click to see displays and windows" }
+                        }
+                        span { class: "source-picker-chevron", "⌄" }
+                    }
+                }
+            }
+
+            if source_picker_open() {
+                div {
+                    class: "source-picker-backdrop",
+                    onclick: move |_| source_picker_open.set(false),
+                    div {
+                        class: "source-picker-dialog",
+                        onclick: move |event| event.stop_propagation(),
+                        div { class: "source-picker-header",
+                            div {
+                                h3 { "Choose what to record" }
+                                p { "Select a display or an application window" }
+                            }
+                            button {
+                                class: "source-picker-close",
+                                aria_label: "Close source picker",
+                                onclick: move |_| source_picker_open.set(false),
+                                "×"
+                            }
+                        }
+                        div { class: "source-picker-grid",
+                            for target in capture_targets.read().iter() {
+                                button {
+                                    key: "{target.id}",
+                                    class: if target.id == *capture_target.read() {
+                                        "source-card selected"
+                                    } else {
+                                        "source-card"
+                                    },
+                                    onclick: {
+                                        let id = target.id.clone();
+                                        move |_| {
+                                            capture_target.set(id.clone());
+                                            source_picker_open.set(false);
+                                        }
+                                    },
+                                    div { class: "source-card-preview",
+                                        canvas {
+                                            id: capture_preview_canvas_id(&target.id),
+                                            width: "320",
+                                            height: "180"
+                                        }
+                                        span { class: "source-card-loading", "Loading preview…" }
+                                    }
+                                    span { class: "source-card-name", "{target.name}" }
+                                    span { class: "source-card-meta",
+                                        {if target.kind == "display" {
+                                            format!("Display · {}×{}", target.width, target.height)
+                                        } else {
+                                            String::from("Application window")
+                                        }}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             div {
                 class: "format-row",
                 span { class: "format-label", "Output format" }
@@ -854,26 +1086,6 @@ pub fn App() -> Element {
                         disabled: busy() || recording,
                         onclick: move |_| fps.set(String::from("60")),
                         "60"
-                    }
-                }
-            }
-
-            div {
-                class: "format-row",
-                span { class: "format-label", "Auto zoom on idle" }
-                div {
-                    class: "segmented",
-                    button {
-                        class: if *idle_zoom.read() { "seg active" } else { "seg" },
-                        disabled: busy() || recording,
-                        onclick: move |_| idle_zoom.set(true),
-                        "On"
-                    }
-                    button {
-                        class: if !*idle_zoom.read() { "seg active" } else { "seg" },
-                        disabled: busy() || recording,
-                        onclick: move |_| idle_zoom.set(false),
-                        "Off"
                     }
                 }
             }

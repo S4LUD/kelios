@@ -156,6 +156,37 @@ pub struct CamRequest {
 /// Latest decoded frame (replaced wholesale per frame; engine clones).
 pub type CamSlot = Arc<Mutex<Option<CamFrame>>>;
 
+/// Resizes an already-decoded frame with the same aspect-fill bilinear path
+/// used by native camera capture. This lets another consumer reuse the live
+/// preview without reopening the physical camera.
+pub fn resize_bgra_frame(frame: &CamFrame, width: u32, height: u32) -> Option<CamFrame> {
+    if frame.width == 0
+        || frame.height == 0
+        || width == 0
+        || height == 0
+        || frame.data.len() != (frame.width as usize * frame.height as usize * 4)
+    {
+        return None;
+    }
+    let stride = i32::try_from(frame.width.checked_mul(4)?).ok()?;
+    let data = scale_native_bilinear(
+        &frame.data,
+        NativeFormat::Rgb32,
+        frame.width,
+        frame.height,
+        stride,
+        width,
+        height,
+        false,
+    );
+    Some(CamFrame {
+        data: data.into(),
+        width,
+        height,
+        sequence: frame.sequence,
+    })
+}
+
 /// Spawns the capture thread. Returns `None` when no usable camera exists
 /// (the recording proceeds without PiP); a busy/vanishing camera ends the
 /// thread with a warning, never an error.
