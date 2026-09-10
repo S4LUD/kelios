@@ -237,7 +237,7 @@ body:has(.countdown-backdrop) { overflow: hidden; }
     background: rgba(22, 23, 27, 0.96);
     border: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: 16px;
-    box-shadow: 0 14px 38px rgba(0, 0, 0, 0.38);
+    box-shadow: none;
     backdrop-filter: blur(18px);
 }
 
@@ -472,7 +472,7 @@ button.toast-btn { min-height: 34px; padding: 0 12px; background: #30323a; box-s
 .bubble-rectangle .bubble-canvas { border-radius: 16px; }
 
 .bubble-controller { display: flex; flex: 0 0 52px; align-items: center; justify-content: center; height: 52px; overflow: visible; }
-.bubble-control-pill { display: flex; box-sizing: border-box; align-items: center; justify-content: flex-end; gap: 0; width: 40px; height: 38px; padding: 3px; overflow: hidden; background: rgba(24, 25, 29, 0.96); border: 1px solid var(--line-strong); border-radius: 999px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3); transition: width 180ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+.bubble-control-pill { display: flex; box-sizing: border-box; align-items: center; justify-content: flex-end; gap: 0; width: 40px; height: 38px; padding: 3px; overflow: hidden; background: rgba(24, 25, 29, 0.96); border: 1px solid var(--line-strong); border-radius: 999px; box-shadow: none; transition: width 180ms cubic-bezier(0.2, 0.8, 0.2, 1); }
 .bubble-control-pill.open { width: 150px; justify-content: space-between; }
 .bubble-control-pill:not(.open) { justify-content: center; }
 
