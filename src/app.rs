@@ -327,7 +327,6 @@ struct StartResp {
 #[derive(Deserialize)]
 struct StopResp {
     ok: bool,
-    data: Option<RecordingDone>,
     error: Option<String>,
 }
 
