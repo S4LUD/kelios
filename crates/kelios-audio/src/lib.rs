@@ -268,6 +268,30 @@ impl Mixer {
         Some(out)
     }
 
+    /// Pops synchronized, unmixed system and microphone stems. Both vectors
+    /// always contain exactly `frames` samples; unavailable device packets are
+    /// represented by silence so every exported track shares one timeline.
+    pub fn pop_stems(&mut self, frames: usize) -> Option<(Vec<StereoFrame>, Vec<StereoFrame>)> {
+        if !self.system_enabled && !self.mic_enabled {
+            return None;
+        }
+        let mut system = Vec::with_capacity(frames);
+        let mut mic = Vec::with_capacity(frames);
+        for _ in 0..frames {
+            system.push(if self.system_enabled {
+                self.sys.pop_front().unwrap_or([0.0; 2])
+            } else {
+                [0.0; 2]
+            });
+            mic.push(if self.mic_enabled {
+                self.mic.pop_front().unwrap_or([0.0; 2])
+            } else {
+                [0.0; 2]
+            });
+        }
+        Some((system, mic))
+    }
+
     /// Buffered (unmixed) sample count, for diagnostics.
     pub fn buffered(&self) -> (usize, usize) {
         (self.sys.len(), self.mic.len())
@@ -276,6 +300,13 @@ impl Mixer {
     /// Total real device frames received, excluding writer-generated silence.
     pub fn received(&self) -> (u64, u64) {
         (self.sys_received, self.mic_received)
+    }
+
+    /// Drops buffered device packets. Used at a recording pause boundary so
+    /// pre-pause audio can never leak into the resumed timeline.
+    pub fn clear_queued(&mut self) {
+        self.sys.clear();
+        self.mic.clear();
     }
 }
 
@@ -607,23 +638,24 @@ pub fn spawn_audio_capture(
     sources: AudioSources,
     mixer: Arc<Mutex<Mixer>>,
     stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     mic_level: SharedLevel,
 ) -> Vec<JoinHandle<()>> {
     let mut joins = Vec::new();
     if sources.system {
-        let (mixer, stop) = (mixer.clone(), stop.clone());
+        let (mixer, stop, paused) = (mixer.clone(), stop.clone(), paused.clone());
         let device = sources.system_device.clone();
         joins.push(
             std::thread::Builder::new()
                 .name("kelios-audio-sys".into())
                 .spawn(move || {
-                    capture_with_retry(Direction::Render, true, device, mixer, stop, None);
+                    capture_with_retry(Direction::Render, true, device, mixer, stop, paused, None);
                 })
                 .expect("failed to spawn system audio thread"),
         );
     }
     if sources.mic {
-        let (mixer, stop) = (mixer.clone(), stop.clone());
+        let (mixer, stop, paused) = (mixer.clone(), stop.clone(), paused.clone());
         let device = sources.mic_device.clone();
         joins.push(
             std::thread::Builder::new()
@@ -635,6 +667,7 @@ pub fn spawn_audio_capture(
                         device,
                         mixer,
                         stop,
+                        paused,
                         Some(mic_level),
                     );
                 })
@@ -652,6 +685,7 @@ fn capture_with_retry(
     device_id: Option<String>,
     mixer: Arc<Mutex<Mixer>>,
     stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     level: Option<SharedLevel>,
 ) {
     while !stop.load(Ordering::Relaxed) {
@@ -661,6 +695,7 @@ fn capture_with_retry(
             device_id.clone(),
             mixer.clone(),
             stop.clone(),
+            paused.clone(),
             level.clone(),
         ) {
             if !stop.load(Ordering::Relaxed) {
@@ -694,6 +729,7 @@ fn capture_loop(
     device_id: Option<String>,
     mixer: Arc<Mutex<Mixer>>,
     stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     level: Option<SharedLevel>,
 ) -> anyhow::Result<()> {
     use anyhow::Context;
@@ -804,6 +840,12 @@ fn capture_loop(
             let chunk: Vec<u8> = bytes.drain(..take).collect();
             let converted = converter.convert(&chunk);
             if !converted.is_empty() {
+                if paused.load(Ordering::Relaxed) {
+                    if let Some(level) = &level {
+                        level.store(0.0f32.to_bits(), Ordering::Relaxed);
+                    }
+                    continue;
+                }
                 if let Some(level) = &level {
                     let peak = converted
                         .iter()
@@ -935,6 +977,16 @@ mod tests {
         let mut m = Mixer::new(false, true);
         m.push_mic(&[[0.35; 2]; 100]);
         assert_eq!(m.pop_mixed(100).unwrap(), vec![[0.35; 2]; 100]);
+    }
+
+    #[test]
+    fn mixer_exports_synchronized_unmixed_stems() {
+        let mut mixer = Mixer::new(true, true);
+        mixer.push_sys(&[[0.6, -0.4]; 3]);
+        mixer.push_mic(&[[0.2, 0.1]; 1]);
+        let (system, mic) = mixer.pop_stems(3).unwrap();
+        assert_eq!(system, vec![[0.6, -0.4]; 3]);
+        assert_eq!(mic, vec![[0.2, 0.1], [0.0; 2], [0.0; 2]]);
     }
 
     #[test]

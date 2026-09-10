@@ -27,6 +27,8 @@ async fn sleep_ms(ms: i32) {
 #[derive(Deserialize, Clone, PartialEq, Default)]
 struct StatusInfo {
     recording: bool,
+    #[serde(default)]
+    paused: bool,
     fps: u32,
     elapsed_ms: u64,
     frames_captured: u64,
@@ -49,6 +51,10 @@ struct RecordingDone {
     duration_s: f64,
     #[serde(default)]
     audio: bool,
+    #[serde(default)]
+    separate_media: bool,
+    #[serde(default)]
+    track_count: usize,
 }
 
 #[derive(Deserialize, Clone, Default)]
@@ -301,6 +307,7 @@ struct StartArgs<'a> {
     mic_device: Option<String>,
     system_device: Option<String>,
     corner: String,
+    separate_media: bool,
 }
 
 /// Mirrors the engine's `OpResult<T>` payload (errors ride in-band).
@@ -475,6 +482,7 @@ pub fn App() -> Element {
     let mut source_picker_open = use_signal(|| false);
     let mut mic = use_signal(|| true);
     let mut system = use_signal(|| true);
+    let mut separate_media = use_signal(|| false);
     let mut mic_devices = use_signal(Vec::<AudioDevice>::new);
     let mut sys_devices = use_signal(Vec::<AudioDevice>::new);
     // Empty string = Windows default endpoint.
@@ -494,6 +502,8 @@ pub fn App() -> Element {
     let mut bubble_failed = use_signal(|| false);
     // Last saved recording path, for the toast actions.
     let saved_path = use_signal(String::new);
+    let mut countdown = use_signal(|| 0i32);
+    let mut countdown_cancelled = use_signal(|| false);
 
     // Poll engine status twice a second.
     use_future(move || async move {
@@ -703,6 +713,9 @@ pub fn App() -> Element {
             mic_device,
             system_device,
             corner,
+            separate_media,
+            countdown,
+            countdown_cancelled,
             saved_path
         ];
         async move {
@@ -710,6 +723,21 @@ pub fn App() -> Element {
             error.set(String::new());
             done.set(None);
             saved_path.set(String::new());
+            countdown_cancelled.set(false);
+            for value in (1..=3).rev() {
+                countdown.set(value);
+                for _ in 0..10 {
+                    sleep_ms(100).await;
+                    if countdown_cancelled() {
+                        countdown.set(0);
+                        busy.set(false);
+                        return;
+                    }
+                }
+            }
+            countdown.set(0);
+            // Let the overlay paint away before native capture begins.
+            sleep_ms(100).await;
             let mic_sel = mic_device.read().clone();
             let sys_sel = system_device.read().clone();
             let args = serde_wasm_bindgen::to_value(&StartArgs {
@@ -733,6 +761,7 @@ pub fn App() -> Element {
                     Some(sys_sel)
                 },
                 corner: corner.read().clone(),
+                separate_media: *separate_media.read(),
             })
             .unwrap();
             let raw = invoke("start_recording", args).await;
@@ -740,6 +769,32 @@ pub fn App() -> Element {
                 Ok(res) if res.ok => {}
                 Ok(res) => error.set(res.error.unwrap_or_else(|| String::from("failed to start"))),
                 Err(_) => error.set(String::from("unexpected response from engine")),
+            }
+            busy.set(false);
+        }
+    };
+
+    let cancel_countdown = move |_| {
+        countdown_cancelled.set(true);
+        countdown.set(0);
+    };
+
+    let toggle_pause = move |_| {
+        to_owned![busy, error, status];
+        async move {
+            busy.set(true);
+            error.set(String::new());
+            let command = if status.read().paused {
+                "resume_recording"
+            } else {
+                "pause_recording"
+            };
+            match serde_wasm_bindgen::from_value::<Ack>(
+                invoke(command, JsValue::UNDEFINED).await,
+            ) {
+                Ok(ack) if ack.ok => {}
+                Ok(ack) => error.set(ack.error.unwrap_or_else(|| String::from("recording control failed"))),
+                Err(_) => error.set(String::from("unexpected recording control response")),
             }
             busy.set(false);
         }
@@ -871,6 +926,7 @@ pub fn App() -> Element {
     };
 
     let recording = status.read().recording;
+    let paused = status.read().paused;
     let recording_fps = status.read().fps;
     let elapsed = fmt_duration(status.read().elapsed_ms);
     let encoded = status.read().frames_encoded;
@@ -891,7 +947,13 @@ pub fn App() -> Element {
                 }
                 span {
                     class: if recording { "badge live" } else { "badge" },
-                    {if recording { format!("REC · {recording_fps} FPS") } else { String::from("IDLE") }}
+                    {if paused {
+                        String::from("PAUSED")
+                    } else if recording {
+                        format!("REC · {recording_fps} FPS")
+                    } else {
+                        String::from("IDLE")
+                    }}
                 }
             }
 
@@ -899,13 +961,17 @@ pub fn App() -> Element {
                 class: if recording { "hero live" } else { "hero" },
                 div {
                     class: "hero-text",
-                    if recording {
+                    if paused {
+                        h2 { "Recording paused" }
+                    } else if recording {
                         h2 { "Recording in progress" }
                     } else {
                         h2 { "Ready to record" }
                     }
                     p { class: "hero-sub",
-                        {if recording {
+                        {if paused {
+                            format!("Paused at {elapsed}")
+                        } else if recording {
                             format!("Capturing your screen · {elapsed} elapsed")
                         } else {
                             String::from("Capture your screen, audio, camera, and cursor-focused zoom.")
@@ -921,10 +987,33 @@ pub fn App() -> Element {
                         "Start recording"
                     }
                     button {
+                        class: if recording { "secondary" } else { "secondary hidden" },
+                        disabled: busy() || !recording,
+                        onclick: toggle_pause,
+                        {if paused { "Resume recording" } else { "Pause recording" }}
+                    }
+                    button {
                         class: if recording { "danger" } else { "danger hidden" },
                         disabled: busy() || !recording,
                         onclick: stop,
                         "Stop recording"
+                    }
+                }
+            }
+
+            if countdown() > 0 {
+                div {
+                    class: "countdown-backdrop",
+                    role: "dialog",
+                    aria_modal: "true",
+                    div { class: "countdown-card",
+                        span { class: "countdown-label", "Recording starts in" }
+                        strong { class: "countdown-number", "{countdown}" }
+                        button {
+                            class: "countdown-cancel",
+                            onclick: cancel_countdown,
+                            "Cancel"
+                        }
                     }
                 }
             }
@@ -1090,6 +1179,33 @@ pub fn App() -> Element {
                         disabled: busy() || recording,
                         onclick: move |_| fps.set(String::from("60")),
                         "60"
+                    }
+                }
+            }
+
+            div {
+                class: "format-row",
+                div {
+                    class: "setting-copy",
+                    span { class: "format-label", "Save separate media tracks" }
+                    span {
+                        class: "setting-note",
+                        "Exports synchronized screen, camera, microphone, and system-audio files"
+                    }
+                }
+                div {
+                    class: "segmented",
+                    button {
+                        class: if *separate_media.read() { "seg active" } else { "seg" },
+                        disabled: busy() || recording,
+                        onclick: move |_| separate_media.set(true),
+                        "On"
+                    }
+                    button {
+                        class: if !*separate_media.read() { "seg active" } else { "seg" },
+                        disabled: busy() || recording,
+                        onclick: move |_| separate_media.set(false),
+                        "Off"
                     }
                 }
             }
@@ -1326,17 +1442,21 @@ pub fn App() -> Element {
                         onclick: move |_| done.set(None),
                         X { class: "toast-close-icon", size: 15, stroke_width: 3 }
                     }
-                    b { "Recording saved" }
-                    div { class: "done-row", "File: " span { class: "mono", "{info.output_path}" } }
+                    b { if info.separate_media { "Recording project saved" } else { "Recording saved" } }
+                    div { class: "done-row",
+                        {if info.separate_media { "Folder: " } else { "File: " }}
+                        span { class: "mono", "{info.output_path}" }
+                    }
                     div { class: "done-row",
                         "Duration: {info.duration_s:.1}s · {info.frames_written} frames · {info.backend} · {info.fps} fps · .{info.format}"
                         {if info.audio { " · with audio" } else { "" }}
+                        {if info.separate_media { format!(" · {} tracks", info.track_count) } else { String::new() }}
                     }
                     div { class: "toast-actions",
                         button {
                             class: "toast-btn",
                             onclick: open_file,
-                            "Open file"
+                            {if info.separate_media { "Open folder" } else { "Open file" }}
                         }
                         button {
                             class: "toast-btn",

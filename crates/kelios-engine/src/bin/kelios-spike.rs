@@ -92,6 +92,7 @@ fn main() -> anyhow::Result<()> {
         out_dir: out_dir.clone(),
         recording_name: format!("kelios-{timestamp}"),
         format,
+        separate_media: false,
         transition_ms: 250.0,
         follow_smoothing: 0.25,
         dead_zone_px: 20.0,

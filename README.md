@@ -13,6 +13,7 @@ recordings to a hosted service.
 - Visual capture-target picker for displays and application windows
 - Windows Graphics Capture with cursor rendering and click feedback
 - Microphone and Windows system-audio capture with selectable devices
+- Optional separate-media projects with synchronized screen, camera, microphone, and system-audio tracks
 - Draggable camera preview with circular and rectangular layouts
 - Camera resizing and capture-hidden preview controls
 - Camera background blur and custom background images without a green screen
@@ -21,6 +22,7 @@ recordings to a hosted service.
   - `F7` toggles 2.5x zoom
   - `Shift+F8` toggles 4x zoom
 - Automatic, 24, 30, and 60 FPS recording modes
+- Cancelable recording countdown and synchronized pause/resume
 - MP4 and MKV output
 - Hardware H.264 encoder detection with a software fallback through FFmpeg
 - Direct access to the completed recording and its containing folder

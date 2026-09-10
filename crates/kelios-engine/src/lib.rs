@@ -26,6 +26,7 @@ use anyhow::{Context, Result};
 use crossbeam_channel::{bounded, Receiver, RecvTimeoutError, Sender};
 use kelios_capture::{CaptureConfig, CursorSample};
 use kelios_encode::{EncodeConfig, EncodedFrame};
+use serde::Serialize;
 use kelios_focus::{advance_follow, crop_rect, cursor_output_pos, Curve, FollowParams, ZoomState};
 use tracing::info;
 
@@ -38,7 +39,7 @@ pub use kelios_capture::{
 };
 /// Camera device listing (surfaced for the settings UI).
 pub use kelios_cam::{list_cameras, CameraDevice};
-pub use kelios_encode::{OutputFormat, RecordingOutput};
+pub use kelios_encode::OutputFormat;
 /// PiP corner type (surfaced for the settings UI).
 pub use kelios_focus::PipCorner;
 
@@ -111,6 +112,9 @@ pub struct EngineConfig {
     pub recording_name: String,
     /// Container the user wants on disk (MP4 via crash-safe remux, or MKV).
     pub format: OutputFormat,
+    /// Export synchronized screen, camera, microphone, and system-audio files
+    /// into a project folder instead of baking everything into one video.
+    pub separate_media: bool,
     pub transition_ms: f32,
     pub follow_smoothing: f32,
     pub dead_zone_px: f32,
@@ -140,6 +144,34 @@ pub fn recommended_fps() -> u32 {
         .clamp(1, 240)
 }
 
+/// Summary of either a combined recording or a separate-media project.
+#[derive(Debug, Clone)]
+pub struct RecordingOutput {
+    pub output_path: PathBuf,
+    pub format: OutputFormat,
+    pub frames_written: u64,
+    pub backend: kelios_encode::Backend,
+    pub fps: u32,
+    pub duration_s: f64,
+    pub has_audio: bool,
+    pub separate_media: bool,
+    pub track_count: usize,
+}
+
+#[derive(Debug, Serialize)]
+struct ProjectManifest {
+    version: u32,
+    duration_seconds: f64,
+    fps: u32,
+    tracks: Vec<ProjectTrack>,
+}
+
+#[derive(Debug, Serialize)]
+struct ProjectTrack {
+    kind: &'static str,
+    file: String,
+}
+
 pub fn recommended_fps_for_target(target: &CaptureTarget) -> u32 {
     kelios_capture::target_refresh_hz(target)
         .or_else(kelios_capture::primary_refresh_hz)
@@ -165,6 +197,50 @@ pub struct ZoomStatus {
     pub active: Arc<AtomicBool>,
     pub scale: Arc<Mutex<f32>>,
     pub preset_id: Arc<Mutex<String>>,
+}
+
+#[derive(Clone)]
+struct MediaClock {
+    epoch: Instant,
+    state: Arc<Mutex<MediaClockState>>,
+}
+
+struct MediaClockState {
+    paused_at: Option<Instant>,
+    paused_total: Duration,
+}
+
+impl MediaClock {
+    fn new(epoch: Instant) -> Self {
+        Self {
+            epoch,
+            state: Arc::new(Mutex::new(MediaClockState {
+                paused_at: None,
+                paused_total: Duration::ZERO,
+            })),
+        }
+    }
+
+    fn elapsed(&self) -> Duration {
+        let state = self.state.lock().unwrap();
+        let end = state.paused_at.unwrap_or_else(Instant::now);
+        end.saturating_duration_since(self.epoch)
+            .saturating_sub(state.paused_total)
+    }
+
+    fn pause(&self) {
+        let mut state = self.state.lock().unwrap();
+        if state.paused_at.is_none() {
+            state.paused_at = Some(Instant::now());
+        }
+    }
+
+    fn resume(&self) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(paused_at) = state.paused_at.take() {
+            state.paused_total += paused_at.elapsed();
+        }
+    }
 }
 
 /// Control for the toggle source (hotkeys or demo schedule).
@@ -197,8 +273,14 @@ pub struct EngineHandle {
     /// Effective output rate after encoder capability fallback.
     pub fps: u32,
     pub epoch: Instant,
+    clock: MediaClock,
+    paused: Arc<AtomicBool>,
     capture: Option<kelios_capture::CaptureHandle>,
     encoder: Option<kelios_encode::EncoderHandle>,
+    camera_track: Option<JoinHandle<Result<Option<kelios_encode::RecordingOutput>>>>,
+    separate_media: bool,
+    project_dir: Option<PathBuf>,
+    audio_tracks: Vec<(&'static str, PathBuf)>,
     toggles: Option<ToggleControl>,
     stop: Arc<AtomicBool>,
     joins: Vec<JoinHandle<()>>,
@@ -206,7 +288,7 @@ pub struct EngineHandle {
 
 impl EngineHandle {
     pub fn elapsed_ms(&self) -> u64 {
-        self.epoch.elapsed().as_millis() as u64
+        self.clock.elapsed().as_millis() as u64
     }
 
     /// Frames encoded so far.
@@ -216,6 +298,23 @@ impl EngineHandle {
 
     pub fn failure(&self) -> Option<String> {
         self.encoder.as_ref().and_then(|encoder| encoder.failure())
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Acquire)
+    }
+
+    pub fn pause(&mut self) {
+        if !self.paused.swap(true, Ordering::AcqRel) {
+            self.clock.pause();
+        }
+    }
+
+    pub fn resume(&mut self) {
+        if self.paused.load(Ordering::Acquire) {
+            self.clock.resume();
+            self.paused.store(false, Ordering::Release);
+        }
     }
 
     /// Stops the pipeline and finalizes the recording (MKV → MP4 remux).
@@ -235,7 +334,66 @@ impl EngineHandle {
             let _ = join.join();
         }
         let encoder = self.encoder.take().context("encoder already finalized")?;
-        encoder.finalize()
+        let screen = encoder.finalize()?;
+        if !self.separate_media {
+            return Ok(RecordingOutput {
+                output_path: screen.output_path,
+                format: screen.format,
+                frames_written: screen.frames_written,
+                backend: screen.backend,
+                fps: screen.fps,
+                duration_s: screen.duration_s,
+                has_audio: screen.has_audio,
+                separate_media: false,
+                track_count: 1,
+            });
+        }
+
+        let project_dir = self.project_dir.context("separate-media project directory missing")?;
+        let mut tracks = vec![manifest_track("screen", &screen.output_path, &project_dir)];
+        if let Some(camera) = self.camera_track.take() {
+            match camera.join() {
+                Ok(Ok(Some(output))) => {
+                    tracks.push(manifest_track("camera", &output.output_path, &project_dir));
+                }
+                Ok(Ok(None)) => info!("camera track omitted because no camera frame arrived"),
+                Ok(Err(err)) => tracing::warn!("camera track could not be finalized: {err:#}"),
+                Err(_) => tracing::warn!("camera track thread panicked"),
+            }
+        }
+        for (kind, path) in &self.audio_tracks {
+            if path.metadata().map(|metadata| metadata.len() > 44).unwrap_or(false) {
+                tracks.push(manifest_track(kind, path, &project_dir));
+            }
+        }
+        let manifest_path = project_dir.join("project.json");
+        let manifest = ProjectManifest {
+            version: 1,
+            duration_seconds: screen.duration_s,
+            fps: screen.fps,
+            tracks,
+        };
+        let temporary = project_dir.join("project.json.tmp");
+        std::fs::write(&temporary, serde_json::to_vec_pretty(&manifest)?)?;
+        std::fs::rename(&temporary, &manifest_path)?;
+        Ok(RecordingOutput {
+            output_path: project_dir,
+            format: screen.format,
+            frames_written: screen.frames_written,
+            backend: screen.backend,
+            fps: screen.fps,
+            duration_s: screen.duration_s,
+            has_audio: self.audio_tracks.iter().any(|(_, path)| path.exists()),
+            separate_media: true,
+            track_count: manifest.tracks.len(),
+        })
+    }
+}
+
+fn manifest_track(kind: &'static str, path: &std::path::Path, root: &std::path::Path) -> ProjectTrack {
+    ProjectTrack {
+        kind,
+        file: path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/"),
     }
 }
 
@@ -245,11 +403,19 @@ impl EngineHandle {
 /// encoder keep running on their own threads.
 pub fn start(config: EngineConfig) -> Result<EngineHandle> {
     let stop = Arc::new(AtomicBool::new(false));
+    let paused = Arc::new(AtomicBool::new(false));
+    let recording_out_dir = if config.separate_media {
+        config.out_dir.join(&config.recording_name)
+    } else {
+        config.out_dir.clone()
+    };
+    std::fs::create_dir_all(&recording_out_dir)
+        .with_context(|| format!("create_dir_all {}", recording_out_dir.display()))?;
 
     // Software-encode fallback caps to 30 fps (plan §3.2 rule 2); hardware
     // encoders take the requested fps as-is. Probing also warms the cached
     // backend detection the encoder thread would do anyway.
-    let backend = kelios_encode::preflight(&config.out_dir)?;
+    let backend = kelios_encode::preflight(&recording_out_dir)?;
     let requested_fps = config.fps.clamp(1, 240);
     let fps = if backend == kelios_encode::Backend::X264 {
         requested_fps.min(30)
@@ -272,6 +438,7 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
     // Preflight may launch FFmpeg probes and must not count toward the media
     // timeline. Both video and audio use this epoch as their common clock.
     let epoch = Instant::now();
+    let clock = MediaClock::new(epoch);
 
     // Capture → transform channel (bounded: backpressure drops oldest).
     let (frame_tx, frame_rx) = bounded::<kelios_capture::CapturedFrame>(4);
@@ -309,9 +476,6 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
         preset_id: Arc::new(Mutex::new(String::from("-"))),
     };
 
-    std::fs::create_dir_all(&config.out_dir)
-        .with_context(|| format!("create_dir_all {}", config.out_dir.display()))?;
-
     // Toggle source: global hotkeys or a scripted demo schedule.
     let (toggle_tx, toggle_rx) = bounded::<kelios_hotkeys::HotkeyEvent>(16);
     let toggles = match config.toggles {
@@ -338,7 +502,7 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
     let control_stop = stop.clone();
     let control_zoom = zoom_state.clone();
     let control_status = zoom_status.clone();
-    let control_epoch = epoch;
+    let control_clock = clock.clone();
     let control_join = std::thread::Builder::new()
         .name("kelios-zoom-ctl".into())
         .spawn(move || {
@@ -347,7 +511,7 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
                 match toggle_rx.recv_timeout(Duration::from_millis(100)) {
                     Ok(event) => {
                         let preset = &kelios_hotkeys::M0_PRESETS[event.preset_index];
-                        let now = control_epoch.elapsed().as_millis() as u64;
+                        let now = control_clock.elapsed().as_millis() as u64;
                         let mut zoom = control_zoom.lock().unwrap();
                         // Pressing the active preset's combo zooms out;
                         // pressing a different preset retargets to it.
@@ -389,6 +553,7 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
     // device packets become silence, keeping audio locked to the video clock.
     let mut extra_joins: Vec<JoinHandle<()>> = Vec::new();
     let mic_level = kelios_audio::shared_level();
+    let mut audio_tracks = Vec::new();
     let audio_pcm: Option<PathBuf> = if config.audio_mic || config.audio_system {
         let mixer = Arc::new(Mutex::new(kelios_audio::Mixer::new(
             config.audio_system,
@@ -403,22 +568,63 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
             },
             mixer.clone(),
             stop.clone(),
+            paused.clone(),
             mic_level.clone(),
         ));
-        let pcm_path = config
-            .out_dir
-            .join(format!("{}.pcm", config.recording_name));
-        let (writer_mixer, writer_stop, writer_path, writer_epoch) =
-            (mixer.clone(), stop.clone(), pcm_path.clone(), epoch);
-        extra_joins.push(
-            std::thread::Builder::new()
-                .name("kelios-audio-writer".into())
-                .spawn(move || {
-                    run_audio_writer(writer_path, writer_mixer, writer_stop, writer_epoch)
-                })
-                .expect("failed to spawn audio writer thread"),
-        );
-        Some(pcm_path)
+        if config.separate_media {
+            let system_path = recording_out_dir.join("system-audio.wav");
+            let mic_path = recording_out_dir.join("microphone.wav");
+            if config.audio_system {
+                audio_tracks.push(("system_audio", system_path.clone()));
+            }
+            if config.audio_mic {
+                audio_tracks.push(("microphone", mic_path.clone()));
+            }
+            let (writer_mixer, writer_stop, writer_clock, writer_paused) =
+                (mixer.clone(), stop.clone(), clock.clone(), paused.clone());
+            let write_system = config.audio_system;
+            let write_mic = config.audio_mic;
+            extra_joins.push(
+                std::thread::Builder::new()
+                    .name("kelios-audio-stem-writer".into())
+                    .spawn(move || run_stem_writer(
+                        system_path,
+                        mic_path,
+                        write_system,
+                        write_mic,
+                        writer_mixer,
+                        writer_stop,
+                        writer_clock,
+                        writer_paused,
+                    ))
+                    .expect("failed to spawn audio stem writer thread"),
+            );
+            None
+        } else {
+            let pcm_path = recording_out_dir.join(format!("{}.pcm", config.recording_name));
+            let (writer_mixer, writer_stop, writer_path, writer_clock, writer_paused) = (
+                mixer.clone(),
+                stop.clone(),
+                pcm_path.clone(),
+                clock.clone(),
+                paused.clone(),
+            );
+            extra_joins.push(
+                std::thread::Builder::new()
+                    .name("kelios-audio-writer".into())
+                    .spawn(move || {
+                        run_audio_writer(
+                            writer_path,
+                            writer_mixer,
+                            writer_stop,
+                            writer_clock,
+                            writer_paused,
+                        )
+                    })
+                    .expect("failed to spawn audio writer thread"),
+            );
+            Some(pcm_path)
+        }
     } else {
         None
     };
@@ -459,13 +665,39 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
             })
         });
 
+    let camera_track = if config.separate_media {
+        cam_feed.as_ref().and_then(|feed| {
+            match spawn_camera_track(
+                feed.slot.clone(),
+                recording_out_dir.clone(),
+                config.format,
+                fps,
+                clock.clone(),
+                stop.clone(),
+                paused.clone(),
+            ) {
+                Ok(handle) => Some(handle),
+                Err(err) => {
+                    tracing::warn!("camera track unavailable: {err:#}");
+                    None
+                }
+            }
+        })
+    } else {
+        None
+    };
+
     let encoder = kelios_encode::spawn_encoder(
         EncodeConfig {
             width: source.0,
             height: source.1,
             fps,
-            out_dir: config.out_dir.clone(),
-            recording_name: config.recording_name.clone(),
+            out_dir: recording_out_dir.clone(),
+            recording_name: if config.separate_media {
+                String::from("screen")
+            } else {
+                config.recording_name.clone()
+            },
             format: config.format,
             audio_pcm: audio_pcm.clone(),
         },
@@ -477,9 +709,10 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
     let transform_status_scale = zoom_status.scale.clone();
     let transform_cursor = capture.cursor.clone();
     let transform_clicks = capture.clicks.clone();
-    let transform_cam = cam_feed.clone();
+    let transform_cam = if config.separate_media { None } else { cam_feed.clone() };
     let transform_stop = stop.clone();
-    let transform_epoch = epoch;
+    let transform_clock = clock.clone();
+    let transform_paused = paused.clone();
     let transform_follow = FollowParams {
         smoothing: config.follow_smoothing,
         dead_zone_px: config.dead_zone_px,
@@ -488,10 +721,11 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
         .name("kelios-transform".into())
         .spawn(move || {
             let result = run_transform(
-                transform_epoch,
+                transform_clock,
                 frame_rx,
                 enc_tx,
                 transform_stop,
+                transform_paused,
                 transform_stats,
                 transform_zoom,
                 transform_status_scale,
@@ -517,8 +751,14 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
         mic_level,
         fps,
         epoch,
+        clock,
+        paused,
         capture: Some(capture),
         encoder: Some(encoder),
+        camera_track,
+        separate_media: config.separate_media,
+        project_dir: config.separate_media.then_some(recording_out_dir),
+        audio_tracks,
         toggles,
         stop,
         joins,
@@ -531,7 +771,8 @@ fn run_audio_writer(
     path: PathBuf,
     mixer: Arc<Mutex<kelios_audio::Mixer>>,
     stop: Arc<AtomicBool>,
-    epoch: Instant,
+    clock: MediaClock,
+    paused: Arc<AtomicBool>,
 ) {
     use std::io::Write;
     let mut file = match std::fs::File::create(&path) {
@@ -546,7 +787,15 @@ fn run_audio_writer(
     let mut blocks_written: u128 = 0;
     let mut frames_total: u64 = 0;
     loop {
-        let blocks_due = epoch.elapsed().as_nanos() / BLOCK_NANOS;
+        if paused.load(Ordering::Acquire) {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            mixer.lock().unwrap().clear_queued();
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        let blocks_due = clock.elapsed().as_nanos() / BLOCK_NANOS;
         while blocks_written < blocks_due {
             let mono = mixer
                 .lock()
@@ -569,7 +818,7 @@ fn run_audio_writer(
             break;
         }
         let next_nanos = (blocks_written + 1) * BLOCK_NANOS;
-        let remaining = next_nanos.saturating_sub(epoch.elapsed().as_nanos());
+        let remaining = next_nanos.saturating_sub(clock.elapsed().as_nanos());
         std::thread::sleep(Duration::from_nanos(remaining.min(BLOCK_NANOS) as u64));
     }
     let received = mixer.lock().unwrap().received();
@@ -586,6 +835,197 @@ fn run_audio_writer(
         received.1,
         path.display()
     );
+}
+
+fn spawn_camera_track(
+    slot: kelios_cam::CamSlot,
+    out_dir: PathBuf,
+    format: OutputFormat,
+    fps: u32,
+    clock: MediaClock,
+    stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+) -> Result<JoinHandle<Result<Option<kelios_encode::RecordingOutput>>>> {
+    std::thread::Builder::new()
+        .name("kelios-camera-track".into())
+        .spawn(move || {
+            let first = loop {
+                if let Some(frame) = slot.lock().unwrap().clone() {
+                    break frame;
+                }
+                if stop.load(Ordering::Relaxed) {
+                    return Ok(None);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            let width = first.width & !1;
+            let height = first.height & !1;
+            if width == 0 || height == 0 {
+                return Ok(None);
+            }
+            let (tx, rx) = bounded::<EncodedFrame>(2);
+            let encoder = kelios_encode::spawn_encoder(
+                EncodeConfig {
+                    width,
+                    height,
+                    fps,
+                    out_dir,
+                    recording_name: String::from("camera"),
+                    format,
+                    audio_pcm: None,
+                },
+                rx,
+            );
+            let mut latest = first;
+            let mut frames_sent = 0u64;
+            loop {
+                if let Some(frame) = slot.lock().unwrap().clone() {
+                    latest = frame;
+                }
+                if paused.load(Ordering::Acquire) {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+                let due = frame_count_for_duration(clock.elapsed(), fps);
+                while frames_sent < due {
+                    let frame = if latest.width == width && latest.height == height {
+                        Some(latest.clone())
+                    } else {
+                        kelios_cam::resize_bgra_frame(&latest, width, height)
+                    };
+                    if let Some(frame) = frame {
+                        if tx.send(EncodedFrame { data: frame.data.to_vec() }).is_err() {
+                            return encoder.finalize().map(Some);
+                        }
+                    }
+                    frames_sent += 1;
+                }
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            drop(tx);
+            encoder.finalize().map(Some)
+        })
+        .context("failed to spawn camera track thread")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_stem_writer(
+    system_path: PathBuf,
+    mic_path: PathBuf,
+    write_system: bool,
+    write_mic: bool,
+    mixer: Arc<Mutex<kelios_audio::Mixer>>,
+    stop: Arc<AtomicBool>,
+    clock: MediaClock,
+    paused: Arc<AtomicBool>,
+) {
+    use std::io::Write;
+    let mut system_file = write_system.then(|| create_float_wav(&system_path)).transpose().ok().flatten();
+    let mut mic_file = write_mic.then(|| create_float_wav(&mic_path)).transpose().ok().flatten();
+    const BLOCK_FRAMES: usize = 960;
+    const BLOCK_NANOS: u128 = 20_000_000;
+    let mut blocks_written = 0u128;
+    let mut frames_total = 0u64;
+    loop {
+        if paused.load(Ordering::Acquire) {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            mixer.lock().unwrap().clear_queued();
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        let blocks_due = clock.elapsed().as_nanos() / BLOCK_NANOS;
+        while blocks_written < blocks_due {
+            let (system, mic) = mixer
+                .lock()
+                .unwrap()
+                .pop_stems(BLOCK_FRAMES)
+                .unwrap_or_else(|| (vec![[0.0; 2]; BLOCK_FRAMES], vec![[0.0; 2]; BLOCK_FRAMES]));
+            if let Some(file) = system_file.as_mut() {
+                if file.write_all(&stereo_f32_bytes(&system)).is_err() {
+                    system_file = None;
+                    let _ = std::fs::remove_file(&system_path);
+                }
+            }
+            if let Some(file) = mic_file.as_mut() {
+                if file.write_all(&stereo_f32_bytes(&mic)).is_err() {
+                    mic_file = None;
+                    let _ = std::fs::remove_file(&mic_path);
+                }
+            }
+            frames_total += BLOCK_FRAMES as u64;
+            blocks_written += 1;
+        }
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let remaining = ((blocks_written + 1) * BLOCK_NANOS)
+            .saturating_sub(clock.elapsed().as_nanos());
+        std::thread::sleep(Duration::from_nanos(remaining.min(BLOCK_NANOS) as u64));
+    }
+    let received = mixer.lock().unwrap().received();
+    finalize_float_wav(system_file, &system_path, frames_total, received.0);
+    finalize_float_wav(mic_file, &mic_path, frames_total, received.1);
+}
+
+fn stereo_f32_bytes(frames: &[[f32; 2]]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(frames.len() * 8);
+    for [left, right] in frames {
+        bytes.extend_from_slice(&left.to_le_bytes());
+        bytes.extend_from_slice(&right.to_le_bytes());
+    }
+    bytes
+}
+
+fn create_float_wav(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut file = std::fs::File::create(path)?;
+    write_float_wav_header(&mut file, 0)?;
+    Ok(file)
+}
+
+fn finalize_float_wav(
+    mut file: Option<std::fs::File>,
+    path: &std::path::Path,
+    frames: u64,
+    received: u64,
+) {
+    use std::io::{Seek, SeekFrom};
+    if received == 0 {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    if let Some(file) = file.as_mut() {
+        let data_bytes = frames.saturating_mul(8).min(u32::MAX as u64) as u32;
+        if file.seek(SeekFrom::Start(0)).is_ok() {
+            let _ = write_float_wav_header(file, data_bytes);
+        }
+    }
+}
+
+fn write_float_wav_header(file: &mut std::fs::File, data_bytes: u32) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut header = Vec::with_capacity(44);
+    header.extend_from_slice(b"RIFF");
+    header.extend_from_slice(&data_bytes.saturating_add(36).to_le_bytes());
+    header.extend_from_slice(b"WAVEfmt ");
+    header.extend_from_slice(&16u32.to_le_bytes());
+    header.extend_from_slice(&3u16.to_le_bytes()); // IEEE float
+    header.extend_from_slice(&2u16.to_le_bytes());
+    header.extend_from_slice(&kelios_audio::MIX_RATE.to_le_bytes());
+    header.extend_from_slice(&(kelios_audio::MIX_RATE * 8).to_le_bytes());
+    header.extend_from_slice(&8u16.to_le_bytes());
+    header.extend_from_slice(&32u16.to_le_bytes());
+    header.extend_from_slice(b"data");
+    header.extend_from_slice(&data_bytes.to_le_bytes());
+    file.write_all(&header)
 }
 
 fn spawn_demo_thread(
@@ -618,26 +1058,23 @@ fn spawn_demo_thread(
 
 const NANOS_PER_SECOND: u128 = 1_000_000_000;
 
-fn due_frame_count(epoch: Instant, fps: u32) -> u64 {
-    frame_count_for_duration(epoch.elapsed(), fps)
-}
-
 fn frame_count_for_duration(elapsed: Duration, fps: u32) -> u64 {
     let count = elapsed.as_nanos() * fps.max(1) as u128 / NANOS_PER_SECOND;
     count.min(u64::MAX as u128) as u64
 }
 
-fn frame_deadline(epoch: Instant, ordinal: u64, fps: u32) -> Instant {
+fn frame_duration(ordinal: u64, fps: u32) -> Duration {
     let nanos = ordinal as u128 * NANOS_PER_SECOND / fps.max(1) as u128;
-    epoch + Duration::from_nanos(nanos.min(u64::MAX as u128) as u64)
+    Duration::from_nanos(nanos.min(u64::MAX as u128) as u64)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn run_transform(
-    epoch: Instant,
+    clock: MediaClock,
     frame_rx: Receiver<kelios_capture::CapturedFrame>,
     enc_tx: Sender<EncodedFrame>,
     stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     stats: EngineStats,
     zoom_state: Arc<Mutex<ZoomState>>,
     status_scale: Arc<Mutex<f32>>,
@@ -666,8 +1103,20 @@ fn run_transform(
     let mut source_disconnected = false;
 
     loop {
-        let next_emit = frame_deadline(epoch, frames_emitted + 1, source_fps);
-        let timeout = next_emit.saturating_duration_since(Instant::now());
+        if paused.load(Ordering::Acquire) {
+            match frame_rx.recv_timeout(Duration::from_millis(25)) {
+                Ok(frame) => last_frame = Some(frame),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => source_disconnected = true,
+            }
+            clicks.lock().unwrap().clear();
+            if stop.load(Ordering::Relaxed) || source_disconnected {
+                break;
+            }
+            continue;
+        }
+        let timeout = frame_duration(frames_emitted + 1, source_fps)
+            .saturating_sub(clock.elapsed());
         match frame_rx.recv_timeout(timeout) {
             Ok(frame) => {
                 fresh_since_emit = true;
@@ -679,7 +1128,7 @@ fn run_transform(
             }
         }
 
-        let due = due_frame_count(epoch, source_fps);
+        let due = frame_count_for_duration(clock.elapsed(), source_fps);
         if due <= frames_emitted || last_frame.is_none() {
             if stop.load(Ordering::Relaxed) || source_disconnected {
                 break;
@@ -691,7 +1140,7 @@ fn run_transform(
         // so CFR duration remains tied to wall time instead of running fast.
         let emit_count = due - frames_emitted;
 
-        let now = epoch.elapsed().as_millis() as u64;
+        let now = clock.elapsed().as_millis() as u64;
 
         // Follow: advance toward the latest cursor sample once per emission.
         // The focus keeps converging toward the last known cursor position
@@ -812,7 +1261,10 @@ fn run_transform(
         // through the current crop, so rings track correctly while zoomed.
         {
             let mut q = clicks.lock().unwrap();
-            while let Some(e) = q.pop_front() {
+            while let Some(mut e) = q.pop_front() {
+                // Capture timestamps use wall time; normalize new clicks to
+                // the pause-aware media clock before adding them to output.
+                e.pressed_ms = now;
                 if now.saturating_sub(e.pressed_ms) <= transform::RIPPLE_DURATION_MS {
                     ripples.push(e);
                 }
@@ -870,15 +1322,20 @@ mod pacing_tests {
     }
 
     #[test]
-    fn frame_deadlines_preserve_fractional_intervals() {
-        let epoch = Instant::now();
-        assert_eq!(
-            frame_deadline(epoch, 60, 60).duration_since(epoch),
-            Duration::from_secs(1)
-        );
-        assert_eq!(
-            frame_deadline(epoch, 144, 144).duration_since(epoch),
-            Duration::from_secs(1)
-        );
+    fn frame_durations_preserve_fractional_intervals() {
+        assert_eq!(frame_duration(60, 60), Duration::from_secs(1));
+        assert_eq!(frame_duration(144, 144), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn media_clock_excludes_paused_time() {
+        let clock = MediaClock::new(Instant::now());
+        clock.pause();
+        let paused_at = clock.elapsed();
+        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(clock.elapsed(), paused_at);
+        clock.resume();
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(clock.elapsed() > paused_at);
     }
 }

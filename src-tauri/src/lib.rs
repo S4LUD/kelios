@@ -262,11 +262,14 @@ struct DoneInfo {
     fps: u32,
     duration_s: f64,
     audio: bool,
+    separate_media: bool,
+    track_count: usize,
 }
 
 #[derive(Serialize, Clone)]
 struct StatusInfo {
     recording: bool,
+    paused: bool,
     fps: u32,
     elapsed_ms: u64,
     frames_captured: u64,
@@ -297,6 +300,7 @@ fn start_recording(
     mic_device: Option<String>,
     system_device: Option<String>,
     corner: Option<String>,
+    separate_media: Option<bool>,
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> OpResult<StartInfo> {
@@ -331,7 +335,8 @@ fn start_recording(
             | kelios_engine::CaptureTarget::PrimaryDisplay
     );
     let target_bounds = capture_target.desktop_bounds();
-    let external_camera = if captures_full_display {
+    let separate_media = separate_media.unwrap_or(false);
+    let external_camera = if captures_full_display && !separate_media {
         None
     } else {
         let slot = state
@@ -386,6 +391,7 @@ fn start_recording(
         out_dir: out_dir.clone(),
         recording_name: recording_name.clone(),
         format,
+        separate_media,
         transition_ms: 250.0,
         follow_smoothing: 0.25,
         dead_zone_px: 20.0,
@@ -407,9 +413,10 @@ fn start_recording(
     // Remove the controller before capture starts so it can never appear in
     // the recording. The preview itself remains visible and draggable.
     set_bubble_controls_visible(&app, &state, false);
-    if !captures_full_display {
-        // A WGC window source cannot naturally include a separate
-        // top-level camera bubble; the engine composites its shared feed.
+    if !captures_full_display || separate_media {
+        // Window capture composites the shared feed in combined mode.
+        // Separate-media mode always excludes the visible bubble because the
+        // engine writes that same feed to its own clean camera track.
         if let Some(bubble) = app.get_webview_window("cam-bubble") {
             set_window_capture_excluded(&bubble, true);
         }
@@ -449,6 +456,8 @@ fn stop_recording(app: tauri::AppHandle, state: State<AppState>) -> OpResult<Don
                 fps: output.fps,
                 duration_s: output.duration_s,
                 audio: output.has_audio,
+                separate_media: output.separate_media,
+                track_count: output.track_count,
             }),
             Err(err) => OpResult::err(format!("recording failed: {err:#}")),
         },
@@ -457,6 +466,30 @@ fn stop_recording(app: tauri::AppHandle, state: State<AppState>) -> OpResult<Don
     set_bubble_controls_visible(&app, &state, true);
     let _ = state.2.lock().unwrap().resume();
     result
+}
+
+#[tauri::command]
+fn pause_recording(state: State<AppState>) -> OpResult<()> {
+    let mut guard = state.0.lock().unwrap();
+    match guard.as_mut() {
+        Some(handle) => {
+            handle.pause();
+            OpResult::ok(())
+        }
+        None => OpResult::err("not recording"),
+    }
+}
+
+#[tauri::command]
+fn resume_recording(state: State<AppState>) -> OpResult<()> {
+    let mut guard = state.0.lock().unwrap();
+    match guard.as_mut() {
+        Some(handle) => {
+            handle.resume();
+            OpResult::ok(())
+        }
+        None => OpResult::err("not recording"),
+    }
 }
 
 #[tauri::command]
@@ -1163,6 +1196,7 @@ fn get_status(state: State<AppState>) -> StatusInfo {
             use std::sync::atomic::Ordering;
             StatusInfo {
                 recording: true,
+                paused: handle.is_paused(),
                 fps: handle.fps,
                 elapsed_ms: handle.elapsed_ms(),
                 frames_captured: handle.stats.frames_captured.load(Ordering::Relaxed),
@@ -1180,6 +1214,7 @@ fn get_status(state: State<AppState>) -> StatusInfo {
         }
         None => StatusInfo {
             recording: false,
+            paused: false,
             fps: 0,
             elapsed_ms: 0,
             frames_captured: 0,
@@ -1234,6 +1269,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             start_recording,
             stop_recording,
+            pause_recording,
+            resume_recording,
             get_status,
             list_audio_devices,
             list_capture_targets,

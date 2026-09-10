@@ -148,7 +148,38 @@ button:hover { filter: brightness(1.08); }
 button:active { transform: scale(0.985); }
 button:disabled { cursor: default; opacity: 0.42; filter: none; }
 button.danger { color: #fff; background: var(--danger); box-shadow: 0 8px 22px rgba(255, 104, 121, 0.15); }
+button.secondary { color: var(--text); background: #2b2c32; border: 1px solid var(--line-strong); box-shadow: none; }
+button.secondary:hover { background: #383a43; }
 button.hidden { display: none; }
+
+.countdown-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    display: grid;
+    place-items: center;
+    background: rgba(8, 9, 11, 0.82);
+    backdrop-filter: blur(12px);
+    overscroll-behavior: contain;
+}
+body:has(.countdown-backdrop) { overflow: hidden; }
+
+.countdown-card {
+    display: flex;
+    width: min(280px, calc(100vw - 48px));
+    padding: 28px;
+    align-items: center;
+    flex-direction: column;
+    gap: 14px;
+    background: #1d1e23;
+    border: 1px solid var(--line-strong);
+    border-radius: 20px;
+    box-shadow: 0 24px 80px rgba(0, 0, 0, 0.45);
+}
+
+.countdown-label { color: var(--text-soft); font-size: 13px; }
+.countdown-number { font-size: 72px; font-weight: 650; line-height: 1; letter-spacing: -0.06em; }
+.countdown-cancel { width: 100%; margin-top: 4px; color: var(--text); background: #2b2c32; border: 1px solid var(--line-strong); box-shadow: none; }
 
 .hint {
     display: block;
