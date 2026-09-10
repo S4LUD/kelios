@@ -11,6 +11,7 @@ use std::thread::JoinHandle;
 use kelios_engine::{start, EngineConfig, EngineHandle, OutputFormat, ToggleSource};
 use serde::Serialize;
 use tauri::{Manager, State};
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
 /// Infallible-from-JS command result: Tauri rejects the invoke promise on
@@ -157,6 +158,12 @@ struct AppState(
     Mutex<()>,
     /// Persistent virtual-background choice, shared with any live preview.
     kelios_cam::BackgroundSettings,
+    /// Countdown value and skip flag shared with the overlay window.
+    AtomicU64,
+    AtomicBool,
+    /// Single-consumer completion handoff from any recording control window
+    /// to the main UI's in-app toast.
+    Mutex<Option<DoneInfo>>,
 );
 
 struct BubbleState {
@@ -282,6 +289,12 @@ struct StatusInfo {
     error: Option<String>,
 }
 
+#[derive(Serialize)]
+struct CountdownState {
+    value: u64,
+    skipped: bool,
+}
+
 fn default_out_dir(app: &tauri::AppHandle) -> std::path::PathBuf {
     app.path()
         .video_dir()
@@ -299,11 +312,13 @@ fn start_recording(
     system: Option<bool>,
     mic_device: Option<String>,
     system_device: Option<String>,
+    voice_processing: Option<String>,
     corner: Option<String>,
     separate_media: Option<bool>,
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> OpResult<StartInfo> {
+    state.9.lock().unwrap().take();
     let mut guard = state.0.lock().unwrap();
     if guard.is_some() {
         return OpResult::err("already recording");
@@ -315,6 +330,12 @@ fn start_recording(
         "mp4" => OutputFormat::Mp4,
         "mkv" => OutputFormat::Mkv,
         other => return OpResult::err(format!("unknown format: {other}")),
+    };
+    let voice_processing = match voice_processing.as_deref() {
+        None | Some("standard") => kelios_engine::VoiceProcessing::Standard,
+        Some("studio") => kelios_engine::VoiceProcessing::Studio,
+        Some("off") => kelios_engine::VoiceProcessing::Off,
+        Some(other) => return OpResult::err(format!("unknown voice processing mode: {other}")),
     };
     let capture_target = match resolve_capture_target_id(capture_target.as_deref()) {
         Ok(target) => target,
@@ -400,6 +421,7 @@ fn start_recording(
         // Empty selection = Windows default; stale IDs fall back too.
         audio_mic_device: mic_device.filter(|s| !s.is_empty()),
         audio_system_device: system_device.filter(|s| !s.is_empty()),
+        voice_processing,
         // Bubble mode: the floating bubble (captured naturally by the
         // screen recorder) is the camera feature, so the engine bakes
         // no PiP of its own.
@@ -425,6 +447,7 @@ fn start_recording(
         Ok(handle) => {
             let effective_fps = handle.fps;
             *guard = Some(handle);
+            show_recording_controls(&app);
             // Exact monitor size is not yet exposed by the engine handle;
             // the spike binary is the M0 acceptance vehicle for sizing.
             OpResult::ok(StartInfo {
@@ -444,7 +467,11 @@ fn start_recording(
 }
 
 #[tauri::command]
-fn stop_recording(app: tauri::AppHandle, state: State<AppState>) -> OpResult<DoneInfo> {
+fn stop_recording(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<AppState>,
+) -> OpResult<DoneInfo> {
     let handle = state.0.lock().unwrap().take();
     let result = match handle {
         Some(handle) => match handle.stop() {
@@ -465,7 +492,150 @@ fn stop_recording(app: tauri::AppHandle, state: State<AppState>) -> OpResult<Don
     };
     set_bubble_controls_visible(&app, &state, true);
     let _ = state.2.lock().unwrap().resume();
+    if window.label() != "recording-controls" {
+        if let Some(controls) = app.get_webview_window("recording-controls") {
+            let _ = controls.hide();
+        }
+    }
+    if let Some(info) = result.data.as_ref() {
+        *state.9.lock().unwrap() = Some(info.clone());
+        notify_recording_complete(&app, info);
+    }
     result
+}
+
+#[tauri::command]
+fn take_completed_recording(state: State<AppState>) -> Option<DoneInfo> {
+    let mut completed = state.9.lock().unwrap();
+    completed.take()
+}
+
+#[tauri::command]
+fn hide_recording_controls(app: tauri::AppHandle) -> OpResult<()> {
+    if let Some(window) = app.get_webview_window("recording-controls") {
+        let _ = window.hide();
+    }
+    OpResult::ok(())
+}
+
+fn notify_recording_complete(app: &tauri::AppHandle, info: &DoneInfo) {
+    let saved_name = std::path::Path::new(&info.output_path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("Kelios recording");
+    let total_seconds = info.duration_s.max(0.0).round() as u64;
+    let duration = format!("{:02}:{:02}", total_seconds / 60, total_seconds % 60);
+    let body = if info.separate_media {
+        format!(
+            "Saved {} synchronized tracks in {saved_name} · {duration}",
+            info.track_count
+        )
+    } else {
+        format!("Saved {saved_name} · {duration}")
+    };
+    if let Err(err) = app
+        .notification()
+        .builder()
+        .title("Recording complete")
+        .body(body)
+        .show()
+    {
+        // Notification delivery is best-effort and must never turn a
+        // successfully finalized recording into a reported failure.
+        eprintln!("could not show recording notification: {err}");
+    }
+}
+
+fn show_recording_controls(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("recording-controls") else {
+        return;
+    };
+    let app_center = app
+        .get_webview_window("main")
+        .and_then(|main| main.current_monitor().ok().flatten())
+        .map(|monitor| {
+            let position = monitor.position();
+            let size = monitor.size();
+            (
+                position.x + size.width as i32 / 2,
+                position.y + size.height as i32 / 2,
+            )
+        })
+        .unwrap_or((0, 0));
+    let (x, y, width, height) = work_area_near(app_center.0, app_center.1);
+    let control_size = window
+        .outer_size()
+        .unwrap_or_else(|_| tauri::PhysicalSize::new(300, 64));
+    let _ = window.set_position(tauri::PhysicalPosition::new(
+        x + (width as i32 - control_size.width as i32) / 2,
+        y + height as i32 - control_size.height as i32 - 24,
+    ));
+    set_window_capture_excluded(&window, true);
+    let _ = window.show();
+}
+
+#[tauri::command]
+fn start_recording_controls_drag(app: tauri::AppHandle) -> OpResult<()> {
+    let Some(window) = app.get_webview_window("recording-controls") else {
+        return OpResult::err("recording controls unavailable");
+    };
+    match window.start_dragging() {
+        Ok(()) => OpResult::ok(()),
+        Err(err) => OpResult::err(format!("could not move recording controls: {err}")),
+    }
+}
+
+#[tauri::command]
+fn show_countdown_overlay(
+    value: u64,
+    app: tauri::AppHandle,
+    state: State<AppState>,
+) -> OpResult<()> {
+    let bounds = app
+        .get_webview_window("main")
+        .and_then(|window| window.current_monitor().ok().flatten())
+        .map(|monitor| {
+            let position = monitor.position();
+            let size = monitor.size();
+            (position.x, position.y, size.width, size.height)
+        })
+        .unwrap_or_else(|| monitor_bounds_near(0, 0));
+    state.7.store(value, Ordering::Release);
+    if value == 3 {
+        state.8.store(false, Ordering::Release);
+    }
+    let Some(window) = app.get_webview_window("countdown-overlay") else {
+        return OpResult::err("countdown overlay unavailable");
+    };
+    let _ = window.set_position(tauri::PhysicalPosition::new(bounds.0, bounds.1));
+    let _ = window.set_size(tauri::PhysicalSize::new(bounds.2, bounds.3));
+    set_window_capture_excluded(&window, true);
+    let _ = window.show();
+    let _ = window.set_focus();
+    OpResult::ok(())
+}
+
+#[tauri::command]
+fn hide_countdown_overlay(app: tauri::AppHandle, state: State<AppState>) -> OpResult<()> {
+    state.7.store(0, Ordering::Release);
+    if let Some(window) = app.get_webview_window("countdown-overlay") {
+        let _ = window.hide();
+    }
+    OpResult::ok(())
+}
+
+#[tauri::command]
+fn skip_countdown(app: tauri::AppHandle, state: State<AppState>) -> OpResult<()> {
+    state.8.store(true, Ordering::Release);
+    hide_countdown_overlay(app, state)
+}
+
+#[tauri::command]
+fn get_countdown_state(state: State<AppState>) -> CountdownState {
+    CountdownState {
+        value: state.7.load(Ordering::Acquire),
+        skipped: state.8.load(Ordering::Acquire),
+    }
 }
 
 #[tauri::command]
@@ -939,6 +1109,33 @@ fn work_area_near(x: i32, y: i32) -> (i32, i32, u32, u32) {
     work_area()
 }
 
+/// Full physical bounds for the monitor nearest a desktop point. Unlike the
+/// work-area helper this includes the taskbar, which is intentional for the
+/// pre-recording screen cover.
+fn monitor_bounds_near(x: i32, y: i32) -> (i32, i32, u32, u32) {
+    use windows::Win32::{
+        Foundation::POINT,
+        Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST},
+    };
+    unsafe {
+        let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(monitor, &mut info).as_bool() {
+            let r = info.rcMonitor;
+            return (
+                r.left,
+                r.top,
+                (r.right - r.left).max(0) as u32,
+                (r.bottom - r.top).max(0) as u32,
+            );
+        }
+    }
+    work_area()
+}
+
 fn resolve_capture_target_id(id: Option<&str>) -> Result<kelios_engine::CaptureTarget, String> {
     let Some(id) = id.filter(|id| !id.is_empty()) else {
         return Err(String::from("choose a display or application window"));
@@ -1232,6 +1429,7 @@ fn get_status(state: State<AppState>) -> StatusInfo {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(AppState::default())
         .setup(|app| {
             if let Some(main) = app.get_webview_window("main") {
@@ -1241,6 +1439,11 @@ pub fn run() {
                 // Idle bubble includes UI controls; recording startup lifts
                 // this only after the camera-only layout is painted.
                 set_window_capture_excluded(&bubble, true);
+            }
+            for label in ["countdown-overlay", "recording-controls"] {
+                if let Some(window) = app.get_webview_window(label) {
+                    set_window_capture_excluded(&window, true);
+                }
             }
             Ok(())
         })
@@ -1269,8 +1472,15 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             start_recording,
             stop_recording,
+            hide_recording_controls,
             pause_recording,
             resume_recording,
+            start_recording_controls_drag,
+            show_countdown_overlay,
+            hide_countdown_overlay,
+            skip_countdown,
+            get_countdown_state,
+            take_completed_recording,
             get_status,
             list_audio_devices,
             list_capture_targets,

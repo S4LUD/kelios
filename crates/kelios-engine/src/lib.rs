@@ -31,7 +31,7 @@ use kelios_focus::{advance_follow, crop_rect, cursor_output_pos, Curve, FollowPa
 use tracing::info;
 
 /// Audio device listing/selection (surfaced for the settings UI).
-pub use kelios_audio::{list_devices, AudioDevice};
+pub use kelios_audio::{list_devices, AudioDevice, VoiceProcessing};
 /// Native screen/window target discovery and validation for the shell.
 pub use kelios_capture::{
     capture_source_thumbnail, list_capture_sources, resolve_capture_target, resolve_region_target,
@@ -126,6 +126,8 @@ pub struct EngineConfig {
     pub audio_mic_device: Option<String>,
     /// Explicit system endpoint ID (`None` = Windows default).
     pub audio_system_device: Option<String>,
+    /// Microphone-only cleanup; system audio always bypasses this chain.
+    pub voice_processing: VoiceProcessing,
     /// Webcam PiP (`None` = off).
     pub camera: Option<CameraConfig>,
     /// Reuse a camera preview already running in the shell.
@@ -565,6 +567,7 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
                 mic: config.audio_mic,
                 system_device: config.audio_system_device.clone(),
                 mic_device: config.audio_mic_device.clone(),
+                voice_processing: config.voice_processing,
             },
             mixer.clone(),
             stop.clone(),

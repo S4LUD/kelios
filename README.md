@@ -13,6 +13,7 @@ recordings to a hosted service.
 - Visual capture-target picker for displays and application windows
 - Windows Graphics Capture with cursor rendering and click feedback
 - Microphone and Windows system-audio capture with selectable devices
+- Local AI microphone noise suppression, automatic leveling, and optional studio voice enhancement
 - Optional separate-media projects with synchronized screen, camera, microphone, and system-audio tracks
 - Draggable camera preview with circular and rectangular layouts
 - Camera resizing and capture-hidden preview controls
@@ -22,7 +23,7 @@ recordings to a hosted service.
   - `F7` toggles 2.5x zoom
   - `Shift+F8` toggles 4x zoom
 - Automatic, 24, 30, and 60 FPS recording modes
-- Cancelable recording countdown and synchronized pause/resume
+- Full-screen skippable recording countdown and synchronized pause/resume
 - MP4 and MKV output
 - Hardware H.264 encoder detection with a software fallback through FFmpeg
 - Direct access to the completed recording and its containing folder
@@ -110,7 +111,7 @@ Kelios is a Rust workspace with a Dioxus interface hosted by Tauri:
 | `src/` | Dioxus application and camera-bubble interface |
 | `src-tauri/` | Native window lifecycle, commands, and packaging |
 | `kelios-capture` | Windows Graphics Capture and source discovery |
-| `kelios-audio` | Microphone and WASAPI system-audio capture |
+| `kelios-audio` | Microphone/system capture and local AI voice processing |
 | `kelios-cam` | Camera capture, scaling, and background effects |
 | `kelios-focus` | Zoom, cursor-following, and camera placement math |
 | `kelios-hotkeys` | Global zoom hotkeys |

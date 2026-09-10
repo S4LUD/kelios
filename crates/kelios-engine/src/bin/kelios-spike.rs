@@ -101,6 +101,7 @@ fn main() -> anyhow::Result<()> {
         audio_system: true,
         audio_mic_device: mic_device,
         audio_system_device: system_device,
+        voice_processing: kelios_engine::VoiceProcessing::Standard,
         camera: camera.map(|c| kelios_engine::CameraConfig {
             device_id: if c == "default" { None } else { Some(c) },
             pip_width: match pip_size.as_str() {

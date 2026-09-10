@@ -36,6 +36,35 @@
         "maximizable": false,
         "closable": false,
         "shadow": false
+      },
+      {
+        "label": "countdown-overlay",
+        "url": "/#countdown",
+        "width": 1,
+        "height": 1,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": false,
+        "resizable": false,
+        "closable": false,
+        "shadow": false
+      },
+      {
+        "label": "recording-controls",
+        "url": "/#controls",
+        "width": 300,
+        "height": 64,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "visible": false,
+        "resizable": false,
+        "closable": false,
+        "shadow": false
       }
     ],
     "security": {

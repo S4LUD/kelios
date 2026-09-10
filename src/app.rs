@@ -306,6 +306,7 @@ struct StartArgs<'a> {
     system: bool,
     mic_device: Option<String>,
     system_device: Option<String>,
+    voice_processing: &'a str,
     corner: String,
     separate_media: bool,
 }
@@ -324,6 +325,18 @@ struct StopResp {
     error: Option<String>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CountdownOverlayArgs {
+    value: u64,
+}
+
+#[derive(Deserialize)]
+struct CountdownState {
+    value: u64,
+    skipped: bool,
+}
+
 fn fmt_duration(ms: u64) -> String {
     let s = ms / 1000;
     format!("{:02}:{:02}", s / 60, s % 60)
@@ -331,6 +344,13 @@ fn fmt_duration(ms: u64) -> String {
 
 /// The cam-bubble window loads the same bundle with a `#bubble` hash and
 /// renders only the floating camera tile (no settings, no hooks shared).
+fn window_hash_is(hash: &str) -> bool {
+    web_sys::window()
+        .and_then(|window| window.location().hash().ok())
+        .as_deref()
+        == Some(hash)
+}
+
 fn is_bubble_window() -> bool {
     (|| {
         let loc = web_sys::window()?.location();
@@ -340,6 +360,184 @@ fn is_bubble_window() -> bool {
         Some(loc.search().ok().as_deref() == Some("?bubble"))
     })()
     .unwrap_or(false)
+}
+
+fn CountdownOverlay() -> Element {
+    let mut countdown = use_signal(|| (3u64, 0u64));
+
+    use_future(move || async move {
+        if let Some(body) = web_sys::window()
+            .and_then(|window| window.document())
+            .and_then(|document| document.body())
+        {
+            let _ = body.set_attribute("style", "background: transparent; background-image: none;");
+        }
+        let mut previous = 0u64;
+        let mut animation = 0u64;
+        loop {
+            let raw = invoke("get_countdown_state", JsValue::UNDEFINED).await;
+            match serde_wasm_bindgen::from_value::<CountdownState>(raw) {
+                Ok(state) if state.value > 0 && !state.skipped => {
+                    if state.value != previous {
+                        animation = animation.wrapping_add(1);
+                        countdown.set((state.value, animation));
+                        previous = state.value;
+                    }
+                }
+                _ => previous = 0,
+            }
+            sleep_ms(50).await;
+        }
+    });
+
+    let shown = countdown();
+    let countdown_value = shown.0;
+    rsx! {
+        link { rel: "stylesheet", href: CSS }
+        div {
+            class: "countdown-backdrop countdown-screen",
+            role: "dialog",
+            aria_modal: "true",
+            div { class: "countdown-card",
+                strong {
+                    id: "countdown-value",
+                    class: if shown.1 % 2 == 0 {
+                        "countdown-number countdown-tick-even"
+                    } else {
+                        "countdown-number countdown-tick-odd"
+                    },
+                    "{countdown_value}"
+                }
+                button {
+                    class: "countdown-skip",
+                    onclick: move |_| async move {
+                        let _ = invoke("skip_countdown", JsValue::UNDEFINED).await;
+                    },
+                    "Skip countdown"
+                }
+            }
+        }
+    }
+}
+
+fn RecordingControls() -> Element {
+    let mut status = use_signal(StatusInfo::default);
+    let mut control_busy = use_signal(|| false);
+    let mut completed = use_signal(|| None::<bool>);
+
+    use_future(move || async move {
+        if let Some(body) = web_sys::window()
+            .and_then(|window| window.document())
+            .and_then(|document| document.body())
+        {
+            let _ = body.set_attribute("style", "background: transparent; background-image: none;");
+        }
+        loop {
+            let raw = invoke("get_status", JsValue::UNDEFINED).await;
+            if let Ok(info) = serde_wasm_bindgen::from_value::<StatusInfo>(raw) {
+                if info.recording && !status.read().recording {
+                    completed.set(None);
+                    control_busy.set(false);
+                }
+                status.set(info);
+            }
+            sleep_ms(150).await;
+        }
+    });
+
+    let toggle_pause = move |_| async move {
+        if control_busy() {
+            return;
+        }
+        control_busy.set(true);
+        let command = if status.read().paused {
+            "resume_recording"
+        } else {
+            "pause_recording"
+        };
+        let _ = invoke(command, JsValue::UNDEFINED).await;
+        control_busy.set(false);
+    };
+
+    let stop = move |_| async move {
+        if control_busy() {
+            return;
+        }
+        control_busy.set(true);
+        let raw = invoke("stop_recording", JsValue::UNDEFINED).await;
+        match serde_wasm_bindgen::from_value::<StopResp>(raw) {
+            Ok(StopResp { ok: true, data: Some(_), .. }) => {
+                completed.set(Some(true));
+                sleep_ms(2500).await;
+                let _ = invoke("hide_recording_controls", JsValue::UNDEFINED).await;
+            }
+            _ => {
+                completed.set(Some(false));
+                control_busy.set(false);
+            }
+        }
+    };
+
+    let current = status.read().clone();
+    let completion = completed();
+    rsx! {
+        link { rel: "stylesheet", href: CSS }
+        div { class: "floating-recording-shell",
+            div {
+                class: if completion.is_some() {
+                    "floating-recording-pill completed"
+                } else {
+                    "floating-recording-pill"
+                },
+                "data-tauri-drag-region": true,
+                if let Some(success) = completion {
+                    div {
+                        class: "floating-completion",
+                        "data-tauri-drag-region": true,
+                        span { class: if success { "completion-dot" } else { "completion-dot failed" } }
+                        span {
+                            {if success {
+                                "Recording saved"
+                            } else {
+                                "Recording could not be saved"
+                            }}
+                        }
+                    }
+                    if !success {
+                        button {
+                            class: "floating-control-button",
+                            onclick: move |_| async move {
+                                let _ = invoke("hide_recording_controls", JsValue::UNDEFINED).await;
+                            },
+                            "Close"
+                        }
+                    }
+                } else {
+                    div {
+                        class: "floating-recording-status",
+                        "data-tauri-drag-region": true,
+                        onmousedown: move |_| async move {
+                            let _ = invoke("start_recording_controls_drag", JsValue::UNDEFINED).await;
+                        },
+                        span { class: if current.paused { "recording-dot paused" } else { "recording-dot" } }
+                        span { class: "recording-time", "{fmt_duration(current.elapsed_ms)}" }
+                    }
+                    button {
+                        class: "floating-control-button",
+                        disabled: control_busy() || !current.recording,
+                        onclick: toggle_pause,
+                        {if current.paused { "Resume" } else { "Pause" }}
+                    }
+                    button {
+                        class: "floating-control-button stop",
+                        disabled: control_busy() || !current.recording,
+                        onclick: stop,
+                        "Stop"
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn Bubble() -> Element {
@@ -471,6 +669,12 @@ pub fn App() -> Element {
     if is_bubble_window() {
         return rsx! { Bubble {} };
     }
+    if window_hash_is("#countdown") {
+        return rsx! { CountdownOverlay {} };
+    }
+    if window_hash_is("#controls") {
+        return rsx! { RecordingControls {} };
+    }
     let mut status = use_signal(StatusInfo::default);
     let mut done = use_signal(|| None::<RecordingDone>);
     let mut error = use_signal(|| String::new());
@@ -482,6 +686,7 @@ pub fn App() -> Element {
     let mut source_picker_open = use_signal(|| false);
     let mut mic = use_signal(|| true);
     let mut system = use_signal(|| true);
+    let mut voice_processing = use_signal(|| String::from("standard"));
     let mut separate_media = use_signal(|| false);
     let mut mic_devices = use_signal(Vec::<AudioDevice>::new);
     let mut sys_devices = use_signal(Vec::<AudioDevice>::new);
@@ -501,9 +706,7 @@ pub fn App() -> Element {
     let mut bubble_state = use_signal(String::new);
     let mut bubble_failed = use_signal(|| false);
     // Last saved recording path, for the toast actions.
-    let saved_path = use_signal(String::new);
-    let mut countdown = use_signal(|| 0i32);
-    let mut countdown_cancelled = use_signal(|| false);
+    let mut saved_path = use_signal(String::new);
 
     // Poll engine status twice a second.
     use_future(move || async move {
@@ -514,6 +717,20 @@ pub fn App() -> Element {
                     error.set(format!("Recording pipeline failed: {problem}"));
                 }
                 status.set(info);
+            }
+            let completed_raw = invoke("take_completed_recording", JsValue::UNDEFINED).await;
+            if let Ok(Some(info)) =
+                serde_wasm_bindgen::from_value::<Option<RecordingDone>>(completed_raw)
+            {
+                let toast_path = info.output_path.clone();
+                saved_path.set(toast_path.clone());
+                done.set(Some(info));
+                spawn(async move {
+                    sleep_ms(6000).await;
+                    if saved_path.read().as_str() == toast_path {
+                        done.set(None);
+                    }
+                });
             }
             sleep_ms(500).await;
         }
@@ -712,10 +929,9 @@ pub fn App() -> Element {
             system,
             mic_device,
             system_device,
+            voice_processing,
             corner,
             separate_media,
-            countdown,
-            countdown_cancelled,
             saved_path
         ];
         async move {
@@ -723,23 +939,45 @@ pub fn App() -> Element {
             error.set(String::new());
             done.set(None);
             saved_path.set(String::new());
-            countdown_cancelled.set(false);
-            for value in (1..=3).rev() {
-                countdown.set(value);
-                for _ in 0..10 {
-                    sleep_ms(100).await;
-                    if countdown_cancelled() {
-                        countdown.set(0);
+            'countdown: for value in (1..=3).rev() {
+                let overlay_args = serde_wasm_bindgen::to_value(&CountdownOverlayArgs {
+                    value,
+                })
+                .unwrap();
+                let overlay_raw = invoke("show_countdown_overlay", overlay_args).await;
+                match serde_wasm_bindgen::from_value::<Ack>(overlay_raw) {
+                    Ok(ack) if ack.ok => {}
+                    Ok(ack) => {
+                        error.set(
+                            ack.error
+                                .unwrap_or_else(|| String::from("could not show countdown")),
+                        );
+                        busy.set(false);
+                        return;
+                    }
+                    Err(_) => {
+                        error.set(String::from("unexpected countdown response"));
                         busy.set(false);
                         return;
                     }
                 }
+                for _ in 0..10 {
+                    sleep_ms(100).await;
+                    let raw = invoke("get_countdown_state", JsValue::UNDEFINED).await;
+                    let skipped = serde_wasm_bindgen::from_value::<CountdownState>(raw)
+                        .map(|state| state.skipped)
+                        .unwrap_or(false);
+                    if skipped {
+                        break 'countdown;
+                    }
+                }
             }
-            countdown.set(0);
+            let _ = invoke("hide_countdown_overlay", JsValue::UNDEFINED).await;
             // Let the overlay paint away before native capture begins.
             sleep_ms(100).await;
             let mic_sel = mic_device.read().clone();
             let sys_sel = system_device.read().clone();
+            let voice_mode = voice_processing.read().clone();
             let args = serde_wasm_bindgen::to_value(&StartArgs {
                 format: &format.read().clone(),
                 fps: &fps.read().clone(),
@@ -760,6 +998,7 @@ pub fn App() -> Element {
                 } else {
                     Some(sys_sel)
                 },
+                voice_processing: &voice_mode,
                 corner: corner.read().clone(),
                 separate_media: *separate_media.read(),
             })
@@ -772,11 +1011,6 @@ pub fn App() -> Element {
             }
             busy.set(false);
         }
-    };
-
-    let cancel_countdown = move |_| {
-        countdown_cancelled.set(true);
-        countdown.set(0);
     };
 
     let toggle_pause = move |_| {
@@ -801,26 +1035,13 @@ pub fn App() -> Element {
     };
 
     let stop = move |_| {
-        to_owned![busy, error, done, saved_path];
+        to_owned![busy, error];
         async move {
             busy.set(true);
             error.set(String::new());
             let raw = invoke("stop_recording", JsValue::UNDEFINED).await;
             match serde_wasm_bindgen::from_value::<StopResp>(raw) {
-                Ok(StopResp { ok: true, data, .. }) => {
-                    match data {
-                        Some(info) => {
-                            saved_path.set(info.output_path.clone());
-                            done.set(Some(info));
-                            // Toast, not a banner: dismiss itself after a bit.
-                            spawn(async move {
-                                sleep_ms(6000).await;
-                                done.set(None);
-                            });
-                        }
-                        None => error.set(String::from("could not read recording info")),
-                    }
-                }
+                Ok(StopResp { ok: true, .. }) => {}
                 Ok(StopResp {
                     ok: false,
                     error: Some(msg),
@@ -1001,23 +1222,6 @@ pub fn App() -> Element {
                 }
             }
 
-            if countdown() > 0 {
-                div {
-                    class: "countdown-backdrop",
-                    role: "dialog",
-                    aria_modal: "true",
-                    div { class: "countdown-card",
-                        span { class: "countdown-label", "Recording starts in" }
-                        strong { class: "countdown-number", "{countdown}" }
-                        button {
-                            class: "countdown-cancel",
-                            onclick: cancel_countdown,
-                            "Cancel"
-                        }
-                    }
-                }
-            }
-
             p { class: "hint",
                 span { class: "hint-title", "Keyboard shortcuts" }
                 "During recording: "
@@ -1184,13 +1388,13 @@ pub fn App() -> Element {
             }
 
             div {
-                class: "format-row",
+                class: "format-row separate-media-row",
                 div {
                     class: "setting-copy",
                     span { class: "format-label", "Save separate media tracks" }
                     span {
-                        class: "setting-note",
-                        "Exports synchronized screen, camera, microphone, and system-audio files"
+                        class: "setting-note setting-note-wrap",
+                        "Off saves one finished video. On saves screen, camera, microphone, and system audio as separate synchronized files."
                     }
                 }
                 div {
@@ -1243,18 +1447,22 @@ pub fn App() -> Element {
             div {
                 class: "format-row",
                 span { class: "format-label", "Mic source" }
-                select {
-                    class: "picker",
-                    disabled: busy() || recording,
-                    onchange: move |e| mic_device.set(e.value()),
-                    option { value: "", selected: mic_device.read().is_empty(), "System default" }
-                    for d in mic_devices.read().iter() {
-                        option {
-                            value: "{d.id}",
-                            selected: *mic_device.read() == d.id,
-                            "{d.name}"
+                div {
+                    class: "picker-wrap",
+                    select {
+                        class: "picker",
+                        disabled: busy() || recording,
+                        onchange: move |e| mic_device.set(e.value()),
+                        option { value: "", selected: mic_device.read().is_empty(), "System default" }
+                        for d in mic_devices.read().iter() {
+                            option {
+                                value: "{d.id}",
+                                selected: *mic_device.read() == d.id,
+                                "{d.name}"
+                            }
                         }
                     }
+                    ChevronDown { class: "picker-chevron", size: 14, stroke_width: 2 }
                 }
             }
 
@@ -1270,6 +1478,43 @@ pub fn App() -> Element {
                                 ""
                             }
                         }
+                    }
+                }
+            }
+
+            div {
+                class: "format-row voice-processing-row",
+                div {
+                    class: "setting-copy",
+                    span { class: "format-label", "Voice processing" }
+                    span {
+                        class: "setting-note setting-note-wrap",
+                        {match voice_processing.read().as_str() {
+                            "off" => "Raw microphone audio without processing.",
+                            "studio" => "AI noise removal, automatic leveling, speech EQ, and compression.",
+                            _ => "AI noise removal and automatic voice leveling.",
+                        }}
+                    }
+                }
+                div {
+                    class: "segmented voice-processing-options",
+                    button {
+                        class: if voice_processing.read().as_str() == "off" { "seg active" } else { "seg" },
+                        disabled: busy() || recording || !*mic.read(),
+                        onclick: move |_| voice_processing.set(String::from("off")),
+                        "Off"
+                    }
+                    button {
+                        class: if voice_processing.read().as_str() == "standard" { "seg active" } else { "seg" },
+                        disabled: busy() || recording || !*mic.read(),
+                        onclick: move |_| voice_processing.set(String::from("standard")),
+                        "Standard"
+                    }
+                    button {
+                        class: if voice_processing.read().as_str() == "studio" { "seg active" } else { "seg" },
+                        disabled: busy() || recording || !*mic.read(),
+                        onclick: move |_| voice_processing.set(String::from("studio")),
+                        "Studio"
                     }
                 }
             }
@@ -1297,18 +1542,22 @@ pub fn App() -> Element {
             div {
                 class: "format-row",
                 span { class: "format-label", "System audio source" }
-                select {
-                    class: "picker",
-                    disabled: busy() || recording,
-                    onchange: move |e| system_device.set(e.value()),
-                    option { value: "", selected: system_device.read().is_empty(), "System default" }
-                    for d in sys_devices.read().iter() {
-                        option {
-                            value: "{d.id}",
-                            selected: *system_device.read() == d.id,
-                            "{d.name}"
+                div {
+                    class: "picker-wrap",
+                    select {
+                        class: "picker",
+                        disabled: busy() || recording,
+                        onchange: move |e| system_device.set(e.value()),
+                        option { value: "", selected: system_device.read().is_empty(), "System default" }
+                        for d in sys_devices.read().iter() {
+                            option {
+                                value: "{d.id}",
+                                selected: *system_device.read() == d.id,
+                                "{d.name}"
+                            }
                         }
                     }
+                    ChevronDown { class: "picker-chevron", size: 14, stroke_width: 2 }
                 }
             }
 
@@ -1325,23 +1574,27 @@ pub fn App() -> Element {
             div {
                 class: "format-row",
                 span { class: "format-label", "Camera" }
-                select {
-                    class: "picker",
-                    disabled: busy() || recording,
-                    onchange: move |e| camera_sel.set(e.value()),
-                    option { value: "", selected: camera_sel.read().is_empty(), "Off" }
-                    option {
-                        value: "__default__",
-                        selected: *camera_sel.read() == "__default__",
-                        "System default"
-                    }
-                    for d in cam_devices.read().iter() {
+                div {
+                    class: "picker-wrap",
+                    select {
+                        class: "picker",
+                        disabled: busy() || recording,
+                        onchange: move |e| camera_sel.set(e.value()),
+                        option { value: "", selected: camera_sel.read().is_empty(), "Off" }
                         option {
-                            value: "{d.id}",
-                            selected: *camera_sel.read() == d.id,
-                            "{d.name}"
+                            value: "__default__",
+                            selected: *camera_sel.read() == "__default__",
+                            "System default"
+                        }
+                        for d in cam_devices.read().iter() {
+                            option {
+                                value: "{d.id}",
+                                selected: *camera_sel.read() == d.id,
+                                "{d.name}"
+                            }
                         }
                     }
+                    ChevronDown { class: "picker-chevron", size: 14, stroke_width: 2 }
                 }
             }
 

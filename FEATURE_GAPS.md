@@ -11,7 +11,7 @@ tools.
 | Capture target | Visual display and application-window selection on Windows | Browser-tab capture and equivalent target selection on macOS/Linux |
 | Recording controls | Cancelable countdown and synchronized start, pause, resume, and stop | Restart, rewind, and re-record |
 | Camera composition | Camera can be baked in or exported as a separate synchronized track | Scene presets and non-destructive repositioning after recording |
-| Audio | Microphone and system audio can be mixed or exported as synchronized WAV stems | Noise removal, leveling, and studio voice enhancement |
+| Audio | Microphone and system audio can be mixed or exported as synchronized WAV stems; microphone supports local AI noise removal, leveling, and studio enhancement | Acoustic echo cancellation and per-track post-production controls |
 | Editing | No editor | Trim, split, crop, stitch, timeline editing, and transcript editing |
 | Zoom | Live cursor-following zoom | Editable automatic zooms based on clicks and cursor activity |
 | Cursor styling | Rendered cursor and click ripple | Smoothing, scaling, hiding, click sounds, and editable cursor sections |
