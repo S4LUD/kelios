@@ -52,10 +52,3 @@ jobs:
           # Zlib level 0-9 (0 = no compression, 6 = default, 9 = best)
           compression-level: 6 # optional, default is 6
 
-      - name: Download a Build Artifact
-        uses: actions/download-artifact@v3.1.0
-        with:
-          # Artifact name
-          name: kelios-debug # optional
-          # Destination path
-          path: ./artifacts # optional
