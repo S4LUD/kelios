@@ -18,7 +18,8 @@
         "width": 800,
         "height": 600,
         "resizable": false,
-        "center": true
+        "center": true,
+        "backgroundColor": "#0d0e10"
       },
       {
         "label": "cam-bubble",
@@ -27,6 +28,7 @@
         "height": 292,
         "decorations": false,
         "transparent": true,
+        "backgroundColor": "#00000000",
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "focus": false,
@@ -44,6 +46,7 @@
         "height": 1,
         "decorations": false,
         "transparent": true,
+        "backgroundColor": "#00000000",
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "visible": false,
@@ -58,6 +61,7 @@
         "height": 64,
         "decorations": false,
         "transparent": true,
+        "backgroundColor": "#00000000",
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "focus": false,

@@ -6,7 +6,13 @@ use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
-static CSS: Asset = asset!("/assets/styles.css");
+// Emit the stylesheet into the generated document head. A head stylesheet is
+// loaded before the WebView paints the Dioxus tree, preventing a flash of
+// unstyled controls during application startup.
+static CSS: Asset = asset!(
+    "/assets/styles.css",
+    AssetOptions::css().with_static_head(true)
+);
 
 #[wasm_bindgen]
 extern "C" {
@@ -351,6 +357,24 @@ fn window_hash_is(hash: &str) -> bool {
         == Some(hash)
 }
 
+fn set_transparent_document_background() {
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return;
+    };
+    if let Some(root) = document.document_element() {
+        let _ = root.set_attribute(
+            "style",
+            "background: transparent !important; background-image: none !important;",
+        );
+    }
+    if let Some(body) = document.body() {
+        let _ = body.set_attribute(
+            "style",
+            "background: transparent !important; background-image: none !important;",
+        );
+    }
+}
+
 fn is_bubble_window() -> bool {
     (|| {
         let loc = web_sys::window()?.location();
@@ -366,12 +390,7 @@ fn CountdownOverlay() -> Element {
     let mut countdown = use_signal(|| (3u64, 0u64));
 
     use_future(move || async move {
-        if let Some(body) = web_sys::window()
-            .and_then(|window| window.document())
-            .and_then(|document| document.body())
-        {
-            let _ = body.set_attribute("style", "background: transparent; background-image: none;");
-        }
+        set_transparent_document_background();
         let mut previous = 0u64;
         let mut animation = 0u64;
         loop {
@@ -423,20 +442,13 @@ fn CountdownOverlay() -> Element {
 fn RecordingControls() -> Element {
     let mut status = use_signal(StatusInfo::default);
     let mut control_busy = use_signal(|| false);
-    let mut completed = use_signal(|| None::<bool>);
 
     use_future(move || async move {
-        if let Some(body) = web_sys::window()
-            .and_then(|window| window.document())
-            .and_then(|document| document.body())
-        {
-            let _ = body.set_attribute("style", "background: transparent; background-image: none;");
-        }
+        set_transparent_document_background();
         loop {
             let raw = invoke("get_status", JsValue::UNDEFINED).await;
             if let Ok(info) = serde_wasm_bindgen::from_value::<StatusInfo>(raw) {
                 if info.recording && !status.read().recording {
-                    completed.set(None);
                     control_busy.set(false);
                 }
                 status.set(info);
@@ -464,76 +476,37 @@ fn RecordingControls() -> Element {
             return;
         }
         control_busy.set(true);
-        let raw = invoke("stop_recording", JsValue::UNDEFINED).await;
-        match serde_wasm_bindgen::from_value::<StopResp>(raw) {
-            Ok(StopResp { ok: true, data: Some(_), .. }) => {
-                completed.set(Some(true));
-                sleep_ms(2500).await;
-                let _ = invoke("hide_recording_controls", JsValue::UNDEFINED).await;
-            }
-            _ => {
-                completed.set(Some(false));
-                control_busy.set(false);
-            }
-        }
+        let _ = invoke("stop_recording", JsValue::UNDEFINED).await;
+        control_busy.set(false);
     };
 
     let current = status.read().clone();
-    let completion = completed();
     rsx! {
         link { rel: "stylesheet", href: CSS }
         div { class: "floating-recording-shell",
             div {
-                class: if completion.is_some() {
-                    "floating-recording-pill completed"
-                } else {
-                    "floating-recording-pill"
-                },
+                class: "floating-recording-pill",
                 "data-tauri-drag-region": true,
-                if let Some(success) = completion {
-                    div {
-                        class: "floating-completion",
-                        "data-tauri-drag-region": true,
-                        span { class: if success { "completion-dot" } else { "completion-dot failed" } }
-                        span {
-                            {if success {
-                                "Recording saved"
-                            } else {
-                                "Recording could not be saved"
-                            }}
-                        }
-                    }
-                    if !success {
-                        button {
-                            class: "floating-control-button",
-                            onclick: move |_| async move {
-                                let _ = invoke("hide_recording_controls", JsValue::UNDEFINED).await;
-                            },
-                            "Close"
-                        }
-                    }
-                } else {
-                    div {
-                        class: "floating-recording-status",
-                        "data-tauri-drag-region": true,
-                        onmousedown: move |_| async move {
-                            let _ = invoke("start_recording_controls_drag", JsValue::UNDEFINED).await;
-                        },
-                        span { class: if current.paused { "recording-dot paused" } else { "recording-dot" } }
-                        span { class: "recording-time", "{fmt_duration(current.elapsed_ms)}" }
-                    }
-                    button {
-                        class: "floating-control-button",
-                        disabled: control_busy() || !current.recording,
-                        onclick: toggle_pause,
-                        {if current.paused { "Resume" } else { "Pause" }}
-                    }
-                    button {
-                        class: "floating-control-button stop",
-                        disabled: control_busy() || !current.recording,
-                        onclick: stop,
-                        "Stop"
-                    }
+                div {
+                    class: "floating-recording-status",
+                    "data-tauri-drag-region": true,
+                    onmousedown: move |_| async move {
+                        let _ = invoke("start_recording_controls_drag", JsValue::UNDEFINED).await;
+                    },
+                    span { class: if current.paused { "recording-dot paused" } else { "recording-dot" } }
+                    span { class: "recording-time", "{fmt_duration(current.elapsed_ms)}" }
+                }
+                button {
+                    class: "floating-control-button",
+                    disabled: control_busy() || !current.recording,
+                    onclick: toggle_pause,
+                    {if current.paused { "Resume" } else { "Pause" }}
+                }
+                button {
+                    class: "floating-control-button stop",
+                    disabled: control_busy() || !current.recording,
+                    onclick: stop,
+                    "Stop"
                 }
             }
         }
@@ -548,14 +521,7 @@ fn Bubble() -> Element {
     // Transparent window chrome: the tile floats bare on the screen.
     // Camera frames arrive via the backend preview while recording.
     use_future(move || async move {
-        if let Some(window) = web_sys::window() {
-            if let Some(document) = window.document() {
-                if let Some(body) = document.body() {
-                    let _ = body
-                        .set_attribute("style", "background: transparent; background-image: none;");
-                }
-            }
-        }
+        set_transparent_document_background();
         let mut last_sequence = None;
         let mut idle_polls = 0u32;
         loop {

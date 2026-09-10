@@ -11,6 +11,7 @@ use std::thread::JoinHandle;
 use kelios_engine::{start, EngineConfig, EngineHandle, OutputFormat, ToggleSource};
 use serde::Serialize;
 use tauri::{Manager, State};
+#[cfg(not(target_os = "windows"))]
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -470,7 +471,6 @@ fn start_recording(
 #[tauri::command]
 fn stop_recording(
     app: tauri::AppHandle,
-    window: tauri::WebviewWindow,
     state: State<AppState>,
 ) -> OpResult<DoneInfo> {
     let handle = state.0.lock().unwrap().take();
@@ -493,12 +493,10 @@ fn stop_recording(
     };
     set_bubble_controls_visible(&app, &state, true);
     let _ = state.2.lock().unwrap().resume();
-    restore_main_after_recording(&app);
-    if window.label() != "recording-controls" {
-        if let Some(controls) = app.get_webview_window("recording-controls") {
-            let _ = controls.hide();
-        }
+    if let Some(controls) = app.get_webview_window("recording-controls") {
+        let _ = controls.hide();
     }
+    restore_main_after_recording(&app);
     if let Some(info) = result.data.as_ref() {
         *state.9.lock().unwrap() = Some(info.clone());
         notify_recording_complete(&app, info);
@@ -510,14 +508,6 @@ fn stop_recording(
 fn take_completed_recording(state: State<AppState>) -> Option<DoneInfo> {
     let mut completed = state.9.lock().unwrap();
     completed.take()
-}
-
-#[tauri::command]
-fn hide_recording_controls(app: tauri::AppHandle) -> OpResult<()> {
-    if let Some(window) = app.get_webview_window("recording-controls") {
-        let _ = window.hide();
-    }
-    OpResult::ok(())
 }
 
 fn notify_recording_complete(app: &tauri::AppHandle, info: &DoneInfo) {
@@ -535,17 +525,59 @@ fn notify_recording_complete(app: &tauri::AppHandle, info: &DoneInfo) {
     } else {
         format!("Saved {saved_name} · {duration}")
     };
-    if let Err(err) = app
-        .notification()
-        .builder()
-        .title("Recording complete")
-        .body(body)
-        .show()
-    {
+    if let Err(err) = show_system_notification(app, "Recording complete", &body) {
         // Notification delivery is best-effort and must never turn a
         // successfully finalized recording into a reported failure.
         eprintln!("could not show recording notification: {err}");
     }
+}
+
+#[cfg(target_os = "windows")]
+const KELIOS_APP_USER_MODEL_ID: &str = "com.s4lud.kelios";
+
+#[cfg(target_os = "windows")]
+fn register_windows_notification_identity() -> Result<(), String> {
+    let key = windows_registry::CURRENT_USER
+        .create(format!(
+            r"SOFTWARE\Classes\AppUserModelId\{KELIOS_APP_USER_MODEL_ID}"
+        ))
+        .map_err(|err| err.to_string())?;
+    key.set_string("DisplayName", "Kelios")
+        .map_err(|err| err.to_string())?;
+    key.set_string("IconBackgroundColor", "0")
+        .map_err(|err| err.to_string())?;
+    if let Ok(executable) = std::env::current_exe() {
+        key.set_string("IconUri", executable.to_string_lossy())
+            .map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn show_system_notification(
+    _app: &tauri::AppHandle,
+    title: &str,
+    body: &str,
+) -> Result<(), String> {
+    tauri_winrt_notification::Toast::new(KELIOS_APP_USER_MODEL_ID)
+        .title(title)
+        .text1(body)
+        .show()
+        .map_err(|err| err.to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn show_system_notification(
+    app: &tauri::AppHandle,
+    title: &str,
+    body: &str,
+) -> Result<(), String> {
+    app.notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+        .map_err(|err| err.to_string())
 }
 
 /// Keep the settings window out of the user's way and out of Alt+Tab/taskbar
@@ -1457,6 +1489,10 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .manage(AppState::default())
         .setup(|app| {
+            #[cfg(target_os = "windows")]
+            if let Err(err) = register_windows_notification_identity() {
+                eprintln!("could not register Kelios notification identity: {err}");
+            }
             if let Some(main) = app.get_webview_window("main") {
                 set_window_capture_excluded(&main, true);
             }
@@ -1497,7 +1533,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             start_recording,
             stop_recording,
-            hide_recording_controls,
             pause_recording,
             resume_recording,
             start_recording_controls_drag,

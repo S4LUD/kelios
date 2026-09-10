@@ -241,11 +241,6 @@ body:has(.countdown-backdrop) { overflow: hidden; }
     backdrop-filter: blur(18px);
 }
 
-.floating-recording-pill.completed { justify-content: center; }
-.floating-completion { display: flex; min-width: 0; flex: 1; align-items: center; justify-content: center; gap: 9px; font-size: 12px; font-weight: 600; }
-.completion-dot { width: 8px; height: 8px; flex: none; background: var(--success); border-radius: 50%; box-shadow: 0 0 0 4px rgba(104, 217, 160, 0.12); }
-.completion-dot.failed { background: var(--danger); box-shadow: 0 0 0 4px rgba(255, 104, 121, 0.12); }
-
 .floating-recording-status {
     display: flex;
     min-width: 92px;
