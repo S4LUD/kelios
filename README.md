@@ -1,6 +1,6 @@
 # Kelios
 
-Kelios is a local-first Windows screen recorder for creating polished screen
+Kelios is a local-first desktop screen recorder for creating polished screen
 demos and presentations. It records a display or an individual application
 window together with microphone audio, system audio, a movable camera bubble,
 and cursor-focused zoom effects.
@@ -33,19 +33,24 @@ tab.
 
 ## Platform Support
 
-Kelios currently targets Windows. Its capture, audio, cursor, hotkey, and
-capture-exclusion implementations use Windows-native APIs.
+- Windows is the primary, feature-complete target.
+- macOS 12.3+ has beta support for display and region recording, cursor/click
+  tracking, global zoom shortcuts, FFmpeg output, and VideoToolbox encoding.
+- macOS application-window capture, microphone/system audio, camera capture,
+  and reliable per-window capture exclusion are still in development.
+- Linux is not currently supported.
 
-macOS and Linux are not yet supported. See [FEATURE_GAPS.md](FEATURE_GAPS.md)
-for the product roadmap and known feature gaps.
+On first capture, macOS asks for Screen Recording permission. Camera and
+microphone usage descriptions and hardened-runtime entitlements are included
+in application bundles for the upcoming native media backends.
 
 ## Requirements
 
 For local development, install:
 
 - A recent stable Rust toolchain with the `wasm32-unknown-unknown` target
-- Microsoft C++ Build Tools for the MSVC Rust target
-- WebView2 Runtime
+- On Windows: Microsoft C++ Build Tools and WebView2 Runtime
+- On macOS: Xcode Command Line Tools and macOS 12.3 or newer
 - Tauri CLI 2
 - Dioxus CLI 0.7
 - FFmpeg available on `PATH`, or set `KELIOS_FFMPEG` to an FFmpeg executable
@@ -77,7 +82,7 @@ cargo test --workspace
 
 ## Production Build
 
-Create the optimized application and Windows installers with:
+Create the optimized application and platform installer with:
 
 ```powershell
 cargo tauri build
@@ -90,6 +95,7 @@ generated executable and installers are written beneath:
 target/release/
 target/release/bundle/msi/
 target/release/bundle/nsis/
+target/release/bundle/dmg/
 ```
 
 ## Recordings
@@ -110,7 +116,7 @@ Kelios is a Rust workspace with a Dioxus interface hosted by Tauri:
 | --- | --- |
 | `src/` | Dioxus application and camera-bubble interface |
 | `src-tauri/` | Native window lifecycle, commands, and packaging |
-| `kelios-capture` | Windows Graphics Capture and source discovery |
+| `kelios-capture` | Windows Graphics Capture or macOS CoreGraphics capture |
 | `kelios-audio` | Microphone/system capture and local AI voice processing |
 | `kelios-cam` | Camera capture, scaling, and background effects |
 | `kelios-focus` | Zoom, cursor-following, and camera placement math |

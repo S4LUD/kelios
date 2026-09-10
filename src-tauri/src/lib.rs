@@ -1116,6 +1116,7 @@ mod bubble_tests {
 /// Primary-monitor work area (excludes the taskbar) in physical px:
 /// (origin_x, origin_y, width, height). Falls back to the full primary
 /// monitor when the query fails.
+#[cfg(target_os = "windows")]
 fn work_area() -> (i32, i32, u32, u32) {
     use windows::Win32::{
         Foundation::POINT,
@@ -1140,8 +1141,16 @@ fn work_area() -> (i32, i32, u32, u32) {
     (0, 0, 1920, 1040)
 }
 
+#[cfg(not(target_os = "windows"))]
+fn work_area() -> (i32, i32, u32, u32) {
+    // Tauri monitor geometry is used by callers for scale; this conservative
+    // fallback is replaced by the nearest-monitor values during interaction.
+    (0, 0, 1920, 1080)
+}
+
 /// Work area for whichever monitor contains (or is nearest to) a physical
 /// screen point. This keeps resizing usable after dragging to another monitor.
+#[cfg(target_os = "windows")]
 fn work_area_near(x: i32, y: i32) -> (i32, i32, u32, u32) {
     use windows::Win32::{
         Foundation::POINT,
@@ -1166,9 +1175,15 @@ fn work_area_near(x: i32, y: i32) -> (i32, i32, u32, u32) {
     work_area()
 }
 
+#[cfg(not(target_os = "windows"))]
+fn work_area_near(_x: i32, _y: i32) -> (i32, i32, u32, u32) {
+    work_area()
+}
+
 /// Full physical bounds for the monitor nearest a desktop point. Unlike the
 /// work-area helper this includes the taskbar, which is intentional for the
 /// pre-recording screen cover.
+#[cfg(target_os = "windows")]
 fn monitor_bounds_near(x: i32, y: i32) -> (i32, i32, u32, u32) {
     use windows::Win32::{
         Foundation::POINT,
@@ -1190,6 +1205,11 @@ fn monitor_bounds_near(x: i32, y: i32) -> (i32, i32, u32, u32) {
             );
         }
     }
+    work_area()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn monitor_bounds_near(_x: i32, _y: i32) -> (i32, i32, u32, u32) {
     work_area()
 }
 
@@ -1246,6 +1266,7 @@ fn hide_bubble(app: &tauri::AppHandle) {
 /// Uses the Windows compositor to omit a native window from screen capture.
 /// This is defense-in-depth for the CSS/native resize sequencing and also
 /// keeps the Kelios settings window out of recordings.
+#[cfg(target_os = "windows")]
 fn set_window_capture_excluded(win: &tauri::WebviewWindow, excluded: bool) {
     use windows::Win32::{
         Foundation::HWND,
@@ -1263,6 +1284,13 @@ fn set_window_capture_excluded(win: &tauri::WebviewWindow, excluded: bool) {
     if unsafe { SetWindowDisplayAffinity(hwnd, affinity) }.is_err() {
         eprintln!("could not set capture affinity for window {}", win.label());
     }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn set_window_capture_excluded(_win: &tauri::WebviewWindow, _excluded: bool) {
+    // ScreenCaptureKit content filters will provide reliable per-window
+    // exclusion on macOS. The CoreGraphics display backend cannot exclude
+    // individual windows, so the main window is minimized before recording.
 }
 
 /// Shows (and positions) the floating camera bubble. The bubble is

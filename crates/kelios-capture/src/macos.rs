@@ -1,0 +1,550 @@
+//! macOS display capture implemented with CoreGraphics.
+//!
+//! This initial backend supports displays and display-relative regions. Window
+//! enumeration is deliberately omitted until the ScreenCaptureKit backend is
+//! added; callers receive only targets that can actually be recorded.
+
+use std::{
+    collections::VecDeque,
+    ffi::c_void,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, bail};
+use crossbeam_channel::{Receiver, Sender, TrySendError};
+
+type CGDirectDisplayID = u32;
+type CGError = i32;
+type CGImageRef = *const c_void;
+type CGDataProviderRef = *const c_void;
+type CGEventRef = *const c_void;
+type CFDataRef = *const c_void;
+type CFTypeRef = *const c_void;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CGPoint {
+    x: f64,
+    y: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CGSize {
+    width: f64,
+    height: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CGRect {
+    origin: CGPoint,
+    size: CGSize,
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGGetActiveDisplayList(
+        max_displays: u32,
+        displays: *mut CGDirectDisplayID,
+        count: *mut u32,
+    ) -> CGError;
+    fn CGMainDisplayID() -> CGDirectDisplayID;
+    fn CGDisplayBounds(display: CGDirectDisplayID) -> CGRect;
+    fn CGDisplayCreateImage(display: CGDirectDisplayID) -> CGImageRef;
+    fn CGImageGetWidth(image: CGImageRef) -> usize;
+    fn CGImageGetHeight(image: CGImageRef) -> usize;
+    fn CGImageGetBytesPerRow(image: CGImageRef) -> usize;
+    fn CGImageGetDataProvider(image: CGImageRef) -> CGDataProviderRef;
+    fn CGDataProviderCopyData(provider: CGDataProviderRef) -> CFDataRef;
+    fn CGRequestScreenCaptureAccess() -> bool;
+    fn CGEventCreate(source: *const c_void) -> CGEventRef;
+    fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
+    fn CGEventSourceButtonState(state_id: i32, button: u32) -> bool;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFDataGetBytePtr(data: CFDataRef) -> *const u8;
+    fn CFDataGetLength(data: CFDataRef) -> isize;
+    fn CFRelease(value: CFTypeRef);
+}
+
+#[derive(Debug, Clone)]
+pub struct CaptureConfig {
+    pub fps: u32,
+    pub target: CaptureTarget,
+}
+
+impl Default for CaptureConfig {
+    fn default() -> Self {
+        Self {
+            fps: 30,
+            target: CaptureTarget::PrimaryDisplay,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CaptureRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone)]
+pub enum CaptureTarget {
+    PrimaryDisplay,
+    Display {
+        handle: isize,
+        bounds: CaptureRect,
+    },
+    Window {
+        handle: isize,
+        bounds: CaptureRect,
+    },
+    Region {
+        display_handle: isize,
+        display_bounds: CaptureRect,
+        region: CaptureRect,
+    },
+}
+
+impl CaptureTarget {
+    pub fn desktop_bounds(&self) -> CaptureRect {
+        match self {
+            Self::PrimaryDisplay => display_bounds(unsafe { CGMainDisplayID() }),
+            Self::Display { bounds, .. }
+            | Self::Window { bounds, .. }
+            | Self::Region { region: bounds, .. } => *bounds,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CaptureSourceKind {
+    Display,
+    Window,
+}
+
+#[derive(Debug, Clone)]
+pub struct CaptureSource {
+    pub id: String,
+    pub name: String,
+    pub kind: CaptureSourceKind,
+    pub bounds: CaptureRect,
+    pub primary: bool,
+}
+
+fn display_bounds(id: CGDirectDisplayID) -> CaptureRect {
+    let rect = unsafe { CGDisplayBounds(id) };
+    CaptureRect {
+        x: rect.origin.x.round() as i32,
+        y: rect.origin.y.round() as i32,
+        width: rect.size.width.round().max(0.0) as u32,
+        height: rect.size.height.round().max(0.0) as u32,
+    }
+}
+
+fn active_displays() -> Vec<CGDirectDisplayID> {
+    let mut count = 0;
+    if unsafe { CGGetActiveDisplayList(0, std::ptr::null_mut(), &mut count) } != 0 || count == 0 {
+        return Vec::new();
+    }
+    let mut displays = vec![0; count as usize];
+    if unsafe { CGGetActiveDisplayList(count, displays.as_mut_ptr(), &mut count) } != 0 {
+        return Vec::new();
+    }
+    displays.truncate(count as usize);
+    displays
+}
+
+pub fn list_capture_sources() -> Vec<CaptureSource> {
+    let primary = unsafe { CGMainDisplayID() };
+    active_displays()
+        .into_iter()
+        .enumerate()
+        .map(|(index, id)| CaptureSource {
+            id: format!("display:{id}"),
+            name: if id == primary {
+                format!("Display {} (Primary)", index + 1)
+            } else {
+                format!("Display {}", index + 1)
+            },
+            kind: CaptureSourceKind::Display,
+            bounds: display_bounds(id),
+            primary: id == primary,
+        })
+        .collect()
+}
+
+pub fn resolve_capture_target(id: Option<&str>) -> Result<CaptureTarget> {
+    let sources = list_capture_sources();
+    let source = id
+        .filter(|value| !value.is_empty())
+        .and_then(|id| sources.iter().find(|source| source.id == id))
+        .or_else(|| sources.iter().find(|source| source.primary))
+        .context("the selected capture target is no longer available")?;
+    let handle = source
+        .id
+        .strip_prefix("display:")
+        .context("invalid display identifier")?
+        .parse::<u32>()?;
+    Ok(CaptureTarget::Display {
+        handle: handle as isize,
+        bounds: source.bounds,
+    })
+}
+
+pub fn resolve_region_target(
+    display_id: &str,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+) -> Result<CaptureTarget> {
+    let CaptureTarget::Display { handle, bounds } = resolve_capture_target(Some(display_id))?
+    else {
+        bail!("custom areas must belong to a display");
+    };
+    if width < 32
+        || height < 32
+        || x.saturating_add(width) > bounds.width
+        || y.saturating_add(height) > bounds.height
+    {
+        bail!("capture area is invalid or falls outside the selected display");
+    }
+    Ok(CaptureTarget::Region {
+        display_handle: handle,
+        display_bounds: bounds,
+        region: CaptureRect {
+            x: bounds.x + x as i32,
+            y: bounds.y + y as i32,
+            width,
+            height,
+        },
+    })
+}
+
+#[derive(Debug)]
+pub struct CapturedFrame {
+    pub data: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub timestamp_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CursorKind {
+    #[default]
+    Arrow,
+    Hand,
+    IBeam,
+    Hidden,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ClickEvent {
+    pub x: f32,
+    pub y: f32,
+    pub pressed_ms: u64,
+    pub right: bool,
+}
+pub type ClickQueue = Arc<Mutex<VecDeque<ClickEvent>>>;
+
+#[derive(Debug, Clone, Copy)]
+pub struct CursorSample {
+    pub x: f32,
+    pub y: f32,
+    pub updated_ms: u64,
+    pub kind: CursorKind,
+}
+impl Default for CursorSample {
+    fn default() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            updated_ms: 0,
+            kind: CursorKind::Hidden,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct CaptureStats {
+    pub frames_captured: Arc<AtomicU64>,
+    pub frames_dropped: Arc<AtomicU64>,
+}
+impl CaptureStats {
+    pub fn captured(&self) -> u64 {
+        self.frames_captured.load(Ordering::Relaxed)
+    }
+    pub fn dropped(&self) -> u64 {
+        self.frames_dropped.load(Ordering::Relaxed)
+    }
+}
+
+pub struct CaptureHandle {
+    pub stats: CaptureStats,
+    pub cursor: Arc<Mutex<CursorSample>>,
+    pub clicks: ClickQueue,
+    pub source_size: (u32, u32),
+    stop: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl CaptureHandle {
+    pub fn stop(mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+pub fn send_drop_oldest<T>(tx: &Sender<T>, rx: &Receiver<T>, value: T, dropped: &AtomicU64) {
+    let mut value = value;
+    loop {
+        match tx.try_send(value) {
+            Ok(()) => return,
+            Err(TrySendError::Full(returned)) => {
+                value = returned;
+                if rx.try_recv().is_ok() {
+                    dropped.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            Err(TrySendError::Disconnected(_)) => return,
+        }
+    }
+}
+
+fn display_id(target: &CaptureTarget) -> Result<CGDirectDisplayID> {
+    match target {
+        CaptureTarget::PrimaryDisplay => Ok(unsafe { CGMainDisplayID() }),
+        CaptureTarget::Display { handle, .. }
+        | CaptureTarget::Region {
+            display_handle: handle,
+            ..
+        } => Ok(*handle as u32),
+        CaptureTarget::Window { .. } => {
+            bail!("window capture requires the upcoming ScreenCaptureKit backend")
+        }
+    }
+}
+
+fn capture_display(target: &CaptureTarget, timestamp_ms: u64) -> Result<CapturedFrame> {
+    let image = unsafe { CGDisplayCreateImage(display_id(target)?) };
+    if image.is_null() {
+        bail!("macOS denied screen capture; enable Screen Recording for Kelios in System Settings");
+    }
+    let width = unsafe { CGImageGetWidth(image) };
+    let height = unsafe { CGImageGetHeight(image) };
+    let stride = unsafe { CGImageGetBytesPerRow(image) };
+    let provider = unsafe { CGImageGetDataProvider(image) };
+    let data = if provider.is_null() {
+        std::ptr::null()
+    } else {
+        unsafe { CGDataProviderCopyData(provider) }
+    };
+    if data.is_null() {
+        unsafe { CFRelease(image) };
+        bail!("CoreGraphics returned no display pixels");
+    }
+    let ptr = unsafe { CFDataGetBytePtr(data) };
+    let len = unsafe { CFDataGetLength(data) }.max(0) as usize;
+    let source = unsafe { std::slice::from_raw_parts(ptr, len) };
+    let display = display_bounds(display_id(target)?);
+    let crop = match target {
+        CaptureTarget::Region { region, .. } => *region,
+        _ => display,
+    };
+    let offset_x = (crop.x - display.x).max(0) as usize;
+    let offset_y = (crop.y - display.y).max(0) as usize;
+    let out_width = (crop.width as usize).min(width.saturating_sub(offset_x));
+    let out_height = (crop.height as usize).min(height.saturating_sub(offset_y));
+    let mut pixels = Vec::with_capacity(out_width * out_height * 4);
+    for y in 0..out_height {
+        let start = (offset_y + y) * stride + offset_x * 4;
+        let end = start.saturating_add(out_width * 4).min(source.len());
+        if end - start != out_width * 4 {
+            break;
+        }
+        pixels.extend_from_slice(&source[start..end]);
+    }
+    unsafe {
+        CFRelease(data);
+        CFRelease(image);
+    }
+    if pixels.len() != out_width * out_height * 4 {
+        bail!("CoreGraphics returned an incomplete display frame");
+    }
+    Ok(CapturedFrame {
+        data: pixels,
+        width: out_width as u32,
+        height: out_height as u32,
+        timestamp_ms,
+    })
+}
+
+fn spawn_cursor_thread(
+    epoch: Instant,
+    bounds: CaptureRect,
+    cursor: Arc<Mutex<CursorSample>>,
+    clicks: ClickQueue,
+    stop: Arc<AtomicBool>,
+) {
+    let _ = thread::Builder::new()
+        .name("kelios-cursor-macos".into())
+        .spawn(move || {
+            let mut previous = [false; 2];
+            while !stop.load(Ordering::Relaxed) {
+                let event = unsafe { CGEventCreate(std::ptr::null()) };
+                if !event.is_null() {
+                    let point = unsafe { CGEventGetLocation(event) };
+                    unsafe {
+                        CFRelease(event);
+                    }
+                    let x = (point.x - bounds.x as f64) as f32;
+                    let y = (point.y - bounds.y as f64) as f32;
+                    let inside =
+                        x >= 0.0 && y >= 0.0 && x < bounds.width as f32 && y < bounds.height as f32;
+                    let timestamp = epoch.elapsed().as_millis() as u64;
+                    *cursor.lock().unwrap_or_else(|value| value.into_inner()) = CursorSample {
+                        x,
+                        y,
+                        updated_ms: timestamp,
+                        kind: if inside {
+                            CursorKind::Arrow
+                        } else {
+                            CursorKind::Hidden
+                        },
+                    };
+                    for (button, right) in [(0u32, false), (1u32, true)] {
+                        let down = unsafe { CGEventSourceButtonState(1, button) };
+                        if down && !previous[button as usize] && inside {
+                            let mut queue =
+                                clicks.lock().unwrap_or_else(|value| value.into_inner());
+                            if queue.len() >= 16 {
+                                queue.pop_front();
+                            }
+                            queue.push_back(ClickEvent {
+                                x,
+                                y,
+                                pressed_ms: timestamp,
+                                right,
+                            });
+                        }
+                        previous[button as usize] = down;
+                    }
+                }
+                thread::sleep(Duration::from_millis(4));
+            }
+        });
+}
+
+pub fn spawn_capture(
+    config: &CaptureConfig,
+    epoch: Instant,
+    frame_tx: Sender<CapturedFrame>,
+    frame_rx: Receiver<CapturedFrame>,
+    stop: Arc<AtomicBool>,
+) -> Result<CaptureHandle> {
+    if !unsafe { CGRequestScreenCaptureAccess() } {
+        bail!(
+            "screen recording permission is required; enable Kelios in System Settings > Privacy & Security > Screen Recording"
+        );
+    }
+    let target = match &config.target {
+        CaptureTarget::PrimaryDisplay => resolve_capture_target(None)?,
+        other => other.clone(),
+    };
+    let first = capture_display(&target, epoch.elapsed().as_millis() as u64)?;
+    let source_size = (first.width, first.height);
+    let cursor_bounds = target.desktop_bounds();
+    let stats = CaptureStats::default();
+    let thread_stats = stats.clone();
+    let thread_stop = stop.clone();
+    let fps = config.fps.max(1);
+    let join = thread::Builder::new()
+        .name("kelios-capture-macos".into())
+        .spawn(move || {
+            let interval = Duration::from_secs_f64(1.0 / fps as f64);
+            let mut next = Instant::now();
+            send_drop_oldest(&frame_tx, &frame_rx, first, &thread_stats.frames_dropped);
+            thread_stats.frames_captured.fetch_add(1, Ordering::Relaxed);
+            while !thread_stop.load(Ordering::Relaxed) {
+                next += interval;
+                if let Some(wait) = next.checked_duration_since(Instant::now()) {
+                    thread::sleep(wait);
+                }
+                match capture_display(&target, epoch.elapsed().as_millis() as u64) {
+                    Ok(frame) => {
+                        send_drop_oldest(&frame_tx, &frame_rx, frame, &thread_stats.frames_dropped);
+                        thread_stats.frames_captured.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(_) => break,
+                }
+            }
+        })
+        .context("failed to spawn macOS capture thread")?;
+    let cursor = Arc::new(Mutex::new(CursorSample::default()));
+    let clicks = Arc::new(Mutex::new(VecDeque::new()));
+    spawn_cursor_thread(
+        epoch,
+        cursor_bounds,
+        cursor.clone(),
+        clicks.clone(),
+        stop.clone(),
+    );
+    Ok(CaptureHandle {
+        stats,
+        cursor,
+        clicks,
+        source_size,
+        stop,
+        join: Some(join),
+    })
+}
+
+pub fn capture_source_thumbnail(
+    id: &str,
+    max_width: u32,
+    max_height: u32,
+) -> Result<CapturedFrame> {
+    let target = resolve_capture_target(Some(id))?;
+    let frame = capture_display(&target, 0)?;
+    let scale = (max_width as f64 / frame.width as f64)
+        .min(max_height as f64 / frame.height as f64)
+        .min(1.0);
+    let width = (frame.width as f64 * scale).round().max(1.0) as u32;
+    let height = (frame.height as f64 * scale).round().max(1.0) as u32;
+    let mut data = vec![0; width as usize * height as usize * 4];
+    for y in 0..height {
+        for x in 0..width {
+            let sx = (x as u64 * frame.width as u64 / width as u64) as usize;
+            let sy = (y as u64 * frame.height as u64 / height as u64) as usize;
+            let src = (sy * frame.width as usize + sx) * 4;
+            let dst = (y as usize * width as usize + x as usize) * 4;
+            data[dst..dst + 4].copy_from_slice(&frame.data[src..src + 4]);
+        }
+    }
+    Ok(CapturedFrame {
+        data,
+        width,
+        height,
+        timestamp_ms: 0,
+    })
+}
+
+pub fn primary_refresh_hz() -> Option<u32> {
+    Some(60)
+}
+pub fn target_refresh_hz(_target: &CaptureTarget) -> Option<u32> {
+    primary_refresh_hz()
+}

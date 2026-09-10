@@ -14,7 +14,7 @@ fn package_ffmpeg() {
         .or_else(find_ffmpeg_on_path)
         .filter(|path| path.is_file())
         .unwrap_or_else(|| {
-            panic!("FFmpeg is required for a production build; set KELIOS_FFMPEG to ffmpeg.exe")
+            panic!("FFmpeg is required for a production build; set KELIOS_FFMPEG to its executable path")
         });
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let target = std::env::var("TARGET").expect("Cargo did not provide TARGET");

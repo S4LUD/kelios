@@ -22,10 +22,12 @@ use tracing::{info, warn};
 
 /// Windows creation flag that keeps the ffmpeg console window from flashing
 /// over the UI (the encoder is spawned from a windowed app).
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// `ffmpeg` preconfigured to run silently in the background.
 fn ffmpeg_command() -> Command {
+    #[allow(unused_mut)]
     let mut cmd = Command::new(ffmpeg_path());
     #[cfg(windows)]
     {
@@ -69,6 +71,7 @@ fn ffmpeg_path() -> PathBuf {
 /// Hardware/software encoder chosen for a recording.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
+    VideoToolbox,
     Nvenc,
     QuickSync,
     Amf,
@@ -78,6 +81,7 @@ pub enum Backend {
 impl std::fmt::Display for Backend {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Backend::VideoToolbox => f.write_str("h264_videotoolbox"),
             Backend::Nvenc => f.write_str("h264_nvenc"),
             Backend::QuickSync => f.write_str("h264_qsv"),
             Backend::Amf => f.write_str("h264_amf"),
@@ -171,6 +175,22 @@ pub fn probe_backend() -> Backend {
     use std::sync::OnceLock;
     static CACHE: OnceLock<Backend> = OnceLock::new();
     *CACHE.get_or_init(|| {
+        #[cfg(target_os = "macos")]
+        {
+            let ok = ffmpeg_command()
+                .args([
+                    "-hide_banner", "-v", "error", "-f", "lavfi", "-i",
+                    "color=black:s=256x256:r=30:d=0.1", "-frames:v", "2",
+                    "-c:v", "h264_videotoolbox", "-f", "null", "-",
+                ])
+                .output()
+                .map(|output| output.status.success())
+                .unwrap_or(false);
+            if ok {
+                info!("encoder probe: h264_videotoolbox available");
+                return Backend::VideoToolbox;
+            }
+        }
         for (codec, backend) in [
             ("h264_nvenc", Backend::Nvenc),
             ("h264_qsv", Backend::QuickSync),
@@ -200,7 +220,7 @@ pub fn preflight(out_dir: &Path) -> Result<Backend> {
     let version = ffmpeg_command()
         .args(["-hide_banner", "-version"])
         .output()
-        .context("FFmpeg is unavailable; package ffmpeg.exe or install it on PATH")?;
+        .context("FFmpeg is unavailable; package FFmpeg or install it on PATH")?;
     if !version.status.success() {
         bail!("FFmpeg failed its startup check");
     }
@@ -268,6 +288,18 @@ fn run_encoder(config: &EncodeConfig, rx: Receiver<EncodedFrame>) -> Result<Reco
         "pipe:0".into(),
     ];
     match backend {
+        Backend::VideoToolbox => {
+            args.extend([
+                "-c:v".into(),
+                "h264_videotoolbox".into(),
+                "-realtime".into(),
+                "true".into(),
+                "-allow_sw".into(),
+                "1".into(),
+                "-b:v".into(),
+                "12M".into(),
+            ]);
+        }
         Backend::Nvenc => {
             args.extend([
                 "-c:v".into(),

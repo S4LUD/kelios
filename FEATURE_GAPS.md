@@ -8,7 +8,7 @@ tools.
 
 | Area | Kelios now | Leading products |
 | --- | --- | --- |
-| Capture target | Visual display and application-window selection on Windows | Browser-tab capture and equivalent target selection on macOS/Linux |
+| Capture target | Display/region selection on Windows and macOS; application windows on Windows | Browser-tab capture and application-window selection on macOS |
 | Recording controls | Cancelable countdown and synchronized start, pause, resume, and stop | Restart, rewind, and re-record |
 | Camera composition | Camera can be baked in or exported as a separate synchronized track | Scene presets and non-destructive repositioning after recording |
 | Audio | Microphone and system audio can be mixed or exported as synchronized WAV stems; microphone supports local AI noise removal, leveling, and studio enhancement | Acoustic echo cancellation and per-track post-production controls |
@@ -21,7 +21,7 @@ tools.
 | AI metadata | Not implemented | Titles, summaries, chapters, action items, and generated documentation |
 | Output design | Screen-sized recording | Canvas backgrounds, padding, device frames, and aspect-ratio presets |
 | Sharing | Local files | Instant links, embeds, comments, reactions, analytics, and calls to action |
-| Platforms | Windows | Windows, macOS, browser, and sometimes mobile |
+| Platforms | Windows; macOS display recording beta | Full macOS parity, browser, and sometimes mobile |
 
 ## Product Direction
 

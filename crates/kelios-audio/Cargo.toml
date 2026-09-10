@@ -3,9 +3,22 @@ name = "kelios-audio"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+windows-diagnostics = []
+
 [dependencies]
 anyhow = "1"
 crossbeam-channel = "0.5"
 nnnoiseless = { version = "=0.5.2", default-features = false }
 tracing = "0.1"
+
+[target.'cfg(target_os = "windows")'.dependencies]
 wasapi = "0.24"
+
+[[example]]
+name = "clocktest"
+required-features = ["windows-diagnostics"]
+
+[[example]]
+name = "sampletest"
+required-features = ["windows-diagnostics"]

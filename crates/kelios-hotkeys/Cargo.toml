@@ -7,6 +7,8 @@ edition = "2024"
 anyhow = "1"
 crossbeam-channel = "0.5"
 tracing = "0.1"
+
+[target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
