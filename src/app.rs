@@ -1,7 +1,7 @@
 #![allow(non_snake_case)]
 
 use dioxus::prelude::*;
-use lucide_dioxus::{Circle, Ellipsis, Minus, Plus, RectangleHorizontal, X};
+use lucide_dioxus::{ChevronDown, Circle, Ellipsis, Minus, Plus, RectangleHorizontal, X};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
@@ -976,7 +976,11 @@ pub fn App() -> Element {
                             }
                             small { "Click to see displays and windows" }
                         }
-                        span { class: "source-picker-chevron", "⌄" }
+                        ChevronDown {
+                            class: "source-picker-chevron",
+                            size: 16,
+                            stroke_width: 2
+                        }
                     }
                 }
             }
@@ -997,7 +1001,7 @@ pub fn App() -> Element {
                                 class: "source-picker-close",
                                 aria_label: "Close source picker",
                                 onclick: move |_| source_picker_open.set(false),
-                                "×"
+                                X { class: "source-picker-close-icon", size: 16, stroke_width: 2 }
                             }
                         }
                         div { class: "source-picker-grid",
