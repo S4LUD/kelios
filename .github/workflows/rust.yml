@@ -16,12 +16,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build
-        run: cargo build --verbose
-
-      - name: Run tests
-        run: cargo test --verbose
-
       - name: Cache
         uses: actions/cache@v5.1.0
         with:
@@ -35,8 +29,12 @@ jobs:
           # Prefix-matched keys used to restore a stale cache on key miss
           restore-keys: |
             ${{ runner.os }}-cargo-
-          # Run the post step to save the cache even if an earlier step fails
-          save-always: # optional, default is false
+
+      - name: Build
+        run: cargo build --verbose
+
+      - name: Run tests
+        run: cargo test --verbose
 
       - name: Upload a Build Artifact
         uses: actions/upload-artifact@v7.0.1
