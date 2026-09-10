@@ -448,6 +448,7 @@ fn start_recording(
             let effective_fps = handle.fps;
             *guard = Some(handle);
             show_recording_controls(&app);
+            minimize_main_for_recording(&app);
             // Exact monitor size is not yet exposed by the engine handle;
             // the spike binary is the M0 acceptance vehicle for sizing.
             OpResult::ok(StartInfo {
@@ -492,6 +493,7 @@ fn stop_recording(
     };
     set_bubble_controls_visible(&app, &state, true);
     let _ = state.2.lock().unwrap().resume();
+    restore_main_after_recording(&app);
     if window.label() != "recording-controls" {
         if let Some(controls) = app.get_webview_window("recording-controls") {
             let _ = controls.hide();
@@ -544,6 +546,29 @@ fn notify_recording_complete(app: &tauri::AppHandle, info: &DoneInfo) {
         // successfully finalized recording into a reported failure.
         eprintln!("could not show recording notification: {err}");
     }
+}
+
+/// Keep the settings window out of the user's way and out of Alt+Tab/taskbar
+/// while a recording is active. The dedicated capture-excluded controls remain
+/// available, so the session can always be paused or stopped.
+fn minimize_main_for_recording(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let _ = window.set_skip_taskbar(true);
+    let _ = window.minimize();
+}
+
+/// Restore the normal application presence after every explicit stop,
+/// including encoder failures surfaced while finalizing the recording.
+fn restore_main_after_recording(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let _ = window.set_skip_taskbar(false);
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
 }
 
 fn show_recording_controls(app: &tauri::AppHandle) {

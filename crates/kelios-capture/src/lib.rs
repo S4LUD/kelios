@@ -63,10 +63,11 @@ use windows::{
             HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
             Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
             WindowsAndMessaging::{
-                DispatchMessageW, EnumWindows, GetCursorInfo, GetCursorPos, GetMessageW,
-                GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-                IsIconic, IsWindowVisible, LoadCursorW, TranslateMessage, CURSORINFO, CURSOR_SHOWING,
-                HCURSOR, IDC_ARROW, IDC_HAND, IDC_IBEAM, MONITORINFOF_PRIMARY, MSG, WM_QUIT,
+                DispatchMessageW, EnumWindows, GetAncestor, GetCursorInfo, GetCursorPos,
+                GetMessageW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+                GetWindowThreadProcessId, IsIconic, IsWindowVisible, LoadCursorW, TranslateMessage,
+                WindowFromPoint, CURSORINFO, CURSOR_SHOWING, GA_ROOT, HCURSOR, IDC_ARROW, IDC_HAND,
+                IDC_IBEAM, MONITORINFOF_PRIMARY, MSG, WM_QUIT,
             },
         },
     },
@@ -685,6 +686,7 @@ fn spawn_cursor_thread(
             // changes update `kind` alone and preserve the movement clock.
             let mut last_pos: Option<(i32, i32)> = None;
             let (mut prev_lb, mut prev_rb) = (false, false);
+            let own_process_id = unsafe { GetCurrentProcessId() };
             while !stop.load(Ordering::Relaxed) {
                 let kind = cursor_kind(arrow, hand, beam);
                 // Rising-edge click detection for the ripple overlay.
@@ -714,7 +716,9 @@ fn spawn_cursor_thread(
                         if sample.kind != kind {
                             sample.kind = kind;
                         }
-                        if (lb && !prev_lb) || (rb && !prev_rb) {
+                        if ((lb && !prev_lb) || (rb && !prev_rb))
+                            && !point_is_owned_by_process(point, own_process_id)
+                        {
                             let (x, y) = (sample.x, sample.y);
                             drop(sample);
                             let mut q = clicks.lock().unwrap();
@@ -736,6 +740,23 @@ fn spawn_cursor_thread(
             }
         })
         .expect("failed to spawn cursor thread");
+}
+
+/// Returns true when the pointer is over a top-level window owned by this
+/// process. WebView child windows may run in a separate renderer process, so
+/// resolve to the root native window before comparing process IDs.
+fn point_is_owned_by_process(point: POINT, process_id: u32) -> bool {
+    unsafe {
+        let child = WindowFromPoint(point);
+        if child.0.is_null() {
+            return false;
+        }
+        let root = GetAncestor(child, GA_ROOT);
+        let window = if root.0.is_null() { child } else { root };
+        let mut owner_process_id = 0u32;
+        let _ = GetWindowThreadProcessId(window, Some(&mut owner_process_id));
+        owner_process_id == process_id
+    }
 }
 
 /// Classifies the current system cursor by handle.
