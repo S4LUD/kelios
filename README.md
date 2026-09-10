@@ -11,8 +11,9 @@ recordings to a hosted service.
 ## Current Features
 
 - Visual capture-target picker for displays and application windows
-- Windows Graphics Capture with cursor rendering and click feedback
-- Microphone and Windows system-audio capture with selectable devices
+- Native display, region, and application-window capture on Windows and macOS
+- Cursor rendering and click feedback on both desktop platforms
+- Selectable microphones and system-audio capture on Windows and macOS
 - Local AI microphone noise suppression, automatic leveling, and optional studio voice enhancement
 - Optional separate-media projects with synchronized screen, camera, microphone, and system-audio tracks
 - Draggable camera preview with circular and rectangular layouts
@@ -33,16 +34,14 @@ tab.
 
 ## Platform Support
 
-- Windows is the primary, feature-complete target.
-- macOS 12.3+ has beta support for display and region recording, cursor/click
-  tracking, global zoom shortcuts, FFmpeg output, and VideoToolbox encoding.
-- macOS application-window capture, microphone/system audio, camera capture,
-  and reliable per-window capture exclusion are still in development.
+- Windows and macOS 13+ support display, region, and application-window
+  recording; microphone and system audio; camera capture and effects;
+  cursor/click tracking; global zoom shortcuts; and hardware-assisted output.
 - Linux is not currently supported.
 
-On first capture, macOS asks for Screen Recording permission. Camera and
-microphone usage descriptions and hardened-runtime entitlements are included
-in application bundles for the upcoming native media backends.
+On first use, macOS asks for Screen Recording, Camera, and Microphone
+permissions as the corresponding features are enabled. Usage descriptions and
+hardened-runtime entitlements are included in application bundles.
 
 ## Requirements
 
@@ -50,7 +49,7 @@ For local development, install:
 
 - A recent stable Rust toolchain with the `wasm32-unknown-unknown` target
 - On Windows: Microsoft C++ Build Tools and WebView2 Runtime
-- On macOS: Xcode Command Line Tools and macOS 12.3 or newer
+- On macOS: Xcode Command Line Tools and macOS 13 or newer
 - Tauri CLI 2
 - Dioxus CLI 0.7
 - FFmpeg available on `PATH`, or set `KELIOS_FFMPEG` to an FFmpeg executable
@@ -116,7 +115,7 @@ Kelios is a Rust workspace with a Dioxus interface hosted by Tauri:
 | --- | --- |
 | `src/` | Dioxus application and camera-bubble interface |
 | `src-tauri/` | Native window lifecycle, commands, and packaging |
-| `kelios-capture` | Windows Graphics Capture or macOS CoreGraphics capture |
+| `kelios-capture` | Native display, region, and application-window capture |
 | `kelios-audio` | Microphone/system capture and local AI voice processing |
 | `kelios-cam` | Camera capture, scaling, and background effects |
 | `kelios-focus` | Zoom, cursor-following, and camera placement math |
@@ -127,7 +126,7 @@ Kelios is a Rust workspace with a Dioxus interface hosted by Tauri:
 The main video path is:
 
 ```text
-Windows capture -> focus/camera composition -> FFmpeg encoder -> MKV or MP4
+native capture -> focus/camera composition -> FFmpeg encoder -> MKV or MP4
 ```
 
 Bounded frame channels favor realtime recording: when downstream processing

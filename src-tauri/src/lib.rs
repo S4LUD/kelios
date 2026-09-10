@@ -353,8 +353,7 @@ fn start_recording(
     };
     let captures_full_display = matches!(
         &capture_target,
-        kelios_engine::CaptureTarget::Display { .. }
-            | kelios_engine::CaptureTarget::PrimaryDisplay
+        kelios_engine::CaptureTarget::Display { .. } | kelios_engine::CaptureTarget::PrimaryDisplay
     );
     let target_bounds = capture_target.desktop_bounds();
     let separate_media = separate_media.unwrap_or(false);
@@ -469,10 +468,7 @@ fn start_recording(
 }
 
 #[tauri::command]
-fn stop_recording(
-    app: tauri::AppHandle,
-    state: State<AppState>,
-) -> OpResult<DoneInfo> {
+fn stop_recording(app: tauri::AppHandle, state: State<AppState>) -> OpResult<DoneInfo> {
     let handle = state.0.lock().unwrap().take();
     let result = match handle {
         Some(handle) => match handle.stop() {
@@ -567,11 +563,7 @@ fn show_system_notification(
 }
 
 #[cfg(not(target_os = "windows"))]
-fn show_system_notification(
-    app: &tauri::AppHandle,
-    title: &str,
-    body: &str,
-) -> Result<(), String> {
+fn show_system_notification(app: &tauri::AppHandle, title: &str, body: &str) -> Result<(), String> {
     app.notification()
         .builder()
         .title(title)
@@ -1286,12 +1278,26 @@ fn set_window_capture_excluded(win: &tauri::WebviewWindow, excluded: bool) {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
-fn set_window_capture_excluded(_win: &tauri::WebviewWindow, _excluded: bool) {
-    // ScreenCaptureKit content filters will provide reliable per-window
-    // exclusion on macOS. The CoreGraphics display backend cannot exclude
-    // individual windows, so the main window is minimized before recording.
+#[cfg(target_os = "macos")]
+fn set_window_capture_excluded(win: &tauri::WebviewWindow, excluded: bool) {
+    use objc2_app_kit::{NSWindow, NSWindowSharingType};
+
+    let Ok(pointer) = win.ns_window() else {
+        return;
+    };
+    if pointer.is_null() {
+        return;
+    }
+    let window = unsafe { &*pointer.cast::<NSWindow>() };
+    window.setSharingType(if excluded {
+        NSWindowSharingType::None
+    } else {
+        NSWindowSharingType::ReadOnly
+    });
 }
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn set_window_capture_excluded(_win: &tauri::WebviewWindow, _excluded: bool) {}
 
 /// Shows (and positions) the floating camera bubble. The bubble is
 /// owned by the settings UI: it appears when a camera is picked and

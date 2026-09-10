@@ -85,7 +85,7 @@
       "resources/licenses/*"
     ],
     "macOS": {
-      "minimumSystemVersion": "12.3",
+      "minimumSystemVersion": "13.0",
       "entitlements": "entitlements.plist",
       "infoPlist": "Info.plist"
     },

@@ -37,3 +37,7 @@ rfd = "0.15.4"
 tauri-winrt-notification = "0.7.3"
 windows-registry = "0.5.0"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.4"
+objc2-app-kit = { version = "0.3.1", features = ["NSWindow"] }

@@ -1,8 +1,5 @@
-//! macOS display capture implemented with CoreGraphics.
-//!
-//! This initial backend supports displays and display-relative regions. Window
-//! enumeration is deliberately omitted until the ScreenCaptureKit backend is
-//! added; callers receive only targets that can actually be recorded.
+//! macOS display/region capture through CoreGraphics and application-window
+//! capture through the native macOS backend in `xcap`.
 
 use std::{
     collections::VecDeque,
@@ -167,7 +164,7 @@ fn active_displays() -> Vec<CGDirectDisplayID> {
 
 pub fn list_capture_sources() -> Vec<CaptureSource> {
     let primary = unsafe { CGMainDisplayID() };
-    active_displays()
+    let mut sources = active_displays()
         .into_iter()
         .enumerate()
         .map(|(index, id)| CaptureSource {
@@ -181,7 +178,43 @@ pub fn list_capture_sources() -> Vec<CaptureSource> {
             bounds: display_bounds(id),
             primary: id == primary,
         })
-        .collect()
+        .collect::<Vec<_>>();
+    let own_pid = std::process::id();
+    if let Ok(windows) = xcap::Window::all() {
+        sources.extend(windows.into_iter().filter_map(|window| {
+            let id = window.id().ok()?;
+            let pid = window.pid().ok()?;
+            let title = window.title().ok()?;
+            let app = window.app_name().ok()?;
+            let width = window.width().ok()?;
+            let height = window.height().ok()?;
+            if pid == own_pid
+                || title.trim().is_empty()
+                || width < 64
+                || height < 64
+                || window.is_minimized().unwrap_or(false)
+            {
+                return None;
+            }
+            Some(CaptureSource {
+                id: format!("window:{id}"),
+                name: if app.trim().is_empty() {
+                    title
+                } else {
+                    format!("{app} — {title}")
+                },
+                kind: CaptureSourceKind::Window,
+                bounds: CaptureRect {
+                    x: window.x().unwrap_or(0),
+                    y: window.y().unwrap_or(0),
+                    width,
+                    height,
+                },
+                primary: false,
+            })
+        }));
+    }
+    sources
 }
 
 pub fn resolve_capture_target(id: Option<&str>) -> Result<CaptureTarget> {
@@ -193,13 +226,20 @@ pub fn resolve_capture_target(id: Option<&str>) -> Result<CaptureTarget> {
         .context("the selected capture target is no longer available")?;
     let handle = source
         .id
-        .strip_prefix("display:")
-        .context("invalid display identifier")?
-        .parse::<u32>()?;
-    Ok(CaptureTarget::Display {
-        handle: handle as isize,
-        bounds: source.bounds,
-    })
+        .split_once(':')
+        .context("invalid capture identifier")?
+        .1
+        .parse::<u32>()? as isize;
+    match source.kind {
+        CaptureSourceKind::Display => Ok(CaptureTarget::Display {
+            handle,
+            bounds: source.bounds,
+        }),
+        CaptureSourceKind::Window => Ok(CaptureTarget::Window {
+            handle,
+            bounds: source.bounds,
+        }),
+    }
 }
 
 pub fn resolve_region_target(
@@ -339,6 +379,9 @@ fn display_id(target: &CaptureTarget) -> Result<CGDirectDisplayID> {
 }
 
 fn capture_display(target: &CaptureTarget, timestamp_ms: u64) -> Result<CapturedFrame> {
+    if let CaptureTarget::Window { handle, .. } = target {
+        return capture_window(*handle as u32, timestamp_ms);
+    }
     let image = unsafe { CGDisplayCreateImage(display_id(target)?) };
     if image.is_null() {
         bail!("macOS denied screen capture; enable Screen Recording for Kelios in System Settings");
@@ -388,6 +431,29 @@ fn capture_display(target: &CaptureTarget, timestamp_ms: u64) -> Result<Captured
         data: pixels,
         width: out_width as u32,
         height: out_height as u32,
+        timestamp_ms,
+    })
+}
+
+fn capture_window(window_id: u32, timestamp_ms: u64) -> Result<CapturedFrame> {
+    let window = xcap::Window::all()
+        .context("could not enumerate macOS windows")?
+        .into_iter()
+        .find(|window| window.id().ok() == Some(window_id))
+        .context("the selected window is no longer available")?;
+    let image = window
+        .capture_image()
+        .context("could not capture the selected window")?;
+    let (width, height) = image.dimensions();
+    let mut data = image.into_raw();
+    // The recording pipeline consumes BGRA while `image` exposes RGBA.
+    for pixel in data.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    Ok(CapturedFrame {
+        data,
+        width,
+        height,
         timestamp_ms,
     })
 }
