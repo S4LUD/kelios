@@ -279,6 +279,7 @@ pub struct EngineHandle {
     paused: Arc<AtomicBool>,
     capture: Option<kelios_capture::CaptureHandle>,
     encoder: Option<kelios_encode::EncoderHandle>,
+    pipeline_failure: Arc<Mutex<Option<String>>>,
     camera_track: Option<JoinHandle<Result<Option<kelios_encode::RecordingOutput>>>>,
     separate_media: bool,
     project_dir: Option<PathBuf>,
@@ -299,7 +300,10 @@ impl EngineHandle {
     }
 
     pub fn failure(&self) -> Option<String> {
-        self.encoder.as_ref().and_then(|encoder| encoder.failure())
+        self.encoder
+            .as_ref()
+            .and_then(|encoder| encoder.failure())
+            .or_else(|| self.pipeline_failure.lock().unwrap().clone())
     }
 
     pub fn is_paused(&self) -> bool {
@@ -329,14 +333,20 @@ impl EngineHandle {
         if let Some(toggles) = self.toggles.take() {
             toggles.stop();
         }
-        if let Some(capture) = self.capture.take() {
-            capture.stop();
-        }
+        let capture_error = self.capture.take().and_then(|capture| capture.stop().err());
         for join in self.joins.drain(..) {
             let _ = join.join();
         }
+        let pipeline_error = self
+            .pipeline_failure
+            .lock()
+            .unwrap()
+            .take()
+            .map(anyhow::Error::msg);
         let encoder = self.encoder.take().context("encoder already finalized")?;
-        let screen = encoder.finalize()?;
+        let screen = encoder
+            .finalize()
+            .map_err(|encoder_error| capture_error.or(pipeline_error).unwrap_or(encoder_error))?;
         if !self.separate_media {
             return Ok(RecordingOutput {
                 output_path: screen.output_path,
@@ -487,7 +497,7 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
             Ok(handle) => Some(ToggleControl::Hotkeys(handle)),
             Err(err) => {
                 // Don't leak the already-live capture thread.
-                capture.stop();
+                let _ = capture.stop();
                 return Err(err.context("failed to register global hotkeys"));
             }
         },
@@ -716,6 +726,8 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
     let transform_stop = stop.clone();
     let transform_clock = clock.clone();
     let transform_paused = paused.clone();
+    let pipeline_failure = Arc::new(Mutex::new(None));
+    let transform_failure = pipeline_failure.clone();
     let transform_follow = FollowParams {
         smoothing: config.follow_smoothing,
         dead_zone_px: config.dead_zone_px,
@@ -742,7 +754,9 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
             // Transform failures are logged; the encoder still gets a clean
             // channel close so the recording finalizes with what was made.
             if let Err(err) = result {
-                tracing::error!("transform thread failed: {err:#}");
+                let message = format!("transform thread failed: {err:#}");
+                *transform_failure.lock().unwrap() = Some(message.clone());
+                tracing::error!("{message}");
             }
         })?;
 
@@ -758,6 +772,7 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
         paused,
         capture: Some(capture),
         encoder: Some(encoder),
+        pipeline_failure,
         camera_track,
         separate_media: config.separate_media,
         project_dir: config.separate_media.then_some(recording_out_dir),
@@ -1256,6 +1271,7 @@ fn run_transform(
                 pos.x,
                 pos.y,
                 scale,
+                sample.pixel_scale,
                 sample.kind,
             );
         }

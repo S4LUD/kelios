@@ -59,6 +59,7 @@ unsafe extern "C" {
     fn CGImageGetBytesPerRow(image: CGImageRef) -> usize;
     fn CGImageGetDataProvider(image: CGImageRef) -> CGDataProviderRef;
     fn CGDataProviderCopyData(provider: CGDataProviderRef) -> CFDataRef;
+    fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGRequestScreenCaptureAccess() -> bool;
     fn CGEventCreate(source: *const c_void) -> CGEventRef;
     fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
@@ -302,6 +303,8 @@ pub type ClickQueue = Arc<Mutex<VecDeque<ClickEvent>>>;
 pub struct CursorSample {
     pub x: f32,
     pub y: f32,
+    /// Physical pixels per desktop point for cursor overlay sizing.
+    pub pixel_scale: f32,
     pub updated_ms: u64,
     pub kind: CursorKind,
 }
@@ -310,6 +313,7 @@ impl Default for CursorSample {
         Self {
             x: 0.0,
             y: 0.0,
+            pixel_scale: 1.0,
             updated_ms: 0,
             kind: CursorKind::Hidden,
         }
@@ -336,15 +340,25 @@ pub struct CaptureHandle {
     pub clicks: ClickQueue,
     pub source_size: (u32, u32),
     stop: Arc<AtomicBool>,
+    failure: Arc<Mutex<Option<String>>>,
     join: Option<JoinHandle<()>>,
 }
 
 impl CaptureHandle {
-    pub fn stop(mut self) {
+    pub fn stop(mut self) -> Result<()> {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
+        if let Some(failure) = self
+            .failure
+            .lock()
+            .unwrap_or_else(|value| value.into_inner())
+            .take()
+        {
+            bail!("macOS screen capture stopped: {failure}");
+        }
+        Ok(())
     }
 }
 
@@ -378,16 +392,59 @@ fn display_id(target: &CaptureTarget) -> Result<CGDirectDisplayID> {
     }
 }
 
+/// Converts CoreGraphics desktop coordinates (points on Retina displays) to
+/// offsets in the physical-pixel image returned by `CGDisplayCreateImage`.
+fn display_pixel_crop(
+    target: &CaptureTarget,
+    display: CaptureRect,
+    image_width: usize,
+    image_height: usize,
+) -> Result<(usize, usize, usize, usize)> {
+    if display.width == 0 || display.height == 0 || image_width == 0 || image_height == 0 {
+        bail!("CoreGraphics returned invalid display dimensions");
+    }
+    let CaptureTarget::Region { region, .. } = target else {
+        return Ok((0, 0, image_width, image_height));
+    };
+
+    let scale_x = image_width as f64 / display.width as f64;
+    let scale_y = image_height as f64 / display.height as f64;
+    let logical_x = (region.x - display.x).max(0) as f64;
+    let logical_y = (region.y - display.y).max(0) as f64;
+    let left = (logical_x * scale_x).round() as usize;
+    let top = (logical_y * scale_y).round() as usize;
+    let right = ((logical_x + region.width as f64) * scale_x).round() as usize;
+    let bottom = ((logical_y + region.height as f64) * scale_y).round() as usize;
+    let left = left.min(image_width);
+    let top = top.min(image_height);
+    let right = right.clamp(left, image_width);
+    let bottom = bottom.clamp(top, image_height);
+    if right == left || bottom == top {
+        bail!("selected capture area is outside the current display frame");
+    }
+    Ok((left, top, right - left, bottom - top))
+}
+
 fn capture_display(target: &CaptureTarget, timestamp_ms: u64) -> Result<CapturedFrame> {
     if let CaptureTarget::Window { handle, .. } = target {
         return capture_window(*handle as u32, timestamp_ms);
     }
-    let image = unsafe { CGDisplayCreateImage(display_id(target)?) };
+    let id = display_id(target)?;
+    let image = unsafe { CGDisplayCreateImage(id) };
     if image.is_null() {
         bail!("macOS denied screen capture; enable Screen Recording for Kelios in System Settings");
     }
     let width = unsafe { CGImageGetWidth(image) };
     let height = unsafe { CGImageGetHeight(image) };
+    let display = display_bounds(id);
+    let (offset_x, offset_y, out_width, out_height) =
+        match display_pixel_crop(target, display, width, height) {
+            Ok(crop) => crop,
+            Err(err) => {
+                unsafe { CFRelease(image) };
+                return Err(err);
+            }
+        };
     let stride = unsafe { CGImageGetBytesPerRow(image) };
     let provider = unsafe { CGImageGetDataProvider(image) };
     let data = if provider.is_null() {
@@ -402,15 +459,6 @@ fn capture_display(target: &CaptureTarget, timestamp_ms: u64) -> Result<Captured
     let ptr = unsafe { CFDataGetBytePtr(data) };
     let len = unsafe { CFDataGetLength(data) }.max(0) as usize;
     let source = unsafe { std::slice::from_raw_parts(ptr, len) };
-    let display = display_bounds(display_id(target)?);
-    let crop = match target {
-        CaptureTarget::Region { region, .. } => *region,
-        _ => display,
-    };
-    let offset_x = (crop.x - display.x).max(0) as usize;
-    let offset_y = (crop.y - display.y).max(0) as usize;
-    let out_width = (crop.width as usize).min(width.saturating_sub(offset_x));
-    let out_height = (crop.height as usize).min(height.saturating_sub(offset_y));
     let mut pixels = Vec::with_capacity(out_width * out_height * 4);
     for y in 0..out_height {
         let start = (offset_y + y) * stride + offset_x * 4;
@@ -461,6 +509,7 @@ fn capture_window(window_id: u32, timestamp_ms: u64) -> Result<CapturedFrame> {
 fn spawn_cursor_thread(
     epoch: Instant,
     bounds: CaptureRect,
+    source_size: (u32, u32),
     cursor: Arc<Mutex<CursorSample>>,
     clicks: ClickQueue,
     stop: Arc<AtomicBool>,
@@ -469,6 +518,9 @@ fn spawn_cursor_thread(
         .name("kelios-cursor-macos".into())
         .spawn(move || {
             let mut previous = [false; 2];
+            let scale_x = source_size.0 as f64 / bounds.width.max(1) as f64;
+            let scale_y = source_size.1 as f64 / bounds.height.max(1) as f64;
+            let cursor_pixel_scale = ((scale_x + scale_y) * 0.5) as f32;
             while !stop.load(Ordering::Relaxed) {
                 let event = unsafe { CGEventCreate(std::ptr::null()) };
                 if !event.is_null() {
@@ -476,14 +528,19 @@ fn spawn_cursor_thread(
                     unsafe {
                         CFRelease(event);
                     }
-                    let x = (point.x - bounds.x as f64) as f32;
-                    let y = (point.y - bounds.y as f64) as f32;
-                    let inside =
-                        x >= 0.0 && y >= 0.0 && x < bounds.width as f32 && y < bounds.height as f32;
+                    let logical_x = point.x - bounds.x as f64;
+                    let logical_y = point.y - bounds.y as f64;
+                    let inside = logical_x >= 0.0
+                        && logical_y >= 0.0
+                        && logical_x < bounds.width as f64
+                        && logical_y < bounds.height as f64;
+                    let x = (logical_x * scale_x) as f32;
+                    let y = (logical_y * scale_y) as f32;
                     let timestamp = epoch.elapsed().as_millis() as u64;
                     *cursor.lock().unwrap_or_else(|value| value.into_inner()) = CursorSample {
                         x,
                         y,
+                        pixel_scale: cursor_pixel_scale,
                         updated_ms: timestamp,
                         kind: if inside {
                             CursorKind::Arrow
@@ -521,9 +578,14 @@ pub fn spawn_capture(
     frame_rx: Receiver<CapturedFrame>,
     stop: Arc<AtomicBool>,
 ) -> Result<CaptureHandle> {
-    if !unsafe { CGRequestScreenCaptureAccess() } {
+    // Do not invoke the request API for an app macOS already recognizes as
+    // authorized. Besides being unnecessary, repeatedly requesting access
+    // makes development builds appear to ask on every recording attempt.
+    let screen_capture_allowed =
+        unsafe { CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() };
+    if !screen_capture_allowed {
         bail!(
-            "screen recording permission is required; enable Kelios in System Settings > Privacy & Security > Screen Recording"
+            "screen recording permission is required; enable Kelios in System Settings > Privacy & Security > Screen & System Audio Recording, then restart Kelios"
         );
     }
     let target = match &config.target {
@@ -536,6 +598,8 @@ pub fn spawn_capture(
     let stats = CaptureStats::default();
     let thread_stats = stats.clone();
     let thread_stop = stop.clone();
+    let failure = Arc::new(Mutex::new(None));
+    let thread_failure = failure.clone();
     let fps = config.fps.max(1);
     let join = thread::Builder::new()
         .name("kelios-capture-macos".into())
@@ -554,7 +618,15 @@ pub fn spawn_capture(
                         send_drop_oldest(&frame_tx, &frame_rx, frame, &thread_stats.frames_dropped);
                         thread_stats.frames_captured.fetch_add(1, Ordering::Relaxed);
                     }
-                    Err(_) => break,
+                    Err(err) => {
+                        if !thread_stop.load(Ordering::Relaxed) {
+                            *thread_failure
+                                .lock()
+                                .unwrap_or_else(|value| value.into_inner()) =
+                                Some(format!("{err:#}"));
+                        }
+                        break;
+                    }
                 }
             }
         })
@@ -564,6 +636,7 @@ pub fn spawn_capture(
     spawn_cursor_thread(
         epoch,
         cursor_bounds,
+        source_size,
         cursor.clone(),
         clicks.clone(),
         stop.clone(),
@@ -574,6 +647,7 @@ pub fn spawn_capture(
         clicks,
         source_size,
         stop,
+        failure,
         join: Some(join),
     })
 }
@@ -613,4 +687,46 @@ pub fn primary_refresh_hz() -> Option<u32> {
 }
 pub fn target_refresh_hz(_target: &CaptureTarget) -> Option<u32> {
     primary_refresh_hz()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RETINA_DISPLAY: CaptureRect = CaptureRect {
+        x: 0,
+        y: 0,
+        width: 1728,
+        height: 1117,
+    };
+
+    #[test]
+    fn full_display_uses_the_entire_retina_image() {
+        let target = CaptureTarget::Display {
+            handle: 1,
+            bounds: RETINA_DISPLAY,
+        };
+        assert_eq!(
+            display_pixel_crop(&target, RETINA_DISPLAY, 3456, 2234).unwrap(),
+            (0, 0, 3456, 2234)
+        );
+    }
+
+    #[test]
+    fn region_coordinates_are_scaled_from_points_to_retina_pixels() {
+        let target = CaptureTarget::Region {
+            display_handle: 1,
+            display_bounds: RETINA_DISPLAY,
+            region: CaptureRect {
+                x: 100,
+                y: 75,
+                width: 640,
+                height: 360,
+            },
+        };
+        assert_eq!(
+            display_pixel_crop(&target, RETINA_DISPLAY, 3456, 2234).unwrap(),
+            (200, 150, 1280, 720)
+        );
+    }
 }

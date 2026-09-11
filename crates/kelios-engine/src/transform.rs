@@ -71,8 +71,12 @@ impl WgpuTransformer {
     }
 
     async fn new_async(width: u32, height: u32) -> Result<Self> {
+        #[cfg(target_os = "windows")]
+        let backends = wgpu::Backends::DX12;
+        #[cfg(target_os = "macos")]
+        let backends = wgpu::Backends::METAL;
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::DX12,
+            backends,
             ..Default::default()
         });
         let adapter = instance
@@ -475,7 +479,8 @@ const CURSOR_COVER: f32 = 1.15;
 /// `x`/`y` is the hotspot position in output pixels; `zoom_scale` scales
 /// the cursor so it stays sharp and readable while zoomed (the reference
 /// behavior: the cursor grows with the zoom instead of blurring with the
-/// upscaled pixels). `Hidden` draws nothing. Fully clipped — drawing
+/// upscaled pixels). `pixel_scale` preserves the native apparent size on
+/// Retina captures. `Hidden` draws nothing. Fully clipped — drawing
 /// off-screen is a no-op. Out-of-bounds positions are ignored.
 pub fn overlay_cursor(
     frame: &mut [u8],
@@ -484,6 +489,7 @@ pub fn overlay_cursor(
     x: f32,
     y: f32,
     zoom_scale: f32,
+    pixel_scale: f32,
     kind: CursorKind,
 ) {
     if kind == CursorKind::Hidden {
@@ -493,7 +499,7 @@ pub fn overlay_cursor(
     if frame.len() != expected || width == 0 || height == 0 {
         return;
     }
-    let s = zoom_scale.clamp(1.0, 4.0) * CURSOR_COVER;
+    let s = zoom_scale.clamp(1.0, 4.0) * pixel_scale.clamp(1.0, 4.0) * CURSOR_COVER;
     let stroke = 1.5 + 0.75 * s; // outline width, output px
     let (shx, shy) = (2.0 * s, 2.5 * s); // drop-shadow offset, output px
     let margin = stroke + shx.max(shy) + 1.0;
@@ -747,7 +753,7 @@ mod cursor_tests {
     fn draws_white_body_near_tip() {
         let (w, h) = (320, 200);
         let mut frame = gray_frame(w, h);
-        overlay_cursor(&mut frame, w, h, 50.0, 60.0, 1.0, CursorKind::Arrow);
+        overlay_cursor(&mut frame, w, h, 50.0, 60.0, 1.0, 1.0, CursorKind::Arrow);
         // Interior sample ≈ polygon centroid scaled by cover factor.
         let s = 1.0 * CURSOR_COVER;
         let ix = (50.0 + 8.4 * s) as u32;
@@ -760,7 +766,7 @@ mod cursor_tests {
     fn hand_draws_white_palm() {
         let (w, h) = (320, 200);
         let mut frame = gray_frame(w, h);
-        overlay_cursor(&mut frame, w, h, 100.0, 60.0, 1.0, CursorKind::Hand);
+        overlay_cursor(&mut frame, w, h, 100.0, 60.0, 1.0, 1.0, CursorKind::Hand);
         // Palm interior: local (-1, 16) sits inside the hand polygon.
         let s = 1.0 * CURSOR_COVER;
         let ix = (100.0 - 1.0 * s) as u32;
@@ -773,7 +779,7 @@ mod cursor_tests {
     fn ibeam_draws_white_stem() {
         let (w, h) = (320, 200);
         let mut frame = gray_frame(w, h);
-        overlay_cursor(&mut frame, w, h, 100.0, 60.0, 1.0, CursorKind::IBeam);
+        overlay_cursor(&mut frame, w, h, 100.0, 60.0, 1.0, 1.0, CursorKind::IBeam);
         // Stem center (the hotspot) must be lit.
         let idx = ((60 * w + 100) * 4) as usize;
         assert!(is_white(&frame[idx..idx + 4]), "ibeam stem not drawn");
@@ -783,7 +789,7 @@ mod cursor_tests {
     fn hidden_draws_nothing() {
         let (w, h) = (320, 200);
         let mut frame = gray_frame(w, h);
-        overlay_cursor(&mut frame, w, h, 100.0, 60.0, 4.0, CursorKind::Hidden);
+        overlay_cursor(&mut frame, w, h, 100.0, 60.0, 4.0, 1.0, CursorKind::Hidden);
         assert!(frame.iter().all(|&b| b == 0x80));
     }
 
@@ -792,7 +798,7 @@ mod cursor_tests {
         let (w, h) = (640, 480);
         let count = |scale: f32| {
             let mut frame = gray_frame(w, h);
-            overlay_cursor(&mut frame, w, h, 100.0, 100.0, scale, CursorKind::Arrow);
+            overlay_cursor(&mut frame, w, h, 100.0, 100.0, scale, 1.0, CursorKind::Arrow);
             frame
                 .chunks_exact(4)
                 .filter(|px| is_white(px) || (px[0] < 0x40 && px[1] < 0x40 && px[2] < 0x40))
@@ -808,10 +814,38 @@ mod cursor_tests {
     }
 
     #[test]
+    fn cursor_preserves_apparent_size_on_retina_frames() {
+        let (w, h) = (640, 480);
+        let count = |pixel_scale: f32| {
+            let mut frame = gray_frame(w, h);
+            overlay_cursor(
+                &mut frame,
+                w,
+                h,
+                100.0,
+                100.0,
+                1.0,
+                pixel_scale,
+                CursorKind::Arrow,
+            );
+            frame
+                .chunks_exact(4)
+                .filter(|px| is_white(px) || (px[0] < 0x40 && px[1] < 0x40 && px[2] < 0x40))
+                .count()
+        };
+        let standard = count(1.0);
+        let retina = count(2.0);
+        assert!(
+            retina > standard * 3,
+            "Retina cursor did not scale with its backing pixels ({standard} -> {retina})"
+        );
+    }
+
+    #[test]
     fn off_screen_is_noop() {
         let (w, h) = (160, 100);
         let mut frame = gray_frame(w, h);
-        overlay_cursor(&mut frame, w, h, -500.0, -500.0, 4.0, CursorKind::Hand);
+        overlay_cursor(&mut frame, w, h, -500.0, -500.0, 4.0, 1.0, CursorKind::Hand);
         assert!(frame.iter().all(|&b| b == 0x80));
         // Partially clipped tip still draws without panicking.
         overlay_cursor(
@@ -821,6 +855,7 @@ mod cursor_tests {
             w as f32 - 2.0,
             h as f32 - 2.0,
             2.0,
+            1.0,
             CursorKind::IBeam,
         );
     }
@@ -828,7 +863,16 @@ mod cursor_tests {
     #[test]
     fn wrong_size_frame_is_ignored() {
         let mut frame = vec![0x80; 16];
-        overlay_cursor(&mut frame, 320, 200, 50.0, 50.0, 2.0, CursorKind::Arrow);
+        overlay_cursor(
+            &mut frame,
+            320,
+            200,
+            50.0,
+            50.0,
+            2.0,
+            1.0,
+            CursorKind::Arrow,
+        );
         assert!(frame.iter().all(|&b| b == 0x80));
     }
 

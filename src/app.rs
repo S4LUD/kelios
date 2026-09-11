@@ -632,15 +632,19 @@ fn Bubble() -> Element {
 
 pub fn App() -> Element {
     if is_bubble_window() {
+        set_transparent_document_background();
         return rsx! { Bubble {} };
     }
     if window_hash_is("#countdown") {
+        set_transparent_document_background();
         return rsx! { CountdownOverlay {} };
     }
     if window_hash_is("#controls") {
+        set_transparent_document_background();
         return rsx! { RecordingControls {} };
     }
     let mut status = use_signal(StatusInfo::default);
+    let mut platform = use_signal(String::new);
     let mut done = use_signal(|| None::<RecordingDone>);
     let mut error = use_signal(|| String::new());
     let busy = use_signal(|| false);
@@ -726,6 +730,10 @@ pub fn App() -> Element {
 
     // Load audio and camera endpoints once for their source pickers.
     use_future(move || async move {
+        let raw = invoke("get_platform", JsValue::UNDEFINED).await;
+        if let Ok(value) = serde_wasm_bindgen::from_value::<String>(raw) {
+            platform.set(value);
+        }
         let raw = invoke("list_audio_devices", JsValue::UNDEFINED).await;
         if let Ok(lists) = serde_wasm_bindgen::from_value::<AudioDeviceLists>(raw) {
             mic_devices.set(lists.inputs);
@@ -1189,9 +1197,15 @@ pub fn App() -> Element {
 
             p { class: "hint",
                 span { class: "hint-title", "Keyboard shortcuts" }
-                "During recording: "
-                b { "F6" } " → 1.5×, " b { "F7" } " → 2.5×, " b { "Shift+F8" } " → 4×. "
-                "Press the active shortcut again to reset zoom. Auto uses your display refresh rate."
+                if platform.read().as_str() == "macos" {
+                    "During recording: "
+                    b { "F6" } " → 1.5×, " b { "F7" } " → 2.5×, " b { "⇧F8" } " → 4×. "
+                    "Hold fn if your Mac uses the function keys for system controls. Press the active shortcut again to reset zoom. Auto uses your display refresh rate."
+                } else {
+                    "During recording: "
+                    b { "F6" } " → 1.5×, " b { "F7" } " → 2.5×, " b { "Shift+F8" } " → 4×. "
+                    "Press the active shortcut again to reset zoom. Auto uses your display refresh rate."
+                }
             }
 
             div {

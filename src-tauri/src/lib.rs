@@ -81,6 +81,12 @@ impl From<kelios_engine::CaptureSource> for CaptureTargetInfo {
     }
 }
 
+/// Reports the native host rather than relying on WebView user-agent parsing.
+#[tauri::command]
+fn get_platform() -> &'static str {
+    std::env::consts::OS
+}
+
 #[tauri::command]
 fn list_capture_targets() -> Vec<CaptureTargetInfo> {
     kelios_engine::list_capture_sources()
@@ -599,19 +605,23 @@ fn show_recording_controls(app: &tauri::AppHandle) {
     let Some(window) = app.get_webview_window("recording-controls") else {
         return;
     };
-    let app_center = app
+    let monitor = app
         .get_webview_window("main")
         .and_then(|main| main.current_monitor().ok().flatten())
+        .or_else(|| window.current_monitor().ok().flatten())
+        .or_else(|| app.primary_monitor().ok().flatten());
+    let (x, y, width, height) = monitor
+        .as_ref()
         .map(|monitor| {
-            let position = monitor.position();
-            let size = monitor.size();
+            let work_area = monitor.work_area();
             (
-                position.x + size.width as i32 / 2,
-                position.y + size.height as i32 / 2,
+                work_area.position.x,
+                work_area.position.y,
+                work_area.size.width,
+                work_area.size.height,
             )
         })
-        .unwrap_or((0, 0));
-    let (x, y, width, height) = work_area_near(app_center.0, app_center.1);
+        .unwrap_or_else(work_area);
     let control_size = window
         .outer_size()
         .unwrap_or_else(|_| tauri::PhysicalSize::new(300, 64));
@@ -658,6 +668,7 @@ fn show_countdown_overlay(
     };
     let _ = window.set_position(tauri::PhysicalPosition::new(bounds.0, bounds.1));
     let _ = window.set_size(tauri::PhysicalSize::new(bounds.2, bounds.3));
+    configure_countdown_overlay(&window);
     set_window_capture_excluded(&window, true);
     let _ = window.show();
     let _ = window.set_focus();
@@ -1167,11 +1178,6 @@ fn work_area_near(x: i32, y: i32) -> (i32, i32, u32, u32) {
     work_area()
 }
 
-#[cfg(not(target_os = "windows"))]
-fn work_area_near(_x: i32, _y: i32) -> (i32, i32, u32, u32) {
-    work_area()
-}
-
 /// Full physical bounds for the monitor nearest a desktop point. Unlike the
 /// work-area helper this includes the taskbar, which is intentional for the
 /// pre-recording screen cover.
@@ -1220,31 +1226,44 @@ fn show_bubble(app: &tauri::AppHandle, corner: &str, width: f64, height: f64) {
     let Some(win) = app.get_webview_window("cam-bubble") else {
         return;
     };
-    let scale = app
-        .primary_monitor()
-        .ok()
-        .flatten()
-        .map(|m| m.scale_factor())
+    let monitor = app.primary_monitor().ok().flatten();
+    let scale = monitor
+        .as_ref()
+        .map(|monitor| monitor.scale_factor())
         .unwrap_or(1.0)
         .max(0.5);
-    let (ox, oy, ow, oh) = work_area();
-    let (x0, y0, w, h) = (
-        ox as f64 / scale,
-        oy as f64 / scale,
-        ow as f64 / scale,
-        oh as f64 / scale,
-    );
-    let m = 24.0;
+    #[cfg(target_os = "windows")]
+    let (x0, y0, w, h) = work_area();
+    #[cfg(not(target_os = "windows"))]
+    let (x0, y0, w, h) = monitor
+        .as_ref()
+        .map(|monitor| {
+            let work_area = monitor.work_area();
+            (
+                work_area.position.x,
+                work_area.position.y,
+                work_area.size.width,
+                work_area.size.height,
+            )
+        })
+        .unwrap_or_else(work_area);
+    let width = (width * scale).round();
+    let height = (height * scale).round();
+    let m = (24.0 * scale).round();
+    let (x0, y0, w, h) = (x0 as f64, y0 as f64, w as f64, h as f64);
     let (x, y) = match corner {
         "tl" => (x0 + m, y0 + m),
         "tr" => (x0 + w - width - m, y0 + m),
         "bl" => (x0 + m, y0 + h - height - m),
         _ => (x0 + w - width - m, y0 + h - height - m),
     };
-    let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize { width, height }));
-    let _ = win.set_position(tauri::Position::Logical(tauri::LogicalPosition {
-        x: x.max(0.0),
-        y: y.max(0.0),
+    let _ = win.set_size(tauri::Size::Physical(tauri::PhysicalSize {
+        width: width as u32,
+        height: height as u32,
+    }));
+    let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition {
+        x: x.round() as i32,
+        y: y.round() as i32,
     }));
     let _ = win.show();
 }
@@ -1254,6 +1273,50 @@ fn hide_bubble(app: &tauri::AppHandle) {
         let _ = win.hide();
     }
 }
+
+/// Applies transparency to both the webview and its native host window.
+/// Tauri's static `transparent`/`shadow` flags are sufficient on Windows,
+/// while AppKit may otherwise retain an opaque backing surface and recompute
+/// a shadow after a borderless window is resized.
+fn configure_floating_window(win: &tauri::WebviewWindow) {
+    let _ = win.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+    let _ = win.set_shadow(false);
+
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::NSWindow;
+
+        let Ok(pointer) = win.ns_window() else {
+            return;
+        };
+        if pointer.is_null() {
+            return;
+        }
+        let window = unsafe { &*pointer.cast::<NSWindow>() };
+        window.setOpaque(false);
+        window.setHasShadow(false);
+    }
+}
+
+/// Places the brief countdown above macOS system UI. `alwaysOnTop` maps to a
+/// floating AppKit level, which remains below the menu bar and Dock even when
+/// the window itself spans the monitor's complete bounds.
+#[cfg(target_os = "macos")]
+fn configure_countdown_overlay(win: &tauri::WebviewWindow) {
+    use objc2_app_kit::{NSScreenSaverWindowLevel, NSWindow};
+
+    let Ok(pointer) = win.ns_window() else {
+        return;
+    };
+    if pointer.is_null() {
+        return;
+    }
+    let window = unsafe { &*pointer.cast::<NSWindow>() };
+    window.setLevel(NSScreenSaverWindowLevel);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn configure_countdown_overlay(_win: &tauri::WebviewWindow) {}
 
 /// Uses the Windows compositor to omit a native window from screen capture.
 /// This is defense-in-depth for the CSS/native resize sequencing and also
@@ -1339,9 +1402,27 @@ fn apply_bubble_dimensions(
     if let Some(position) = current {
         let shift_x = ((new_dimensions.0 - old_dimensions.0) * scale * 0.5).round() as i32;
         let shift_y = ((new_dimensions.1 - old_dimensions.1) * scale * 0.5).round() as i32;
-        let center_x = position.x + ((old_dimensions.0 * scale) * 0.5).round() as i32;
-        let center_y = position.y + ((old_dimensions.1 * scale) * 0.5).round() as i32;
-        let (ox, oy, ow, oh) = work_area_near(center_x, center_y);
+        #[cfg(target_os = "windows")]
+        let (ox, oy, ow, oh) = {
+            let center_x = position.x + ((old_dimensions.0 * scale) * 0.5).round() as i32;
+            let center_y = position.y + ((old_dimensions.1 * scale) * 0.5).round() as i32;
+            work_area_near(center_x, center_y)
+        };
+        #[cfg(not(target_os = "windows"))]
+        let (ox, oy, ow, oh) = win
+            .current_monitor()
+            .ok()
+            .flatten()
+            .map(|monitor| {
+                let work_area = monitor.work_area();
+                (
+                    work_area.position.x,
+                    work_area.position.y,
+                    work_area.size.width,
+                    work_area.size.height,
+                )
+            })
+            .unwrap_or_else(work_area);
         let new_width = (new_dimensions.0 * scale).round() as i32;
         let new_height = (new_dimensions.1 * scale).round() as i32;
         let max_x = (ox + ow as i32 - new_width).max(ox);
@@ -1537,8 +1618,12 @@ pub fn run() {
             }
             for label in ["countdown-overlay", "recording-controls"] {
                 if let Some(window) = app.get_webview_window(label) {
+                    configure_floating_window(&window);
                     set_window_capture_excluded(&window, true);
                 }
+            }
+            if let Some(bubble) = app.get_webview_window("cam-bubble") {
+                configure_floating_window(&bubble);
             }
             Ok(())
         })
@@ -1576,6 +1661,7 @@ pub fn run() {
             get_countdown_state,
             take_completed_recording,
             get_status,
+            get_platform,
             list_audio_devices,
             list_capture_targets,
             get_capture_target_preview,

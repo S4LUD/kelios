@@ -363,6 +363,8 @@ pub type ClickQueue = Arc<Mutex<std::collections::VecDeque<ClickEvent>>>;
 pub struct CursorSample {
     pub x: f32,
     pub y: f32,
+    /// Windows retains the established cursor overlay size at 1×.
+    pub pixel_scale: f32,
     pub updated_ms: u64,
     pub kind: CursorKind,
 }
@@ -372,6 +374,7 @@ impl Default for CursorSample {
         Self {
             x: 0.0,
             y: 0.0,
+            pixel_scale: 1.0,
             updated_ms: 0,
             kind: CursorKind::default(),
         }
@@ -428,7 +431,7 @@ pub struct CaptureHandle {
 impl CaptureHandle {
     /// Stops capture (posts WM_QUIT to unblock the message pump) and joins
     /// the threads.
-    pub fn stop(mut self) {
+    pub fn stop(mut self) -> Result<()> {
         self.stop.store(true, Ordering::Relaxed);
         unsafe {
             let _ = windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
@@ -441,6 +444,7 @@ impl CaptureHandle {
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
+        Ok(())
     }
 }
 
@@ -573,7 +577,7 @@ pub fn capture_source_thumbnail(id: &str, width: u32, height: u32) -> Result<Cap
     let result = rx
         .recv_timeout(Duration::from_secs(2))
         .context("capture target did not produce a preview frame");
-    handle.stop();
+    let _ = handle.stop();
     let frame = result?;
     let data = scale_bgra_letterbox(&frame.data, frame.width, frame.height, width, height)?;
     Ok(CapturedFrame {
