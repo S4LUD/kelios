@@ -5,12 +5,19 @@ use wasapi::*;
 fn main() {
     let _ = wasapi::initialize_mta();
     let enumerator = DeviceEnumerator::new().expect("enumerator");
-    let device = enumerator.get_default_device(&Direction::Capture).expect("device");
+    let device = enumerator
+        .get_default_device(&Direction::Capture)
+        .expect("device");
     let mut client = device.get_iaudioclient().expect("client");
     let fmt = WaveFormat::new(32, 32, &SampleType::Float, 48000, 2, None);
     let (_def, min) = client.get_device_period().expect("period");
-    let mode = StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: min };
-    client.initialize_client(&fmt, &Direction::Capture, &mode).expect("init");
+    let mode = StreamMode::EventsShared {
+        autoconvert: true,
+        buffer_duration_hns: min,
+    };
+    client
+        .initialize_client(&fmt, &Direction::Capture, &mode)
+        .expect("init");
     let _event = client.set_get_eventhandle().expect("event");
     client.start_stream().expect("start");
     let t0 = Instant::now();

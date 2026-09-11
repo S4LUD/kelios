@@ -1,0 +1,133 @@
+name: Release macOS
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  security:
+    name: Audit locked dependencies
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Audit Rust dependencies
+        run: |
+          cargo install cargo-audit --version 0.22.2 --locked
+          cargo audit
+
+  build:
+    name: Build ${{ matrix.name }}
+    needs: security
+    environment: production
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Apple Silicon
+            runner: macos-15
+            target: aarch64-apple-darwin
+            artifact: kelios-macos-apple-silicon
+          - name: Intel
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+            artifact: kelios-macos-intel
+    runs-on: ${{ matrix.runner }}
+    env:
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      KELIOS_FFMPEG: ${{ github.workspace }}/src-tauri/binaries/ffmpeg-${{ matrix.target }}
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Validate release tag version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          expected="v$(python3 -c 'import json; print(json.load(open("src-tauri/tauri.conf.json"))["version"])')"
+          if [[ "$GITHUB_REF_NAME" != "$expected" ]]; then
+            echo "Tag $GITHUB_REF_NAME does not match application version $expected" >&2
+            exit 1
+          fi
+
+      - name: Require production signing secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "Missing required production secret: $name" >&2
+              exit 1
+            fi
+          done
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown,${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Install build CLIs
+        run: |
+          cargo install dioxus-cli --version 0.7.10 --locked
+          cargo install tauri-cli --version 2.9.6 --locked
+
+      - name: Build portable FFmpeg sidecar
+        run: ./scripts/prepare-macos-ffmpeg.sh "${{ matrix.target }}"
+
+      - name: Verify locked workspace
+        run: |
+          cargo fmt --all -- --check
+          cargo test --workspace --locked
+
+      - name: Build, sign, notarize, and staple DMG
+        run: cargo tauri build --target "${{ matrix.target }}" --bundles dmg --ci -- --locked
+
+      - name: Verify production bundle
+        shell: bash
+        run: |
+          app="target/${{ matrix.target }}/release/bundle/macos/kelios.app"
+          dmgs=(target/${{ matrix.target }}/release/bundle/dmg/*.dmg)
+          if [[ "${#dmgs[@]}" -ne 1 ]]; then
+            echo "Expected exactly one DMG, found ${#dmgs[@]}" >&2
+            exit 1
+          fi
+          ./scripts/verify-macos-bundle.sh "$app"
+          codesign -dvv "$app" 2>&1 | grep -q 'flags=.*runtime'
+          spctl --assess --type execute --verbose=4 "$app"
+          xcrun stapler validate "${dmgs[0]}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: kelios-macos-*
+          path: artifacts
+          merge-multiple: true
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" artifacts/*.dmg --generate-notes --verify-tag

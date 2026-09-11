@@ -73,11 +73,12 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self' customprotocol: asset:; connect-src ipc: http://ipc.localhost; img-src 'self' asset: http://asset.localhost blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; frame-src 'none'"
     }
   },
   "bundle": {
     "active": true,
+    "category": "Utility",
     "targets": "all",
     "externalBin": [
       "binaries/ffmpeg"
@@ -87,6 +88,7 @@
     ],
     "macOS": {
       "minimumSystemVersion": "13.0",
+      "hardenedRuntime": true,
       "entitlements": "entitlements.plist",
       "infoPlist": "Info.plist"
     },

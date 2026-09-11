@@ -171,7 +171,10 @@ fn blit_capture_preview(canvas_id: &str, raw: &JsValue) -> bool {
     };
     let width = read_u32(0);
     let height = read_u32(4);
-    let Some(pixel_len) = width.checked_mul(height).and_then(|pixels| pixels.checked_mul(4)) else {
+    let Some(pixel_len) = width
+        .checked_mul(height)
+        .and_then(|pixels| pixels.checked_mul(4))
+    else {
         return false;
     };
     if bytes.length() != HEADER + pixel_len {
@@ -194,11 +197,8 @@ fn blit_capture_preview(canvas_id: &str, raw: &JsValue) -> bool {
         bytes.byte_offset() + HEADER,
         pixel_len,
     );
-    let Ok(image) = web_sys::ImageData::new_with_js_u8_clamped_array_and_sh(
-        &pixels,
-        width,
-        height,
-    ) else {
+    let Ok(image) = web_sys::ImageData::new_with_js_u8_clamped_array_and_sh(&pixels, width, height)
+    else {
         return false;
     };
     let Ok(Some(context)) = canvas.get_context("2d") else {
@@ -218,7 +218,13 @@ fn blit_capture_preview(canvas_id: &str, raw: &JsValue) -> bool {
 fn capture_preview_canvas_id(id: &str) -> String {
     let safe = id
         .chars()
-        .map(|character| if character.is_ascii_alphanumeric() { character } else { '-' })
+        .map(|character| {
+            if character.is_ascii_alphanumeric() {
+                character
+            } else {
+                '-'
+            }
+        })
         .collect::<String>();
     format!("capture-preview-{safe}")
 }
@@ -709,9 +715,7 @@ pub fn App() -> Element {
     use_future(move || async move {
         loop {
             let raw = invoke("list_capture_targets", JsValue::UNDEFINED).await;
-            if let Ok(targets) =
-                serde_wasm_bindgen::from_value::<Vec<CaptureTargetInfo>>(raw)
-            {
+            if let Ok(targets) = serde_wasm_bindgen::from_value::<Vec<CaptureTargetInfo>>(raw) {
                 let selected = capture_target.read().clone();
                 if selected.is_empty() || !targets.iter().any(|target| target.id == selected) {
                     let default_id = targets
@@ -747,11 +751,7 @@ pub fn App() -> Element {
 
     let open_source_picker = move |_| {
         source_picker_open.set(true);
-        let targets = capture_targets
-            .read()
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>();
+        let targets = capture_targets.read().iter().cloned().collect::<Vec<_>>();
         spawn(async move {
             // Let Dioxus mount the canvases before native previews arrive.
             sleep_ms(60).await;
@@ -760,10 +760,8 @@ pub fn App() -> Element {
                     return;
                 }
                 let canvas_id = capture_preview_canvas_id(&target.id);
-                let args = serde_wasm_bindgen::to_value(&CapturePreviewArgs {
-                    id: target.id,
-                })
-                .unwrap();
+                let args =
+                    serde_wasm_bindgen::to_value(&CapturePreviewArgs { id: target.id }).unwrap();
                 let raw = invoke("get_capture_target_preview", args).await;
                 let _ = blit_capture_preview(&canvas_id, &raw);
             }
@@ -913,10 +911,8 @@ pub fn App() -> Element {
             done.set(None);
             saved_path.set(String::new());
             'countdown: for value in (1..=3).rev() {
-                let overlay_args = serde_wasm_bindgen::to_value(&CountdownOverlayArgs {
-                    value,
-                })
-                .unwrap();
+                let overlay_args =
+                    serde_wasm_bindgen::to_value(&CountdownOverlayArgs { value }).unwrap();
                 let overlay_raw = invoke("show_countdown_overlay", overlay_args).await;
                 match serde_wasm_bindgen::from_value::<Ack>(overlay_raw) {
                     Ok(ack) if ack.ok => {}
@@ -996,11 +992,12 @@ pub fn App() -> Element {
             } else {
                 "pause_recording"
             };
-            match serde_wasm_bindgen::from_value::<Ack>(
-                invoke(command, JsValue::UNDEFINED).await,
-            ) {
+            match serde_wasm_bindgen::from_value::<Ack>(invoke(command, JsValue::UNDEFINED).await) {
                 Ok(ack) if ack.ok => {}
-                Ok(ack) => error.set(ack.error.unwrap_or_else(|| String::from("recording control failed"))),
+                Ok(ack) => error.set(
+                    ack.error
+                        .unwrap_or_else(|| String::from("recording control failed")),
+                ),
                 Err(_) => error.set(String::from("unexpected recording control response")),
             }
             busy.set(false);

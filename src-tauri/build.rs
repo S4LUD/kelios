@@ -1,4 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::{
+    fs::File,
+    io::{BufReader, Read},
+    path::{Path, PathBuf},
+};
 
 fn main() {
     println!("cargo:rerun-if-env-changed=KELIOS_FFMPEG");
@@ -9,13 +13,6 @@ fn main() {
 /// Materializes Tauri's platform-suffixed sidecar at build time. Distribution
 /// builds therefore package FFmpeg instead of depending on the end user's PATH.
 fn package_ffmpeg() {
-    let source = std::env::var_os("KELIOS_FFMPEG")
-        .map(PathBuf::from)
-        .or_else(find_ffmpeg_on_path)
-        .filter(|path| path.is_file())
-        .unwrap_or_else(|| {
-            panic!("FFmpeg is required for a production build; set KELIOS_FFMPEG to its executable path")
-        });
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let target = std::env::var("TARGET").expect("Cargo did not provide TARGET");
     let extension = if target.contains("windows") {
@@ -26,6 +23,21 @@ fn package_ffmpeg() {
     let destination = manifest
         .join("binaries")
         .join(format!("ffmpeg-{target}{extension}"));
+    println!("cargo:rerun-if-changed={}", destination.display());
+
+    let explicit_source = std::env::var_os("KELIOS_FFMPEG").map(PathBuf::from);
+    if explicit_source.is_none() && destination.is_file() {
+        // A preparation step may have placed a portable target-specific
+        // sidecar already. Never replace it with an unrelated FFmpeg from
+        // the build machine's PATH.
+        return;
+    }
+    let source = explicit_source
+        .or_else(find_ffmpeg_on_path)
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| {
+            panic!("FFmpeg is required for a production build; set KELIOS_FFMPEG to its executable path")
+        });
     copy_if_changed(&source, &destination);
 
     // Ship the upstream license next to app resources when the distribution
@@ -60,13 +72,7 @@ fn find_ffmpeg_on_path() -> Option<PathBuf> {
 }
 
 fn copy_if_changed(source: &Path, destination: &Path) {
-    let source_len = std::fs::metadata(source)
-        .unwrap_or_else(|err| panic!("could not inspect {}: {err}", source.display()))
-        .len();
-    if std::fs::metadata(destination)
-        .map(|metadata| metadata.len() == source_len)
-        .unwrap_or(false)
-    {
+    if files_equal(source, destination) {
         return;
     }
     std::fs::create_dir_all(destination.parent().unwrap())
@@ -78,4 +84,41 @@ fn copy_if_changed(source: &Path, destination: &Path) {
             destination.display()
         )
     });
+}
+
+fn files_equal(left: &Path, right: &Path) -> bool {
+    let Ok(left_metadata) = std::fs::metadata(left) else {
+        return false;
+    };
+    let Ok(right_metadata) = std::fs::metadata(right) else {
+        return false;
+    };
+    if left_metadata.len() != right_metadata.len() {
+        return false;
+    }
+
+    let Ok(left) = File::open(left) else {
+        return false;
+    };
+    let Ok(right) = File::open(right) else {
+        return false;
+    };
+    let mut left = BufReader::new(left);
+    let mut right = BufReader::new(right);
+    let mut left_buffer = [0_u8; 64 * 1024];
+    let mut right_buffer = [0_u8; 64 * 1024];
+    loop {
+        let Ok(left_read) = left.read(&mut left_buffer) else {
+            return false;
+        };
+        let Ok(right_read) = right.read(&mut right_buffer) else {
+            return false;
+        };
+        if left_read != right_read || left_buffer[..left_read] != right_buffer[..right_read] {
+            return false;
+        }
+        if left_read == 0 {
+            return true;
+        }
+    }
 }

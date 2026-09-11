@@ -1,0 +1,14 @@
+FFmpeg notice
+=============
+
+Kelios distributions for macOS include an FFmpeg 9.0.1 executable built from
+the unmodified official source release under the GNU Lesser General Public
+License, version 2.1 or later.
+
+Source: https://ffmpeg.org/releases/ffmpeg-9.0.1.tar.xz
+SHA-256: cf38e0e28c7e5605942c4a77755349b0145804a397af37eb1fb4c77cb237f635
+Build instructions:
+https://github.com/S4LUD/kelios/blob/main/scripts/prepare-macos-ffmpeg.sh
+
+The complete license text is distributed next to this notice as
+FFmpeg-LICENSE.txt.

@@ -14,13 +14,13 @@
 use std::{
     path::PathBuf,
     sync::{
-        atomic::{AtomicU64, Ordering},
         Arc,
+        atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
 
-use kelios_engine::{start, EngineConfig, ToggleSource};
+use kelios_engine::{EngineConfig, ToggleSource, start};
 use kelios_focus;
 
 fn main() -> anyhow::Result<()> {
@@ -123,8 +123,18 @@ fn main() -> anyhow::Result<()> {
         toggles,
     };
 
-    println!("Kelios M0 spike: {seconds}s @ {fps}fps → {}", out_dir.display());
-    println!("hotkeys: {}", if live { "F6/F7/Shift+F8 global hotkeys" } else { "scripted demo toggles" });
+    println!(
+        "Kelios M0 spike: {seconds}s @ {fps}fps → {}",
+        out_dir.display()
+    );
+    println!(
+        "hotkeys: {}",
+        if live {
+            "F6/F7/Shift+F8 global hotkeys"
+        } else {
+            "scripted demo toggles"
+        }
+    );
 
     let handle = start(config)?;
     let (w, h) = (0u64, 0u64); // source dims are logged by capture; stats printed below
@@ -147,7 +157,9 @@ fn main() -> anyhow::Result<()> {
                 printer_stats.frames_captured.load(Ordering::Relaxed),
                 printer_stats.frames_encoded.load(Ordering::Relaxed),
                 printer_stats.frames_dropped_capture.load(Ordering::Relaxed),
-                printer_stats.frames_dropped_transform.load(Ordering::Relaxed),
+                printer_stats
+                    .frames_dropped_transform
+                    .load(Ordering::Relaxed),
                 *printer_zoom.scale.lock().unwrap(),
                 printer_zoom.preset_id.lock().unwrap(),
             );
@@ -162,7 +174,10 @@ fn main() -> anyhow::Result<()> {
     let started = Instant::now();
     let output = handle.stop()?;
     println!();
-    println!("recording finalized in {:.1}s", started.elapsed().as_secs_f64());
+    println!(
+        "recording finalized in {:.1}s",
+        started.elapsed().as_secs_f64()
+    );
     println!("  output:   {}", output.output_path.display());
     println!("  frames:   {}", output.frames_written);
     println!("  backend:  {}", output.backend);

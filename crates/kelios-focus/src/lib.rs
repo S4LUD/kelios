@@ -126,12 +126,7 @@ pub fn crop_rect(source_w: f32, source_h: f32, focus: Vec2, scale: f32) -> CropR
 /// crop origin, scaled by `source / crop`. Returns coordinates that may lie
 /// outside `[0, source)` when the cursor is outside the current crop — the
 /// caller should skip drawing in that case.
-pub fn cursor_output_pos(
-    source_w: f32,
-    source_h: f32,
-    crop: CropRect,
-    cursor: Vec2,
-) -> Vec2 {
+pub fn cursor_output_pos(source_w: f32, source_h: f32, crop: CropRect, cursor: Vec2) -> Vec2 {
     let _ = source_h;
     let sx = source_w / crop.w.max(1.0);
     let sy = source_h / crop.h.max(1.0);
@@ -347,7 +342,10 @@ mod tests {
         #[test]
         fn zero_smoothing_locks_focus() {
             let focus = Vec2::new(500.0, 400.0);
-            let params = FollowParams { smoothing: 0.0, dead_zone_px: 0.0 };
+            let params = FollowParams {
+                smoothing: 0.0,
+                dead_zone_px: 0.0,
+            };
             let next = advance_follow(focus, Vec2::new(900.0, 700.0), params, 16.0);
             assert_eq!(next, focus);
         }
@@ -356,7 +354,10 @@ mod tests {
         fn full_smoothing_snaps_to_cursor() {
             let focus = Vec2::new(500.0, 400.0);
             let cursor = Vec2::new(900.0, 700.0);
-            let params = FollowParams { smoothing: 1.0, dead_zone_px: 0.0 };
+            let params = FollowParams {
+                smoothing: 1.0,
+                dead_zone_px: 0.0,
+            };
             let next = advance_follow(focus, cursor, params, 16.0);
             assert_eq!(next, cursor);
         }
@@ -374,9 +375,8 @@ mod tests {
             // Inside the dead zone: no movement. Through the band the step
             // grows smoothly (soft knee) instead of snapping to full speed.
             let focus = Vec2::new(0.0, 0.0);
-            let step_at = |cursor_x: f32| {
-                advance_follow(focus, Vec2::new(cursor_x, 0.0), PARAMS, 16.0).x
-            };
+            let step_at =
+                |cursor_x: f32| advance_follow(focus, Vec2::new(cursor_x, 0.0), PARAMS, 16.0).x;
             let inside = step_at(PARAMS.dead_zone_px - 1.0);
             let band_edge = step_at(PARAMS.dead_zone_px + 2.0);
             let mid_band = step_at(PARAMS.dead_zone_px * 3.0);
@@ -405,7 +405,10 @@ mod tests {
         fn frame_rate_independent_distance_after_1s() {
             // 60 steps of 16.6ms ≈ 1 step of 1000ms for exponential smoothing
             // (dead zone disabled so the comparison is exact).
-            let params = FollowParams { smoothing: 0.6, dead_zone_px: 0.0 };
+            let params = FollowParams {
+                smoothing: 0.6,
+                dead_zone_px: 0.0,
+            };
             let a = {
                 let mut f = Vec2::new(0.0, 0.0);
                 for _ in 0..60 {
@@ -424,13 +427,29 @@ mod tests {
         #[test]
         fn half_scale_centers_on_focus() {
             let r = crop_rect(1920.0, 1080.0, Vec2::new(960.0, 540.0), 2.0);
-            assert_eq!(r, CropRect { x: 480.0, y: 270.0, w: 960.0, h: 540.0 });
+            assert_eq!(
+                r,
+                CropRect {
+                    x: 480.0,
+                    y: 270.0,
+                    w: 960.0,
+                    h: 540.0
+                }
+            );
         }
 
         #[test]
         fn clamps_to_top_left_corner() {
             let r = crop_rect(1920.0, 1080.0, Vec2::new(0.0, 0.0), 2.0);
-            assert_eq!(r, CropRect { x: 0.0, y: 0.0, w: 960.0, h: 540.0 });
+            assert_eq!(
+                r,
+                CropRect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 960.0,
+                    h: 540.0
+                }
+            );
         }
 
         #[test]
@@ -443,7 +462,15 @@ mod tests {
         #[test]
         fn scale_below_one_means_full_frame() {
             let r = crop_rect(1920.0, 1080.0, Vec2::new(960.0, 540.0), 0.5);
-            assert_eq!(r, CropRect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 });
+            assert_eq!(
+                r,
+                CropRect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 1920.0,
+                    h: 1080.0
+                }
+            );
         }
 
         #[test]
@@ -490,7 +517,10 @@ mod tests {
         fn cursor_outside_crop_maps_outside_output() {
             let crop = crop_rect(1920.0, 1080.0, Vec2::new(480.0, 270.0), 2.0);
             let p = cursor_output_pos(1920.0, 1080.0, crop, Vec2::new(1800.0, 1000.0));
-            assert!(p.x > 1920.0 || p.y > 1080.0, "expected out-of-bounds: {p:?}");
+            assert!(
+                p.x > 1920.0 || p.y > 1080.0,
+                "expected out-of-bounds: {p:?}"
+            );
         }
     }
 

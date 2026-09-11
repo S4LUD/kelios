@@ -15,36 +15,36 @@ pub mod transform;
 use std::{
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::JoinHandle,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result};
-use crossbeam_channel::{bounded, Receiver, RecvTimeoutError, Sender};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded};
 use kelios_capture::{CaptureConfig, CursorSample};
 use kelios_encode::{EncodeConfig, EncodedFrame};
+use kelios_focus::{Curve, FollowParams, ZoomState, advance_follow, crop_rect, cursor_output_pos};
 use serde::Serialize;
-use kelios_focus::{advance_follow, crop_rect, cursor_output_pos, Curve, FollowParams, ZoomState};
 use tracing::info;
 
 /// Audio device listing/selection (surfaced for the settings UI).
-pub use kelios_audio::{list_devices, AudioDevice, VoiceProcessing};
+pub use kelios_audio::{AudioDevice, VoiceProcessing, list_devices};
+/// Camera device listing (surfaced for the settings UI).
+pub use kelios_cam::{CameraDevice, list_cameras};
 /// Native screen/window target discovery and validation for the shell.
 pub use kelios_capture::{
-    capture_source_thumbnail, list_capture_sources, resolve_capture_target, resolve_region_target,
-    CaptureSource, CaptureSourceKind, CaptureTarget,
+    CaptureSource, CaptureSourceKind, CaptureTarget, capture_source_thumbnail,
+    list_capture_sources, resolve_capture_target, resolve_region_target,
 };
-/// Camera device listing (surfaced for the settings UI).
-pub use kelios_cam::{list_cameras, CameraDevice};
 pub use kelios_encode::OutputFormat;
 /// PiP corner type (surfaced for the settings UI).
 pub use kelios_focus::PipCorner;
 
 /// Persistent microphone-meter API surfaced for the Tauri shell.
-pub use kelios_audio::{load_level as load_audio_level, shared_level, MicMeterHandle, SharedLevel};
+pub use kelios_audio::{MicMeterHandle, SharedLevel, load_level as load_audio_level, shared_level};
 
 pub fn spawn_mic_meter(device: Option<String>) -> Result<MicMeterHandle> {
     kelios_audio::spawn_mic_meter(device)
@@ -361,7 +361,9 @@ impl EngineHandle {
             });
         }
 
-        let project_dir = self.project_dir.context("separate-media project directory missing")?;
+        let project_dir = self
+            .project_dir
+            .context("separate-media project directory missing")?;
         let mut tracks = vec![manifest_track("screen", &screen.output_path, &project_dir)];
         if let Some(camera) = self.camera_track.take() {
             match camera.join() {
@@ -374,7 +376,11 @@ impl EngineHandle {
             }
         }
         for (kind, path) in &self.audio_tracks {
-            if path.metadata().map(|metadata| metadata.len() > 44).unwrap_or(false) {
+            if path
+                .metadata()
+                .map(|metadata| metadata.len() > 44)
+                .unwrap_or(false)
+            {
                 tracks.push(manifest_track(kind, path, &project_dir));
             }
         }
@@ -402,10 +408,18 @@ impl EngineHandle {
     }
 }
 
-fn manifest_track(kind: &'static str, path: &std::path::Path, root: &std::path::Path) -> ProjectTrack {
+fn manifest_track(
+    kind: &'static str,
+    path: &std::path::Path,
+    root: &std::path::Path,
+) -> ProjectTrack {
     ProjectTrack {
         kind,
-        file: path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/"),
+        file: path
+            .strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/"),
     }
 }
 
@@ -600,16 +614,18 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
             extra_joins.push(
                 std::thread::Builder::new()
                     .name("kelios-audio-stem-writer".into())
-                    .spawn(move || run_stem_writer(
-                        system_path,
-                        mic_path,
-                        write_system,
-                        write_mic,
-                        writer_mixer,
-                        writer_stop,
-                        writer_clock,
-                        writer_paused,
-                    ))
+                    .spawn(move || {
+                        run_stem_writer(
+                            system_path,
+                            mic_path,
+                            write_system,
+                            write_mic,
+                            writer_mixer,
+                            writer_stop,
+                            writer_clock,
+                            writer_paused,
+                        )
+                    })
                     .expect("failed to spawn audio stem writer thread"),
             );
             None
@@ -722,7 +738,11 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
     let transform_status_scale = zoom_status.scale.clone();
     let transform_cursor = capture.cursor.clone();
     let transform_clicks = capture.clicks.clone();
-    let transform_cam = if config.separate_media { None } else { cam_feed.clone() };
+    let transform_cam = if config.separate_media {
+        None
+    } else {
+        cam_feed.clone()
+    };
     let transform_stop = stop.clone();
     let transform_clock = clock.clone();
     let transform_paused = paused.clone();
@@ -915,7 +935,12 @@ fn spawn_camera_track(
                         kelios_cam::resize_bgra_frame(&latest, width, height)
                     };
                     if let Some(frame) = frame {
-                        if tx.send(EncodedFrame { data: frame.data.to_vec() }).is_err() {
+                        if tx
+                            .send(EncodedFrame {
+                                data: frame.data.to_vec(),
+                            })
+                            .is_err()
+                        {
                             return encoder.finalize().map(Some);
                         }
                     }
@@ -944,8 +969,16 @@ fn run_stem_writer(
     paused: Arc<AtomicBool>,
 ) {
     use std::io::Write;
-    let mut system_file = write_system.then(|| create_float_wav(&system_path)).transpose().ok().flatten();
-    let mut mic_file = write_mic.then(|| create_float_wav(&mic_path)).transpose().ok().flatten();
+    let mut system_file = write_system
+        .then(|| create_float_wav(&system_path))
+        .transpose()
+        .ok()
+        .flatten();
+    let mut mic_file = write_mic
+        .then(|| create_float_wav(&mic_path))
+        .transpose()
+        .ok()
+        .flatten();
     const BLOCK_FRAMES: usize = 960;
     const BLOCK_NANOS: u128 = 20_000_000;
     let mut blocks_written = 0u128;
@@ -984,8 +1017,8 @@ fn run_stem_writer(
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        let remaining = ((blocks_written + 1) * BLOCK_NANOS)
-            .saturating_sub(clock.elapsed().as_nanos());
+        let remaining =
+            ((blocks_written + 1) * BLOCK_NANOS).saturating_sub(clock.elapsed().as_nanos());
         std::thread::sleep(Duration::from_nanos(remaining.min(BLOCK_NANOS) as u64));
     }
     let received = mixer.lock().unwrap().received();
@@ -1133,8 +1166,8 @@ fn run_transform(
             }
             continue;
         }
-        let timeout = frame_duration(frames_emitted + 1, source_fps)
-            .saturating_sub(clock.elapsed());
+        let timeout =
+            frame_duration(frames_emitted + 1, source_fps).saturating_sub(clock.elapsed());
         match frame_rx.recv_timeout(timeout) {
             Ok(frame) => {
                 fresh_since_emit = true;
@@ -1244,7 +1277,13 @@ fn run_transform(
                     ),
                 };
                 transform::overlay_pip(
-                    &mut out, source.0, source.1, &cf.data, px as u32, py as u32, cf.width,
+                    &mut out,
+                    source.0,
+                    source.1,
+                    &cf.data,
+                    px as u32,
+                    py as u32,
+                    cf.width,
                     cf.height,
                     if feed.circle { cf.width / 2 } else { 16 },
                     3,

@@ -41,7 +41,7 @@ tab.
 
 On first use, macOS asks for Screen Recording, Camera, and Microphone
 permissions as the corresponding features are enabled. Usage descriptions and
-hardened-runtime entitlements are included in application bundles.
+hardened-runtime entitlements are included in signed production bundles.
 
 ## Requirements
 
@@ -96,6 +96,27 @@ target/release/bundle/msi/
 target/release/bundle/nsis/
 target/release/bundle/dmg/
 ```
+
+### Production macOS release
+
+The `Release macOS` GitHub Actions workflow builds separate Apple Silicon and
+Intel DMGs from a `v*` tag or a manual dispatch. It builds FFmpeg from pinned
+official source, rejects package-manager-linked sidecars, signs with the
+hardened runtime, submits to Apple for notarization, validates the staple and
+Gatekeeper assessment, and publishes both architectures for tagged releases.
+
+Configure the protected `production` GitHub environment with these secrets:
+
+- `APPLE_CERTIFICATE`: base64-encoded Developer ID Application `.p12`
+- `APPLE_CERTIFICATE_PASSWORD`: password used when exporting the `.p12`
+- `APPLE_ID`: Apple Developer account email
+- `APPLE_PASSWORD`: app-specific password for that Apple ID
+- `APPLE_TEAM_ID`: Apple Developer Team ID
+
+The tag must exactly match the configured application version. For example,
+version `0.1.0` must be released with tag `v0.1.0`. A release intentionally
+fails instead of emitting an unsigned or unnotarized customer artifact when
+any credential or verification is missing.
 
 ## Recordings
 

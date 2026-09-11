@@ -798,7 +798,16 @@ mod cursor_tests {
         let (w, h) = (640, 480);
         let count = |scale: f32| {
             let mut frame = gray_frame(w, h);
-            overlay_cursor(&mut frame, w, h, 100.0, 100.0, scale, 1.0, CursorKind::Arrow);
+            overlay_cursor(
+                &mut frame,
+                w,
+                h,
+                100.0,
+                100.0,
+                scale,
+                1.0,
+                CursorKind::Arrow,
+            );
             frame
                 .chunks_exact(4)
                 .filter(|px| is_white(px) || (px[0] < 0x40 && px[1] < 0x40 && px[2] < 0x40))

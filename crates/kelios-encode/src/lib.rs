@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use crossbeam_channel::Receiver;
 use tracing::{info, warn};
 
@@ -179,9 +179,20 @@ pub fn probe_backend() -> Backend {
         {
             let ok = ffmpeg_command()
                 .args([
-                    "-hide_banner", "-v", "error", "-f", "lavfi", "-i",
-                    "color=black:s=256x256:r=30:d=0.1", "-frames:v", "2",
-                    "-c:v", "h264_videotoolbox", "-f", "null", "-",
+                    "-hide_banner",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=black:s=256x256:r=30:d=0.1",
+                    "-frames:v",
+                    "2",
+                    "-c:v",
+                    "h264_videotoolbox",
+                    "-f",
+                    "null",
+                    "-",
                 ])
                 .output()
                 .map(|output| output.status.success())
@@ -198,9 +209,20 @@ pub fn probe_backend() -> Backend {
         ] {
             let ok = ffmpeg_command()
                 .args([
-                    "-hide_banner", "-v", "error", "-f", "lavfi", "-i",
-                    "color=black:s=256x256:r=30:d=0.1", "-frames:v", "2", "-c:v", codec,
-                    "-f", "null", "-",
+                    "-hide_banner",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=black:s=256x256:r=30:d=0.1",
+                    "-frames:v",
+                    "2",
+                    "-c:v",
+                    codec,
+                    "-f",
+                    "null",
+                    "-",
                 ])
                 .output()
                 .map(|output| output.status.success())
@@ -258,7 +280,11 @@ pub fn spawn_encoder(config: EncodeConfig, rx: Receiver<EncodedFrame>) -> Encode
             let _ = result_tx.send(result);
         })
         .expect("failed to spawn encoder thread");
-    EncoderHandle { result_rx, failure, join: Some(join) }
+    EncoderHandle {
+        result_rx,
+        failure,
+        join: Some(join),
+    }
 }
 
 fn run_encoder(config: &EncodeConfig, rx: Receiver<EncodedFrame>) -> Result<RecordingOutput> {
@@ -267,8 +293,12 @@ fn run_encoder(config: &EncodeConfig, rx: Receiver<EncodedFrame>) -> Result<Reco
     }
     std::fs::create_dir_all(&config.out_dir)
         .with_context(|| format!("create_dir_all {}", config.out_dir.display()))?;
-    let mkv_path = config.out_dir.join(format!("{}.mkv", config.recording_name));
-    let mp4_path = config.out_dir.join(format!("{}.mp4", config.recording_name));
+    let mkv_path = config
+        .out_dir
+        .join(format!("{}.mkv", config.recording_name));
+    let mp4_path = config
+        .out_dir
+        .join(format!("{}.mp4", config.recording_name));
     let backend = probe_backend();
 
     let mut args: Vec<String> = vec![
@@ -356,10 +386,14 @@ fn run_encoder(config: &EncodeConfig, rx: Receiver<EncodedFrame>) -> Result<Reco
     }
     args.extend(["-pix_fmt".into(), "yuv420p".into()]);
     args.extend([
-        "-colorspace".into(), "bt709".into(),
-        "-color_primaries".into(), "bt709".into(),
-        "-color_trc".into(), "bt709".into(),
-        "-color_range".into(), "tv".into(),
+        "-colorspace".into(),
+        "bt709".into(),
+        "-color_primaries".into(),
+        "bt709".into(),
+        "-color_trc".into(),
+        "bt709".into(),
+        "-color_range".into(),
+        "tv".into(),
     ]);
     // Write the same colour description into H.264 VUI, not only the
     // container metadata. Players can then render consistently after remux.
@@ -370,7 +404,10 @@ fn run_encoder(config: &EncodeConfig, rx: Receiver<EncodedFrame>) -> Result<Reco
     args.extend(["-g".into(), config.fps.saturating_mul(2).to_string()]);
     args.push(mkv_path.to_string_lossy().into_owned());
 
-    info!("spawning ffmpeg ({}): {}x{} @{}fps", backend, config.width, config.height, config.fps);
+    info!(
+        "spawning ffmpeg ({}): {}x{} @{}fps",
+        backend, config.width, config.height, config.fps
+    );
     let mut child = ffmpeg_command()
         .args(&args)
         .stdin(Stdio::piped())
@@ -468,7 +505,9 @@ fn run_encoder(config: &EncodeConfig, rx: Receiver<EncodedFrame>) -> Result<Reco
         }
         OutputFormat::Mkv => {
             if let Some(pcm) = audio_pcm {
-                let tmp = config.out_dir.join(format!("{}.mux.mkv", config.recording_name));
+                let tmp = config
+                    .out_dir
+                    .join(format!("{}.mux.mkv", config.recording_name));
                 match mux_audio(&mkv_path, &pcm, &tmp, false) {
                     Ok(()) => {
                         remove_intermediate(&mkv_path);
@@ -527,7 +566,10 @@ fn validate_output(path: &Path) -> Result<()> {
         _ => false,
     };
     if !valid {
-        bail!("final recording has an invalid container header: {}", path.display());
+        bail!(
+            "final recording has an invalid container header: {}",
+            path.display()
+        );
     }
     Ok(())
 }
@@ -596,11 +638,17 @@ fn mux_audio(video_in: &Path, pcm: &Path, out: &Path, faststart: bool) -> Result
     if faststart {
         cmd.arg("-movflags").arg("+faststart");
     }
-    let out = cmd.arg(out).output().context("failed to spawn ffmpeg for audio mux")?;
+    let out = cmd
+        .arg(out)
+        .output()
+        .context("failed to spawn ffmpeg for audio mux")?;
     if out.status.success() {
         Ok(())
     } else {
-        bail!("audio mux failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+        bail!(
+            "audio mux failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
     }
 }
 

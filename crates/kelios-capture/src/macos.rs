@@ -18,6 +18,7 @@ use crossbeam_channel::{Receiver, Sender, TrySendError};
 type CGDirectDisplayID = u32;
 type CGError = i32;
 type CGImageRef = *const c_void;
+type CGDisplayModeRef = *const c_void;
 type CGDataProviderRef = *const c_void;
 type CGEventRef = *const c_void;
 type CFDataRef = *const c_void;
@@ -54,6 +55,8 @@ unsafe extern "C" {
     fn CGMainDisplayID() -> CGDirectDisplayID;
     fn CGDisplayBounds(display: CGDirectDisplayID) -> CGRect;
     fn CGDisplayCreateImage(display: CGDirectDisplayID) -> CGImageRef;
+    fn CGDisplayCopyDisplayMode(display: CGDirectDisplayID) -> CGDisplayModeRef;
+    fn CGDisplayModeGetRefreshRate(mode: CGDisplayModeRef) -> f64;
     fn CGImageGetWidth(image: CGImageRef) -> usize;
     fn CGImageGetHeight(image: CGImageRef) -> usize;
     fn CGImageGetBytesPerRow(image: CGImageRef) -> usize;
@@ -683,10 +686,48 @@ pub fn capture_source_thumbnail(
 }
 
 pub fn primary_refresh_hz() -> Option<u32> {
-    Some(60)
+    display_refresh_hz(unsafe { CGMainDisplayID() }).or(Some(60))
 }
-pub fn target_refresh_hz(_target: &CaptureTarget) -> Option<u32> {
-    primary_refresh_hz()
+
+pub fn target_refresh_hz(target: &CaptureTarget) -> Option<u32> {
+    let id = match target {
+        CaptureTarget::PrimaryDisplay => unsafe { CGMainDisplayID() },
+        CaptureTarget::Display { handle, .. }
+        | CaptureTarget::Region {
+            display_handle: handle,
+            ..
+        } => *handle as CGDirectDisplayID,
+        CaptureTarget::Window { bounds, .. } => display_for_rect(*bounds)?,
+    };
+    display_refresh_hz(id).or(Some(60))
+}
+
+fn display_refresh_hz(id: CGDirectDisplayID) -> Option<u32> {
+    let mode = unsafe { CGDisplayCopyDisplayMode(id) };
+    if mode.is_null() {
+        return None;
+    }
+    let refresh_rate = unsafe { CGDisplayModeGetRefreshRate(mode) };
+    unsafe { CFRelease(mode) };
+    rounded_refresh_hz(refresh_rate)
+}
+
+fn rounded_refresh_hz(refresh_rate: f64) -> Option<u32> {
+    (refresh_rate.is_finite() && (1.0..=240.0).contains(&refresh_rate))
+        .then(|| refresh_rate.round() as u32)
+}
+
+fn display_for_rect(rect: CaptureRect) -> Option<CGDirectDisplayID> {
+    active_displays().into_iter().max_by_key(|id| {
+        let display = display_bounds(*id);
+        let left = i64::from(rect.x).max(i64::from(display.x));
+        let top = i64::from(rect.y).max(i64::from(display.y));
+        let right = (i64::from(rect.x) + i64::from(rect.width))
+            .min(i64::from(display.x) + i64::from(display.width));
+        let bottom = (i64::from(rect.y) + i64::from(rect.height))
+            .min(i64::from(display.y) + i64::from(display.height));
+        right.saturating_sub(left) as u64 * bottom.saturating_sub(top) as u64
+    })
 }
 
 #[cfg(test)]
@@ -728,5 +769,14 @@ mod tests {
             display_pixel_crop(&target, RETINA_DISPLAY, 3456, 2234).unwrap(),
             (200, 150, 1280, 720)
         );
+    }
+
+    #[test]
+    fn refresh_rates_are_rounded_and_validated() {
+        assert_eq!(rounded_refresh_hz(59.94), Some(60));
+        assert_eq!(rounded_refresh_hz(120.0), Some(120));
+        assert_eq!(rounded_refresh_hz(0.0), None);
+        assert_eq!(rounded_refresh_hz(f64::NAN), None);
+        assert_eq!(rounded_refresh_hz(300.0), None);
     }
 }
