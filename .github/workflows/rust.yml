@@ -17,7 +17,7 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Cache
         uses: actions/cache@v5.1.0
@@ -38,17 +38,3 @@ jobs:
 
       - name: Run tests
         run: cargo test --locked --verbose
-
-      - name: Upload a Build Artifact
-        uses: actions/upload-artifact@v7.0.1
-        with:
-          # Artifact name
-          name: kelios-debug-${{ runner.os }}-${{ runner.arch }}
-          # A file, directory or wildcard pattern describing what to upload
-          path: target/debug/
-          # Behavior when no files are found: warn | error | ignore
-          if-no-files-found: warn # optional, default is warn
-          # Days before expiry: 1-90 (0 = repository default)
-          retention-days: 7 # optional
-          # Zlib level 0-9 (0 = no compression, 6 = default, 9 = best)
-          compression-level: 6 # optional, default is 6
