@@ -20,6 +20,8 @@ use anyhow::{Context, Result, bail};
 use crossbeam_channel::Receiver;
 use tracing::{info, warn};
 
+use kelios_project::{AudioWaveform, DEFAULT_WAVEFORM_POINTS_PER_SECOND, WaveformPeak};
+
 /// Windows creation flag that keeps the ffmpeg console window from flashing
 /// over the UI (the encoder is spawned from a windowed app).
 #[cfg(windows)]
@@ -66,6 +68,225 @@ fn ffmpeg_path() -> PathBuf {
         }
     }
     PathBuf::from("ffmpeg")
+}
+
+/// Lightweight metadata needed when an existing combined recording is opened
+/// in the editor. This intentionally uses the packaged FFmpeg rather than
+/// introducing a second native media dependency.
+#[derive(Debug, Clone, Copy)]
+pub struct MediaProbe {
+    pub duration_s: f64,
+    pub fps: u32,
+    pub has_audio: bool,
+}
+
+pub fn probe_media(path: &Path) -> Result<MediaProbe> {
+    let output = ffmpeg_command()
+        .args(["-hide_banner", "-nostdin", "-i"])
+        .arg(path)
+        .output()
+        .with_context(|| format!("failed to inspect {}", path.display()))?;
+    let description = String::from_utf8_lossy(&output.stderr);
+    let duration_s = parse_ffmpeg_duration(&description)
+        .with_context(|| format!("could not determine duration for {}", path.display()))?;
+    let fps = parse_ffmpeg_fps(&description).unwrap_or(30).clamp(1, 240);
+    Ok(MediaProbe {
+        duration_s,
+        fps,
+        has_audio: description.lines().any(|line| line.contains("Audio:")),
+    })
+}
+
+/// Creates a browser-friendly still image for editor project cards.
+///
+/// The WebView cannot reliably seek every container/codec Kelios records
+/// (notably MKV), so thumbnails are decoded by the same packaged FFmpeg used
+/// by the recording pipeline. The temporary file prevents a failed decode
+/// from leaving a corrupt cache entry behind.
+pub fn generate_media_thumbnail(source: &Path, destination: &Path) -> Result<()> {
+    let parent = destination
+        .parent()
+        .context("thumbnail destination has no parent directory")?;
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("failed to create thumbnail cache at {}", parent.display()))?;
+
+    let temporary = destination.with_extension(format!("{}.tmp.jpg", std::process::id()));
+    let _ = std::fs::remove_file(&temporary);
+
+    let render = |seek: Option<&str>| -> Result<()> {
+        let mut command = ffmpeg_command();
+        command.args(["-hide_banner", "-v", "error", "-nostdin", "-y"]);
+        if let Some(timestamp) = seek {
+            command.args(["-ss", timestamp]);
+        }
+        let output = command
+            .arg("-i")
+            .arg(source)
+            .args([
+                "-map",
+                "0:v:0",
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale=640:-2:force_original_aspect_ratio=decrease",
+                "-q:v",
+                "3",
+                "-update",
+                "1",
+            ])
+            .arg(&temporary)
+            .output()
+            .with_context(|| format!("failed to decode thumbnail for {}", source.display()))?;
+        if !output.status.success() {
+            bail!(
+                "FFmpeg could not decode thumbnail for {}: {}",
+                source.display(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        let valid = temporary
+            .metadata()
+            .map(|metadata| metadata.len() > 0)
+            .unwrap_or(false);
+        if !valid {
+            bail!(
+                "FFmpeg produced an empty thumbnail for {}",
+                source.display()
+            );
+        }
+        Ok(())
+    };
+
+    // A short seek avoids the initial black frame common to capture sessions.
+    // Very short clips fall back to their first decodable frame.
+    if render(Some("0.5")).is_err() {
+        let _ = std::fs::remove_file(&temporary);
+        if let Err(error) = render(None) {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(error);
+        }
+    }
+
+    if destination.exists() {
+        std::fs::remove_file(destination).with_context(|| {
+            format!(
+                "failed to replace stale thumbnail {}",
+                destination.display()
+            )
+        })?;
+    }
+    std::fs::rename(&temporary, destination)
+        .with_context(|| format!("failed to publish thumbnail {}", destination.display()))?;
+    Ok(())
+}
+
+/// Decodes only the first embedded audio stream to a small mono stream and
+/// produces a bounded peak envelope. The full recording is never held in
+/// memory and no temporary decoded file is created.
+pub fn summarize_media_audio(path: &Path) -> Result<Option<AudioWaveform>> {
+    const SAMPLE_RATE: usize = 8_000;
+    const MAX_POINTS: usize = 200_000;
+    let duration_s = probe_media(path)
+        .map(|probe| probe.duration_s)
+        .unwrap_or(0.0);
+    let points_per_second = if duration_s > 0.0 {
+        (MAX_POINTS as f64 / duration_s)
+            .floor()
+            .clamp(1.0, DEFAULT_WAVEFORM_POINTS_PER_SECOND as f64) as u32
+    } else {
+        DEFAULT_WAVEFORM_POINTS_PER_SECOND
+    };
+    let samples_per_point = SAMPLE_RATE / points_per_second as usize;
+    let mut child = ffmpeg_command()
+        .args(["-v", "error", "-nostdin", "-i"])
+        .arg(path)
+        .args([
+            "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "8000", "-f", "f32le", "pipe:1",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("failed to decode audio from {}", path.display()))?;
+    let stderr = drain_stderr(child.stderr.take());
+    let mut stdout = child
+        .stdout
+        .take()
+        .context("FFmpeg audio pipe is unavailable")?;
+    let mut bytes = [0u8; 16 * 1024];
+    let mut carry = Vec::with_capacity(3);
+    let mut peaks = Vec::new();
+    let mut point_min = 1.0f32;
+    let mut point_max = -1.0f32;
+    let mut point_samples = 0usize;
+
+    loop {
+        let read = stdout
+            .read(&mut bytes)
+            .context("failed to read decoded audio")?;
+        if read == 0 {
+            break;
+        }
+        carry.extend_from_slice(&bytes[..read]);
+        let complete = carry.len() / 4 * 4;
+        for sample in carry[..complete].chunks_exact(4) {
+            let value = f32::from_le_bytes(sample.try_into().unwrap()).clamp(-1.0, 1.0);
+            point_min = point_min.min(value);
+            point_max = point_max.max(value);
+            point_samples += 1;
+            if point_samples == samples_per_point {
+                if peaks.len() < MAX_POINTS {
+                    peaks.push(WaveformPeak(
+                        (point_min * i16::MAX as f32).round() as i16,
+                        (point_max * i16::MAX as f32).round() as i16,
+                    ));
+                }
+                point_min = 1.0;
+                point_max = -1.0;
+                point_samples = 0;
+            }
+        }
+        carry.drain(..complete);
+    }
+    if point_samples > 0 && peaks.len() < MAX_POINTS {
+        peaks.push(WaveformPeak(
+            (point_min * i16::MAX as f32).round() as i16,
+            (point_max * i16::MAX as f32).round() as i16,
+        ));
+    }
+    let status = child.wait().context("failed to finish audio analysis")?;
+    if !status.success() {
+        let error = stderr_text(&stderr);
+        if error.contains("matches no streams") || error.contains("does not contain any stream") {
+            return Ok(None);
+        }
+        anyhow::bail!("FFmpeg audio analysis failed: {error}");
+    }
+    Ok((!peaks.is_empty()).then_some(AudioWaveform {
+        points_per_second,
+        peaks,
+    }))
+}
+
+fn parse_ffmpeg_duration(description: &str) -> Option<f64> {
+    let value = description.split("Duration:").nth(1)?.trim_start();
+    let timestamp = value.split(',').next()?;
+    let mut fields = timestamp.split(':');
+    let hours: f64 = fields.next()?.trim().parse().ok()?;
+    let minutes: f64 = fields.next()?.trim().parse().ok()?;
+    let seconds: f64 = fields.next()?.trim().parse().ok()?;
+    let total = hours * 3600.0 + minutes * 60.0 + seconds;
+    total.is_finite().then_some(total)
+}
+
+fn parse_ffmpeg_fps(description: &str) -> Option<u32> {
+    description.lines().find_map(|line| {
+        if !line.contains("Video:") {
+            return None;
+        }
+        let before_fps = line.split(" fps").next()?;
+        let value = before_fps.rsplit_once(',')?.1.trim();
+        value.parse::<f64>().ok().map(|fps| fps.round() as u32)
+    })
 }
 
 /// Hardware/software encoder chosen for a recording.
@@ -721,4 +942,16 @@ fn drain_stderr(stderr: Option<std::process::ChildStderr>) -> Arc<std::sync::Mut
 
 fn stderr_text(tail: &Arc<std::sync::Mutex<Vec<u8>>>) -> String {
     String::from_utf8_lossy(&tail.lock().unwrap()).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_ffmpeg_recording_metadata() {
+        let description = "Duration: 01:02:03.50, start: 0.000000, bitrate: 1000 kb/s\n  Stream #0:0: Video: h264, yuv420p, 1920x1080, 59.94 fps, 60 tbr\n  Stream #0:1: Audio: aac, 48000 Hz";
+        assert_eq!(parse_ffmpeg_duration(description), Some(3_723.5));
+        assert_eq!(parse_ffmpeg_fps(description), Some(60));
+    }
 }

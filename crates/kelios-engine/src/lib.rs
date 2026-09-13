@@ -27,7 +27,9 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded};
 use kelios_capture::{CaptureConfig, CursorSample};
 use kelios_encode::{EncodeConfig, EncodedFrame};
 use kelios_focus::{Curve, FollowParams, ZoomState, advance_follow, crop_rect, cursor_output_pos};
-use serde::Serialize;
+use kelios_project::{
+    DEFAULT_WAVEFORM_POINTS_PER_SECOND, ProjectManifest, TrackKind, summarize_float_wav,
+};
 use tracing::info;
 
 /// Audio device listing/selection (surfaced for the settings UI).
@@ -48,6 +50,10 @@ pub use kelios_audio::{MicMeterHandle, SharedLevel, load_level as load_audio_lev
 
 pub fn spawn_mic_meter(device: Option<String>) -> Result<MicMeterHandle> {
     kelios_audio::spawn_mic_meter(device)
+}
+
+pub fn spawn_system_meter(device: Option<String>) -> Result<MicMeterHandle> {
+    kelios_audio::spawn_system_meter(device)
 }
 
 /// Webcam PiP configuration.
@@ -122,6 +128,10 @@ pub struct EngineConfig {
     pub audio_mic: bool,
     /// Capture desktop (loopback) audio.
     pub audio_system: bool,
+    /// System-audio input gain, where 1.0 is unity.
+    pub audio_system_gain: f32,
+    /// Microphone input gain, where 1.0 is unity.
+    pub audio_mic_gain: f32,
     /// Explicit mic endpoint ID (`None` = Windows default).
     pub audio_mic_device: Option<String>,
     /// Explicit system endpoint ID (`None` = Windows default).
@@ -158,20 +168,7 @@ pub struct RecordingOutput {
     pub has_audio: bool,
     pub separate_media: bool,
     pub track_count: usize,
-}
-
-#[derive(Debug, Serialize)]
-struct ProjectManifest {
-    version: u32,
-    duration_seconds: f64,
-    fps: u32,
-    tracks: Vec<ProjectTrack>,
-}
-
-#[derive(Debug, Serialize)]
-struct ProjectTrack {
-    kind: &'static str,
-    file: String,
+    pub project: ProjectManifest,
 }
 
 pub fn recommended_fps_for_target(target: &CaptureTarget) -> u32 {
@@ -192,6 +189,18 @@ pub struct EngineStats {
     /// change-driven; the output must stay constant-fps).
     pub frames_duplicated: Arc<AtomicU64>,
 }
+
+/// Latest composited recording frame for the capture-excluded monitor window.
+/// Pixels are RGBA so the WebView can upload them directly to a canvas.
+#[derive(Clone)]
+pub struct RecordingPreviewFrame {
+    pub data: Arc<[u8]>,
+    pub width: u32,
+    pub height: u32,
+    pub sequence: u64,
+}
+
+pub type RecordingPreviewSlot = Arc<Mutex<Option<RecordingPreviewFrame>>>;
 
 /// Live zoom status for UI / status reporting.
 #[derive(Clone)]
@@ -272,8 +281,12 @@ pub struct EngineHandle {
     pub zoom: ZoomStatus,
     /// Live level from the recorder's existing microphone stream.
     pub mic_level: SharedLevel,
+    /// Live level from the recorder's existing system-audio stream.
+    pub system_level: SharedLevel,
     /// Effective output rate after encoder capability fallback.
     pub fps: u32,
+    /// Downscaled, throttled copy of the exact frame sent to the encoder.
+    pub preview: RecordingPreviewSlot,
     pub epoch: Instant,
     clock: MediaClock,
     paused: Arc<AtomicBool>,
@@ -283,7 +296,7 @@ pub struct EngineHandle {
     camera_track: Option<JoinHandle<Result<Option<kelios_encode::RecordingOutput>>>>,
     separate_media: bool,
     project_dir: Option<PathBuf>,
-    audio_tracks: Vec<(&'static str, PathBuf)>,
+    audio_tracks: Vec<(TrackKind, PathBuf)>,
     toggles: Option<ToggleControl>,
     stop: Arc<AtomicBool>,
     joins: Vec<JoinHandle<()>>,
@@ -348,6 +361,47 @@ impl EngineHandle {
             .finalize()
             .map_err(|encoder_error| capture_error.or(pipeline_error).unwrap_or(encoder_error))?;
         if !self.separate_media {
+            let project_root = screen
+                .output_path
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."));
+            let project_id = screen
+                .output_path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .unwrap_or("kelios-recording");
+            let mut project = ProjectManifest::new(project_id, screen.duration_s, screen.fps);
+            add_manifest_track(
+                &mut project,
+                TrackKind::Screen,
+                &screen.output_path,
+                project_root,
+            )?;
+            if screen.has_audio {
+                let waveform = match kelios_encode::summarize_media_audio(&screen.output_path) {
+                    Ok(waveform) => waveform,
+                    Err(error) => {
+                        tracing::warn!("could not generate combined audio waveform: {error:#}");
+                        None
+                    }
+                };
+                let relative =
+                    screen
+                        .output_path
+                        .strip_prefix(project_root)
+                        .with_context(|| {
+                            format!(
+                                "recording {} is outside its media directory {}",
+                                screen.output_path.display(),
+                                project_root.display()
+                            )
+                        })?;
+                project.add_embedded_audio_track(
+                    relative.to_string_lossy().replace('\\', "/"),
+                    waveform,
+                );
+            }
+            project.validate().context("generated project is invalid")?;
             return Ok(RecordingOutput {
                 output_path: screen.output_path,
                 format: screen.format,
@@ -357,42 +411,60 @@ impl EngineHandle {
                 duration_s: screen.duration_s,
                 has_audio: screen.has_audio,
                 separate_media: false,
-                track_count: 1,
+                track_count: project.tracks.len(),
+                project,
             });
         }
 
         let project_dir = self
             .project_dir
             .context("separate-media project directory missing")?;
-        let mut tracks = vec![manifest_track("screen", &screen.output_path, &project_dir)];
+        let project_id = project_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("kelios-project");
+        let mut manifest = ProjectManifest::new(project_id, screen.duration_s, screen.fps);
+        add_manifest_track(
+            &mut manifest,
+            TrackKind::Screen,
+            &screen.output_path,
+            &project_dir,
+        )?;
         if let Some(camera) = self.camera_track.take() {
             match camera.join() {
                 Ok(Ok(Some(output))) => {
-                    tracks.push(manifest_track("camera", &output.output_path, &project_dir));
+                    add_manifest_track(
+                        &mut manifest,
+                        TrackKind::Camera,
+                        &output.output_path,
+                        &project_dir,
+                    )?;
                 }
                 Ok(Ok(None)) => info!("camera track omitted because no camera frame arrived"),
                 Ok(Err(err)) => tracing::warn!("camera track could not be finalized: {err:#}"),
                 Err(_) => tracing::warn!("camera track thread panicked"),
             }
         }
-        for (kind, path) in &self.audio_tracks {
+        for &(kind, ref path) in &self.audio_tracks {
             if path
                 .metadata()
                 .map(|metadata| metadata.len() > 44)
                 .unwrap_or(false)
             {
-                tracks.push(manifest_track(kind, path, &project_dir));
+                add_manifest_track(&mut manifest, kind, path, &project_dir)?;
             }
         }
+        manifest
+            .validate()
+            .context("generated project is invalid")?;
         let manifest_path = project_dir.join("project.json");
-        let manifest = ProjectManifest {
-            version: 1,
-            duration_seconds: screen.duration_s,
-            fps: screen.fps,
-            tracks,
-        };
-        let temporary = project_dir.join("project.json.tmp");
-        std::fs::write(&temporary, serde_json::to_vec_pretty(&manifest)?)?;
+        let temporary = project_dir.join(format!("project.json.{}.tmp", std::process::id()));
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
+        let mut manifest_file = std::fs::File::create(&temporary)
+            .with_context(|| format!("create {}", temporary.display()))?;
+        std::io::Write::write_all(&mut manifest_file, &manifest_bytes)?;
+        manifest_file.sync_all()?;
+        drop(manifest_file);
         std::fs::rename(&temporary, &manifest_path)?;
         Ok(RecordingOutput {
             output_path: project_dir,
@@ -404,23 +476,40 @@ impl EngineHandle {
             has_audio: self.audio_tracks.iter().any(|(_, path)| path.exists()),
             separate_media: true,
             track_count: manifest.tracks.len(),
+            project: manifest,
         })
     }
 }
 
-fn manifest_track(
-    kind: &'static str,
+fn add_manifest_track(
+    manifest: &mut ProjectManifest,
+    kind: TrackKind,
     path: &std::path::Path,
     root: &std::path::Path,
-) -> ProjectTrack {
-    ProjectTrack {
-        kind,
-        file: path
-            .strip_prefix(root)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .replace('\\', "/"),
+) -> Result<()> {
+    let relative = path.strip_prefix(root).with_context(|| {
+        format!(
+            "track asset {} is outside project directory {}",
+            path.display(),
+            root.display()
+        )
+    })?;
+    manifest.add_recording_track(kind, relative.to_string_lossy().replace('\\', "/"));
+    if matches!(kind, TrackKind::Microphone | TrackKind::SystemAudio) {
+        match std::fs::File::open(path).and_then(|file| {
+            let mut reader = std::io::BufReader::new(file);
+            summarize_float_wav(&mut reader, DEFAULT_WAVEFORM_POINTS_PER_SECOND)
+                .map_err(std::io::Error::other)
+        }) {
+            Ok(waveform) => manifest.set_track_waveform(kind, waveform),
+            Err(error) => tracing::warn!(
+                "could not generate {} waveform for {}: {error}",
+                kind.display_name(),
+                path.display()
+            ),
+        }
     }
+    Ok(())
 }
 
 /// Starts a recording pipeline for the selected display, window, or region.
@@ -501,6 +590,7 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
         scale: Arc::new(Mutex::new(1.0)),
         preset_id: Arc::new(Mutex::new(String::from("-"))),
     };
+    let recording_preview: RecordingPreviewSlot = Arc::new(Mutex::new(None));
 
     // Toggle source: global hotkeys or a scripted demo schedule.
     let (toggle_tx, toggle_rx) = bounded::<kelios_hotkeys::HotkeyEvent>(16);
@@ -579,12 +669,12 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
     // device packets become silence, keeping audio locked to the video clock.
     let mut extra_joins: Vec<JoinHandle<()>> = Vec::new();
     let mic_level = kelios_audio::shared_level();
+    let system_level = kelios_audio::shared_level();
     let mut audio_tracks = Vec::new();
     let audio_pcm: Option<PathBuf> = if config.audio_mic || config.audio_system {
-        let mixer = Arc::new(Mutex::new(kelios_audio::Mixer::new(
-            config.audio_system,
-            config.audio_mic,
-        )));
+        let mut audio_mixer = kelios_audio::Mixer::new(config.audio_system, config.audio_mic);
+        audio_mixer.set_input_gains(config.audio_system_gain, config.audio_mic_gain);
+        let mixer = Arc::new(Mutex::new(audio_mixer));
         extra_joins.extend(kelios_audio::spawn_audio_capture(
             kelios_audio::AudioSources {
                 system: config.audio_system,
@@ -597,15 +687,16 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
             stop.clone(),
             paused.clone(),
             mic_level.clone(),
+            system_level.clone(),
         ));
         if config.separate_media {
             let system_path = recording_out_dir.join("system-audio.wav");
             let mic_path = recording_out_dir.join("microphone.wav");
             if config.audio_system {
-                audio_tracks.push(("system_audio", system_path.clone()));
+                audio_tracks.push((TrackKind::SystemAudio, system_path.clone()));
             }
             if config.audio_mic {
-                audio_tracks.push(("microphone", mic_path.clone()));
+                audio_tracks.push((TrackKind::Microphone, mic_path.clone()));
             }
             let (writer_mixer, writer_stop, writer_clock, writer_paused) =
                 (mixer.clone(), stop.clone(), clock.clone(), paused.clone());
@@ -748,6 +839,7 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
     let transform_paused = paused.clone();
     let pipeline_failure = Arc::new(Mutex::new(None));
     let transform_failure = pipeline_failure.clone();
+    let transform_preview = recording_preview.clone();
     let transform_follow = FollowParams {
         smoothing: config.follow_smoothing,
         dead_zone_px: config.dead_zone_px,
@@ -770,6 +862,7 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
                 transform_follow,
                 source,
                 fps,
+                transform_preview,
             );
             // Transform failures are logged; the encoder still gets a clean
             // channel close so the recording finalizes with what was made.
@@ -786,7 +879,9 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
         stats: engine_stats,
         zoom: zoom_status,
         mic_level,
+        system_level,
         fps,
+        preview: recording_preview,
         epoch,
         clock,
         paused,
@@ -1135,6 +1230,7 @@ fn run_transform(
     follow: FollowParams,
     source: (u32, u32),
     source_fps: u32,
+    preview: RecordingPreviewSlot,
 ) -> Result<()> {
     let mut transformer = transform::WgpuTransformer::new(source.0, source.1)?;
     let (src_w, src_h) = (source.0 as f32, source.1 as f32);
@@ -1152,6 +1248,8 @@ fn run_transform(
     let mut frames_emitted = 0u64;
     let mut fresh_since_emit = false;
     let mut source_disconnected = false;
+    let mut preview_sequence = 0u64;
+    let mut last_preview_ms = 0u64;
 
     loop {
         if paused.load(Ordering::Acquire) {
@@ -1335,6 +1433,17 @@ fn run_transform(
                 now.saturating_sub(e.pressed_ms) as f32 / transform::RIPPLE_DURATION_MS as f32;
             transform::overlay_ripple(&mut out, source.0, source.1, rp.x, rp.y, progress);
         }
+        // Monitoring is deliberately capped independently from recording.
+        // This keeps binary IPC and canvas uploads bounded while displaying
+        // the exact composited frame that is about to enter the encoder.
+        if preview_sequence == 0 || now.saturating_sub(last_preview_ms) >= 83 {
+            preview_sequence = preview_sequence.wrapping_add(1);
+            if let Some(frame) = make_recording_preview(&out, source.0, source.1, preview_sequence)
+            {
+                *preview.lock().unwrap_or_else(|value| value.into_inner()) = Some(frame);
+                last_preview_ms = now;
+            }
+        }
         for slot in 0..emit_count {
             let data = if slot + 1 == emit_count {
                 std::mem::take(&mut out)
@@ -1367,6 +1476,51 @@ fn run_transform(
     Ok(())
 }
 
+fn make_recording_preview(
+    bgra: &[u8],
+    source_width: u32,
+    source_height: u32,
+    sequence: u64,
+) -> Option<RecordingPreviewFrame> {
+    const MAX_WIDTH: u32 = 1280;
+    const MAX_HEIGHT: u32 = 720;
+    let expected_len = usize::try_from(source_width)
+        .ok()?
+        .checked_mul(usize::try_from(source_height).ok()?)?
+        .checked_mul(4)?;
+    if source_width == 0 || source_height == 0 || bgra.len() != expected_len {
+        return None;
+    }
+    let scale = (MAX_WIDTH as f64 / source_width as f64)
+        .min(MAX_HEIGHT as f64 / source_height as f64)
+        .min(1.0);
+    let width = (source_width as f64 * scale).round().max(1.0) as u32;
+    let height = (source_height as f64 * scale).round().max(1.0) as u32;
+    let mut rgba = vec![0u8; width as usize * height as usize * 4];
+    let source_columns = (0..width)
+        .map(|x| (u64::from(x) * u64::from(source_width) / u64::from(width)) as usize * 4)
+        .collect::<Vec<_>>();
+    for y in 0..height {
+        let source_y = (u64::from(y) * u64::from(source_height) / u64::from(height)) as usize;
+        let source_row = source_y * source_width as usize * 4;
+        let destination_row = y as usize * width as usize * 4;
+        for (x, source_column) in source_columns.iter().copied().enumerate() {
+            let source_index = source_row + source_column;
+            let destination_index = destination_row + x * 4;
+            rgba[destination_index] = bgra[source_index + 2];
+            rgba[destination_index + 1] = bgra[source_index + 1];
+            rgba[destination_index + 2] = bgra[source_index];
+            rgba[destination_index + 3] = bgra[source_index + 3];
+        }
+    }
+    Some(RecordingPreviewFrame {
+        data: Arc::from(rgba),
+        width,
+        height,
+        sequence,
+    })
+}
+
 #[cfg(test)]
 mod pacing_tests {
     use super::*;
@@ -1377,6 +1531,19 @@ mod pacing_tests {
         assert_eq!(frame_count_for_duration(Duration::from_secs(1), 60), 60);
         assert_eq!(frame_count_for_duration(Duration::from_secs(1), 144), 144);
         assert_eq!(frame_count_for_duration(Duration::from_millis(500), 75), 37);
+    }
+
+    #[test]
+    fn recording_preview_converts_bgra_to_rgba() {
+        let frame = make_recording_preview(&[1, 2, 3, 255, 4, 5, 6, 128], 2, 1, 7).unwrap();
+        assert_eq!((frame.width, frame.height, frame.sequence), (2, 1, 7));
+        assert_eq!(&*frame.data, &[3, 2, 1, 255, 6, 5, 4, 128]);
+    }
+
+    #[test]
+    fn recording_preview_rejects_malformed_frames() {
+        assert!(make_recording_preview(&[0; 7], 2, 1, 1).is_none());
+        assert!(make_recording_preview(&[], 0, 0, 1).is_none());
     }
 
     #[test]

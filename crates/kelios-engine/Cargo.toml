@@ -10,6 +10,7 @@ kelios-encode = { path = "../kelios-encode" }
 kelios-hotkeys = { path = "../kelios-hotkeys" }
 kelios-audio = { path = "../kelios-audio" }
 kelios-cam = { path = "../kelios-cam" }
+kelios-project = { path = "../kelios-project" }
 anyhow = "1"
 crossbeam-channel = "0.5"
 tracing = "0.1"

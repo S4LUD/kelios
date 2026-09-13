@@ -18,6 +18,7 @@ recordings to a hosted service.
 - Optional separate-media projects with synchronized screen, camera, microphone, and system-audio tracks
 - Draggable camera preview with circular and rectangular layouts
 - Camera resizing and capture-hidden preview controls
+- Capture-excluded live recording monitor: fullscreen on a secondary display or compact and draggable on a single display
 - Camera background blur and custom background images without a green screen
 - Manual cursor-following zoom presets:
   - `F6` toggles 1.5x zoom

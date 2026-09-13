@@ -5,11 +5,11 @@
 use std::{
     collections::VecDeque,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
@@ -22,7 +22,28 @@ use tracing::{info, warn};
 
 pub const MIX_RATE: u32 = 48_000;
 pub type StereoFrame = [f32; 2];
-pub type SharedLevel = Arc<AtomicU32>;
+
+pub struct AudioLevel {
+    value: AtomicU32,
+    updated_ms: AtomicU64,
+}
+
+impl AudioLevel {
+    fn store(&self, bits: u32, ordering: Ordering) {
+        self.updated_ms.store(level_clock_ms(), ordering);
+        self.value.store(bits, ordering);
+    }
+}
+
+pub type SharedLevel = Arc<AudioLevel>;
+
+const LEVEL_RELEASE_PER_10_MS: f32 = 0.90;
+const LEVEL_SILENCE_FLOOR: f32 = 0.001;
+
+fn level_clock_ms() -> u64 {
+    static STARTED: OnceLock<Instant> = OnceLock::new();
+    STARTED.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum VoiceProcessing {
@@ -108,10 +129,24 @@ impl VoiceProcessor {
 }
 
 pub fn shared_level() -> SharedLevel {
-    Arc::new(AtomicU32::new(0.0f32.to_bits()))
+    Arc::new(AudioLevel {
+        value: AtomicU32::new(0.0f32.to_bits()),
+        updated_ms: AtomicU64::new(level_clock_ms()),
+    })
 }
 pub fn load_level(level: &SharedLevel) -> f32 {
-    f32::from_bits(level.load(Ordering::Relaxed)).clamp(0.0, 1.0)
+    let value = f32::from_bits(level.value.load(Ordering::Relaxed)).clamp(0.0, 1.0);
+    let elapsed_ms = level_clock_ms().saturating_sub(level.updated_ms.load(Ordering::Relaxed));
+    decayed_level(value, elapsed_ms)
+}
+
+fn decayed_level(value: f32, elapsed_ms: u64) -> f32 {
+    let displayed = value * LEVEL_RELEASE_PER_10_MS.powf(elapsed_ms as f32 / 10.0);
+    if displayed <= LEVEL_SILENCE_FLOOR {
+        0.0
+    } else {
+        displayed
+    }
 }
 
 fn update_level(level: &SharedLevel, peak: f32) {
@@ -124,7 +159,12 @@ fn update_level(level: &SharedLevel, peak: f32) {
     let displayed = if peak >= previous {
         peak
     } else {
-        peak.max(previous * 0.96)
+        peak.max(previous * LEVEL_RELEASE_PER_10_MS)
+    };
+    let displayed = if displayed <= LEVEL_SILENCE_FLOOR {
+        0.0
+    } else {
+        displayed
     };
     level.store(displayed.to_bits(), Ordering::Relaxed);
 }
@@ -132,19 +172,13 @@ fn update_level(level: &SharedLevel, peak: f32) {
 const MAX_QUEUED_FRAMES: usize = MIX_RATE as usize / 4;
 const RECOVERY_QUEUED_FRAMES: usize = MIX_RATE as usize / 10;
 
-fn push_capped(queue: &mut VecDeque<StereoFrame>, samples: &[StereoFrame]) {
-    queue.extend(samples.iter().copied());
-    if queue.len() > MAX_QUEUED_FRAMES {
-        let stale = queue.len().saturating_sub(RECOVERY_QUEUED_FRAMES);
-        queue.drain(..stale);
-    }
-}
-
 pub struct Mixer {
     sys: VecDeque<StereoFrame>,
     mic: VecDeque<StereoFrame>,
     system_enabled: bool,
     mic_enabled: bool,
+    system_gain: f32,
+    mic_gain: f32,
     limiter_gain: f32,
     sys_received: u64,
     mic_received: u64,
@@ -157,19 +191,25 @@ impl Mixer {
             mic: VecDeque::new(),
             system_enabled,
             mic_enabled,
+            system_gain: 1.0,
+            mic_gain: 1.0,
             limiter_gain: 1.0,
             sys_received: 0,
             mic_received: 0,
         }
     }
+    pub fn set_input_gains(&mut self, system_gain: f32, mic_gain: f32) {
+        self.system_gain = system_gain.clamp(0.0, 2.0);
+        self.mic_gain = mic_gain.clamp(0.0, 2.0);
+    }
     pub fn push_sys(&mut self, samples: &[StereoFrame]) {
         self.sys_received = self.sys_received.saturating_add(samples.len() as u64);
-        push_capped(&mut self.sys, samples);
+        push_capped_scaled(&mut self.sys, samples, self.system_gain);
     }
     pub fn push_mic(&mut self, samples: &[StereoFrame]) {
         if self.mic_enabled {
             self.mic_received = self.mic_received.saturating_add(samples.len() as u64);
-            push_capped(&mut self.mic, samples);
+            push_capped_scaled(&mut self.mic, samples, self.mic_gain);
         }
     }
     pub fn pop_mixed(&mut self, frames: usize) -> Option<Vec<StereoFrame>> {
@@ -332,12 +372,51 @@ pub fn spawn_mic_meter(device_id: Option<String>) -> anyhow::Result<MicMeterHand
     })
 }
 
+fn push_capped_scaled(queue: &mut VecDeque<StereoFrame>, samples: &[StereoFrame], gain: f32) {
+    queue.extend(samples.iter().map(|frame| {
+        [
+            (frame[0] * gain).clamp(-1.0, 1.0),
+            (frame[1] * gain).clamp(-1.0, 1.0),
+        ]
+    }));
+    if queue.len() > MAX_QUEUED_FRAMES {
+        let stale = queue.len().saturating_sub(RECOVERY_QUEUED_FRAMES);
+        queue.drain(..stale);
+    }
+}
+
+pub fn spawn_system_meter(_device_id: Option<String>) -> anyhow::Result<MicMeterHandle> {
+    let level = shared_level();
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_level = level.clone();
+    let worker_stop = stop.clone();
+    let join = thread::Builder::new()
+        .name("kelios-system-meter-macos".into())
+        .spawn(move || {
+            if let Err(error) = run_system_audio(
+                Arc::new(Mutex::new(Mixer::new(true, false))),
+                worker_stop,
+                Arc::new(AtomicBool::new(false)),
+                Some(worker_level),
+            ) {
+                warn!("system audio meter unavailable: {error:#}");
+            }
+        })
+        .context("failed to start system audio meter")?;
+    Ok(MicMeterHandle {
+        level,
+        stop,
+        join: Some(join),
+    })
+}
+
 pub fn spawn_audio_capture(
     sources: AudioSources,
     mixer: Arc<Mutex<Mixer>>,
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     mic_level: SharedLevel,
+    system_level: SharedLevel,
 ) -> Vec<JoinHandle<()>> {
     let mut joins = Vec::new();
     if sources.mic
@@ -356,7 +435,7 @@ pub fn spawn_audio_capture(
         && let Ok(join) = thread::Builder::new()
             .name("kelios-system-audio-macos".into())
             .spawn(move || {
-                if let Err(error) = run_system_audio(mixer, stop, paused) {
+                if let Err(error) = run_system_audio(mixer, stop, paused, Some(system_level)) {
                     warn!("system audio unavailable: {error:#}");
                 }
             })
@@ -566,11 +645,18 @@ fn run_microphone(
 struct SystemAudioHandler {
     mixer: Arc<Mutex<Mixer>>,
     paused: Arc<AtomicBool>,
+    level: Option<SharedLevel>,
 }
 
 impl SCStreamOutputTrait for SystemAudioHandler {
     fn did_output_sample_buffer(&self, sample: CMSampleBuffer, output_type: SCStreamOutputType) {
-        if output_type != SCStreamOutputType::Audio || self.paused.load(Ordering::Relaxed) {
+        if output_type != SCStreamOutputType::Audio {
+            return;
+        }
+        if self.paused.load(Ordering::Relaxed) {
+            if let Some(level) = &self.level {
+                level.store(0.0f32.to_bits(), Ordering::Relaxed);
+            }
             return;
         }
         let Some(buffers) = sample.audio_buffer_list() else {
@@ -604,6 +690,13 @@ impl SCStreamOutputTrait for SystemAudioHandler {
             );
         }
         if !frames.is_empty() {
+            if let Some(level) = &self.level {
+                let peak = frames
+                    .iter()
+                    .flat_map(|frame| frame.iter())
+                    .fold(0.0f32, |value, sample| value.max(sample.abs()));
+                update_level(level, peak);
+            }
             self.mixer
                 .lock()
                 .unwrap_or_else(|value| value.into_inner())
@@ -616,6 +709,7 @@ fn run_system_audio(
     mixer: Arc<Mutex<Mixer>>,
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
+    level: Option<SharedLevel>,
 ) -> Result<()> {
     let content = SCShareableContent::get().context("ScreenCaptureKit content is unavailable")?;
     let display = content
@@ -636,7 +730,11 @@ fn run_system_audio(
         .with_channel_count(2);
     let mut stream = SCStream::new(&filter, &config);
     stream.add_output_handler(
-        SystemAudioHandler { mixer, paused },
+        SystemAudioHandler {
+            mixer,
+            paused,
+            level: level.clone(),
+        },
         SCStreamOutputType::Audio,
     );
     stream
@@ -649,12 +747,20 @@ fn run_system_audio(
     stream
         .stop_capture()
         .context("could not stop system-audio capture")?;
+    if let Some(level) = level {
+        level.store(0.0f32.to_bits(), Ordering::Relaxed);
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_level_reaches_exact_zero_without_more_audio_packets() {
+        assert_eq!(decayed_level(1.0, 1_000), 0.0);
+    }
 
     #[test]
     fn resampler_preserves_media_duration() {
@@ -669,6 +775,18 @@ mod tests {
         let mut mixer = Mixer::new(true, false);
         mixer.push_sys(&vec![[0.1, -0.1]; MAX_QUEUED_FRAMES + 100]);
         assert_eq!(mixer.buffered().0, RECOVERY_QUEUED_FRAMES);
+    }
+
+    #[test]
+    fn mixer_applies_input_gain_to_each_stem_and_clamps_samples() {
+        let mut mixer = Mixer::new(true, true);
+        mixer.set_input_gains(0.5, 2.0);
+        mixer.push_sys(&[[0.8, -0.8]]);
+        mixer.push_mic(&[[0.75, -0.75]]);
+
+        let (system, mic) = mixer.pop_stems(1).unwrap();
+        assert_eq!(system, vec![[0.4, -0.4]]);
+        assert_eq!(mic, vec![[1.0, -1.0]]);
     }
 
     #[test]

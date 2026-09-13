@@ -99,6 +99,8 @@ fn main() -> anyhow::Result<()> {
         // Capture both sources; missing devices degrade to video-only.
         audio_mic: true,
         audio_system: true,
+        audio_system_gain: 1.0,
+        audio_mic_gain: 1.0,
         audio_mic_device: mic_device,
         audio_system_device: system_device,
         voice_processing: kelios_engine::VoiceProcessing::Standard,

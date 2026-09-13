@@ -11,11 +11,11 @@
 use std::{
     collections::VecDeque,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     thread::JoinHandle,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use tracing::{info, warn};
@@ -176,16 +176,51 @@ impl VoiceProcessor {
 /// become noticeable A/V latency.
 const MAX_QUEUED_FRAMES: usize = MIX_RATE as usize / 4;
 const RECOVERY_QUEUED_FRAMES: usize = MIX_RATE as usize / 10;
-/// Lock-free microphone level shared between native capture and the UI.
-/// The atomic stores the IEEE-754 bits of a finite value in `0.0..=1.0`.
-pub type SharedLevel = Arc<AtomicU32>;
+/// Lock-free audio level shared between native capture and the UI. Keeping the
+/// last update time prevents a meter from freezing when a quiet device stops
+/// delivering packets altogether.
+pub struct AudioLevel {
+    value: AtomicU32,
+    updated_ms: AtomicU64,
+}
+
+impl AudioLevel {
+    fn store(&self, bits: u32, ordering: Ordering) {
+        self.updated_ms.store(level_clock_ms(), ordering);
+        self.value.store(bits, ordering);
+    }
+}
+
+pub type SharedLevel = Arc<AudioLevel>;
+
+const LEVEL_RELEASE_PER_10_MS: f32 = 0.90;
+const LEVEL_SILENCE_FLOOR: f32 = 0.001;
+
+fn level_clock_ms() -> u64 {
+    static STARTED: OnceLock<Instant> = OnceLock::new();
+    STARTED.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
 
 pub fn shared_level() -> SharedLevel {
-    Arc::new(AtomicU32::new(0.0f32.to_bits()))
+    Arc::new(AudioLevel {
+        value: AtomicU32::new(0.0f32.to_bits()),
+        updated_ms: AtomicU64::new(level_clock_ms()),
+    })
 }
 
 pub fn load_level(level: &SharedLevel) -> f32 {
-    f32::from_bits(level.load(Ordering::Relaxed)).clamp(0.0, 1.0)
+    let value = f32::from_bits(level.value.load(Ordering::Relaxed)).clamp(0.0, 1.0);
+    let elapsed_ms = level_clock_ms().saturating_sub(level.updated_ms.load(Ordering::Relaxed));
+    decayed_level(value, elapsed_ms)
+}
+
+fn decayed_level(value: f32, elapsed_ms: u64) -> f32 {
+    let displayed = value * LEVEL_RELEASE_PER_10_MS.powf(elapsed_ms as f32 / 10.0);
+    if displayed <= LEVEL_SILENCE_FLOOR {
+        0.0
+    } else {
+        displayed
+    }
 }
 
 fn update_level(level: &SharedLevel, peak: f32) {
@@ -200,7 +235,12 @@ fn update_level(level: &SharedLevel, peak: f32) {
     let displayed = if peak >= previous {
         peak
     } else {
-        peak.max(previous * 0.96)
+        peak.max(previous * LEVEL_RELEASE_PER_10_MS)
+    };
+    let displayed = if displayed <= LEVEL_SILENCE_FLOOR {
+        0.0
+    } else {
+        displayed
     };
     level.store(displayed.to_bits(), Ordering::Relaxed);
 }
@@ -342,6 +382,8 @@ pub struct Mixer {
     mic: VecDeque<StereoFrame>,
     system_enabled: bool,
     mic_enabled: bool,
+    system_gain: f32,
+    mic_gain: f32,
     limiter_gain: f32,
     sys_received: u64,
     mic_received: u64,
@@ -354,21 +396,28 @@ impl Mixer {
             mic: VecDeque::new(),
             system_enabled,
             mic_enabled,
+            system_gain: 1.0,
+            mic_gain: 1.0,
             limiter_gain: 1.0,
             sys_received: 0,
             mic_received: 0,
         }
     }
 
+    pub fn set_input_gains(&mut self, system_gain: f32, mic_gain: f32) {
+        self.system_gain = system_gain.clamp(0.0, 2.0);
+        self.mic_gain = mic_gain.clamp(0.0, 2.0);
+    }
+
     pub fn push_sys(&mut self, samples: &[StereoFrame]) {
         self.sys_received = self.sys_received.saturating_add(samples.len() as u64);
-        push_capped(&mut self.sys, samples);
+        push_capped_scaled(&mut self.sys, samples, self.system_gain);
     }
 
     pub fn push_mic(&mut self, samples: &[StereoFrame]) {
         if self.mic_enabled {
             self.mic_received = self.mic_received.saturating_add(samples.len() as u64);
-            push_capped(&mut self.mic, samples);
+            push_capped_scaled(&mut self.mic, samples, self.mic_gain);
         }
     }
 
@@ -453,14 +502,6 @@ impl Mixer {
     pub fn clear_queued(&mut self) {
         self.sys.clear();
         self.mic.clear();
-    }
-}
-
-fn push_capped(queue: &mut VecDeque<StereoFrame>, samples: &[StereoFrame]) {
-    queue.extend(samples.iter().copied());
-    if queue.len() > MAX_QUEUED_FRAMES {
-        let stale = queue.len().saturating_sub(RECOVERY_QUEUED_FRAMES);
-        queue.drain(..stale);
     }
 }
 
@@ -675,6 +716,52 @@ pub fn spawn_mic_meter(device_id: Option<String>) -> anyhow::Result<MicMeterHand
     })
 }
 
+fn push_capped_scaled(queue: &mut VecDeque<StereoFrame>, samples: &[StereoFrame], gain: f32) {
+    queue.extend(samples.iter().map(|frame| {
+        [
+            (frame[0] * gain).clamp(-1.0, 1.0),
+            (frame[1] * gain).clamp(-1.0, 1.0),
+        ]
+    }));
+    if queue.len() > MAX_QUEUED_FRAMES {
+        let stale = queue.len().saturating_sub(RECOVERY_QUEUED_FRAMES);
+        queue.drain(..stale);
+    }
+}
+
+/// Opens a persistent WASAPI loopback stream for the selected render
+/// endpoint. It shares the same lock-free display level as recording capture,
+/// while discarding sample data after metering.
+pub fn spawn_system_meter(device_id: Option<String>) -> anyhow::Result<MicMeterHandle> {
+    use anyhow::Context;
+
+    let level = shared_level();
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_level = level.clone();
+    let worker_stop = stop.clone();
+    let join = std::thread::Builder::new()
+        .name("kelios-system-meter".into())
+        .spawn(move || {
+            capture_with_retry(
+                Direction::Render,
+                true,
+                device_id,
+                Arc::new(Mutex::new(Mixer::new(true, false))),
+                worker_stop,
+                Arc::new(AtomicBool::new(false)),
+                Some(worker_level),
+                None,
+            );
+        })
+        .context("failed to spawn system audio meter thread")?;
+
+    Ok(MicMeterHandle {
+        level,
+        stop,
+        join: Some(join),
+    })
+}
+
 fn meter_session(
     device_id: Option<&str>,
     level: SharedLevel,
@@ -787,6 +874,7 @@ pub fn spawn_audio_capture(
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     mic_level: SharedLevel,
+    system_level: SharedLevel,
 ) -> Vec<JoinHandle<()>> {
     let mut joins = Vec::new();
     if sources.system {
@@ -803,7 +891,7 @@ pub fn spawn_audio_capture(
                         mixer,
                         stop,
                         paused,
-                        None,
+                        Some(system_level),
                         None,
                     );
                 })
@@ -1134,12 +1222,17 @@ mod tests {
         let level = shared_level();
         assert_eq!(load_level(&level), 0.0);
         update_level(&level, 0.8);
-        assert!((load_level(&level) - 0.8).abs() < f32::EPSILON);
+        assert!((0.7..=0.8).contains(&load_level(&level)));
         update_level(&level, 0.0);
         let decayed = load_level(&level);
         assert!(decayed > 0.0 && decayed < 0.8);
         update_level(&level, f32::NAN);
         assert!(load_level(&level).is_finite());
+    }
+
+    #[test]
+    fn shared_level_reaches_exact_zero_without_more_audio_packets() {
+        assert_eq!(decayed_level(1.0, 1_000), 0.0);
     }
 
     fn sine_i16_stereo(rate: u32, secs: f32, amp: f32) -> Vec<u8> {
@@ -1237,6 +1330,18 @@ mod tests {
         let (system, mic) = mixer.pop_stems(3).unwrap();
         assert_eq!(system, vec![[0.6, -0.4]; 3]);
         assert_eq!(mic, vec![[0.2, 0.1], [0.0; 2], [0.0; 2]]);
+    }
+
+    #[test]
+    fn mixer_applies_input_gain_to_each_stem_and_clamps_samples() {
+        let mut mixer = Mixer::new(true, true);
+        mixer.set_input_gains(0.5, 2.0);
+        mixer.push_sys(&[[0.8, -0.8]]);
+        mixer.push_mic(&[[0.75, -0.75]]);
+
+        let (system, mic) = mixer.pop_stems(1).unwrap();
+        assert_eq!(system, vec![[0.4, -0.4]]);
+        assert_eq!(mic, vec![[1.0, -1.0]]);
     }
 
     #[test]

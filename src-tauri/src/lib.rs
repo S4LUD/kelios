@@ -1,6 +1,7 @@
 //! Kelios — Tauri shell (kz-app equivalent): hosts the Dioxus UI and drives
-//! the recording engine via IPC commands. The UI process never touches video
-//! frames — it only starts/stops the engine and reads stats (plan §3.1).
+//! the recording engine via IPC commands. The main UI never handles frames;
+//! a dedicated capture-excluded monitor window receives a throttled,
+//! downscaled copy of the composited output while recording.
 
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -9,7 +10,11 @@ use std::sync::{
 use std::thread::JoinHandle;
 
 use kelios_engine::{start, EngineConfig, EngineHandle, OutputFormat, ToggleSource};
-use serde::Serialize;
+use kelios_project::{
+    decode_manifest, summarize_float_wav, AssetKind, EditOperation, ProjectManifest, TrackKind,
+    DEFAULT_WAVEFORM_POINTS_PER_SECOND,
+};
+use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
 #[cfg(not(target_os = "windows"))]
 use tauri_plugin_notification::NotificationExt;
@@ -171,7 +176,75 @@ struct AppState(
     /// Single-consumer completion handoff from any recording control window
     /// to the main UI's in-app toast.
     Mutex<Option<DoneInfo>>,
+    /// Active editor handoff. Project paths remain in the native process and
+    /// are never encoded into the editor window URL.
+    Mutex<Option<EditorSession>>,
+    /// Persistent system-audio loopback meter used while the recorder is idle.
+    Mutex<SystemMeterState>,
+    /// Bounded, per-project edit history for non-destructive undo and redo.
+    Mutex<EditorHistory>,
 );
+
+const MAX_EDITOR_HISTORY: usize = 100;
+
+#[derive(Default)]
+struct EditorHistory {
+    output_path: String,
+    undo: Vec<ProjectManifest>,
+    redo: Vec<ProjectManifest>,
+}
+
+impl EditorHistory {
+    fn reset(&mut self, output_path: &str) {
+        self.output_path.clear();
+        self.output_path.push_str(output_path);
+        self.undo.clear();
+        self.redo.clear();
+    }
+
+    fn ensure_project(&mut self, output_path: &str) {
+        if self.output_path != output_path {
+            self.reset(output_path);
+        }
+    }
+
+    fn push_undo(&mut self, project: ProjectManifest) {
+        push_bounded_history(&mut self.undo, project);
+    }
+
+    fn push_redo(&mut self, project: ProjectManifest) {
+        push_bounded_history(&mut self.redo, project);
+    }
+}
+
+fn push_bounded_history(history: &mut Vec<ProjectManifest>, project: ProjectManifest) {
+    if history.len() == MAX_EDITOR_HISTORY {
+        history.remove(0);
+    }
+    history.push(project);
+}
+
+#[derive(Serialize)]
+struct EditorHistoryState {
+    can_undo: bool,
+    can_redo: bool,
+}
+
+impl From<&EditorHistory> for EditorHistoryState {
+    fn from(history: &EditorHistory) -> Self {
+        Self {
+            can_undo: !history.undo.is_empty(),
+            can_redo: !history.redo.is_empty(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct EditorEditResult {
+    project: ProjectManifest,
+    can_undo: bool,
+    can_redo: bool,
+}
 
 struct BubbleState {
     size_index: usize,
@@ -189,11 +262,22 @@ impl Default for BubbleState {
     }
 }
 
-#[derive(Default)]
 struct MicMeterState {
     enabled: bool,
     device: Option<String>,
+    gain: f32,
     handle: Option<kelios_engine::MicMeterHandle>,
+}
+
+impl Default for MicMeterState {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            device: None,
+            gain: 1.0,
+            handle: None,
+        }
+    }
 }
 
 impl MicMeterState {
@@ -201,9 +285,11 @@ impl MicMeterState {
         &mut self,
         enabled: bool,
         device: Option<String>,
+        gain: f32,
         can_run: bool,
     ) -> Result<(), String> {
         if self.enabled == enabled && self.device == device {
+            self.gain = gain;
             if enabled && can_run && self.handle.is_none() {
                 self.resume()?;
             }
@@ -212,6 +298,7 @@ impl MicMeterState {
         self.pause();
         self.enabled = enabled;
         self.device = device;
+        self.gain = gain;
         if enabled && can_run {
             self.resume()?;
         }
@@ -235,7 +322,71 @@ impl MicMeterState {
     }
 
     fn level(&self) -> f32 {
-        self.handle.as_ref().map_or(0.0, |handle| handle.level())
+        (self.handle.as_ref().map_or(0.0, |handle| handle.level()) * self.gain).clamp(0.0, 1.0)
+    }
+}
+
+struct SystemMeterState {
+    enabled: bool,
+    device: Option<String>,
+    gain: f32,
+    handle: Option<kelios_engine::MicMeterHandle>,
+}
+
+impl Default for SystemMeterState {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            device: None,
+            gain: 1.0,
+            handle: None,
+        }
+    }
+}
+
+impl SystemMeterState {
+    fn configure(
+        &mut self,
+        enabled: bool,
+        device: Option<String>,
+        gain: f32,
+        can_run: bool,
+    ) -> Result<(), String> {
+        if self.enabled == enabled && self.device == device {
+            self.gain = gain;
+            if enabled && can_run && self.handle.is_none() {
+                self.resume()?;
+            }
+            return Ok(());
+        }
+        self.pause();
+        self.enabled = enabled;
+        self.device = device;
+        self.gain = gain;
+        if enabled && can_run {
+            self.resume()?;
+        }
+        Ok(())
+    }
+
+    fn pause(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            handle.stop();
+        }
+    }
+
+    fn resume(&mut self) -> Result<(), String> {
+        if self.enabled && self.handle.is_none() {
+            self.handle = Some(
+                kelios_engine::spawn_system_meter(self.device.clone())
+                    .map_err(|err| format!("could not start system audio meter: {err:#}"))?,
+            );
+        }
+        Ok(())
+    }
+
+    fn level(&self) -> f32 {
+        (self.handle.as_ref().map_or(0.0, |handle| handle.level()) * self.gain).clamp(0.0, 1.0)
     }
 }
 
@@ -278,6 +429,41 @@ struct DoneInfo {
     audio: bool,
     separate_media: bool,
     track_count: usize,
+    project: ProjectManifest,
+}
+
+#[derive(Serialize, Clone)]
+struct EditorSession {
+    output_path: String,
+    project: ProjectManifest,
+    asset_paths: Vec<EditorAssetPath>,
+}
+
+#[derive(Serialize, Clone)]
+struct EditorAssetPath {
+    asset_id: String,
+    path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thumbnail_path: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CombinedProjectCache {
+    source_path: String,
+    source_len: u64,
+    source_modified_ms: u128,
+    project: ProjectManifest,
+}
+
+#[derive(Serialize, Clone)]
+struct EditorRecordingEntry {
+    path: String,
+    name: String,
+    thumbnail_path: Option<String>,
+    duration_s: Option<f64>,
+    track_count: usize,
+    size_bytes: u64,
+    modified_ms: u128,
 }
 
 #[derive(Serialize, Clone)]
@@ -310,6 +496,12 @@ fn default_out_dir(app: &tauri::AppHandle) -> std::path::PathBuf {
         .join("Kelios Recordings")
 }
 
+fn normalized_audio_gain(gain: Option<f32>) -> f32 {
+    gain.filter(|value| value.is_finite())
+        .unwrap_or(1.0)
+        .clamp(0.0, 2.0)
+}
+
 #[tauri::command]
 fn start_recording(
     format: String,
@@ -319,6 +511,8 @@ fn start_recording(
     system: Option<bool>,
     mic_device: Option<String>,
     system_device: Option<String>,
+    mic_gain: Option<f32>,
+    system_gain: Option<f32>,
     voice_processing: Option<String>,
     corner: Option<String>,
     separate_media: Option<bool>,
@@ -362,7 +556,13 @@ fn start_recording(
         kelios_engine::CaptureTarget::Display { .. } | kelios_engine::CaptureTarget::PrimaryDisplay
     );
     let target_bounds = capture_target.desktop_bounds();
-    let separate_media = separate_media.unwrap_or(false);
+    let preview_target_bounds = (
+        target_bounds.x,
+        target_bounds.y,
+        target_bounds.width,
+        target_bounds.height,
+    );
+    let separate_media = separate_media.unwrap_or(true);
     let external_camera = if captures_full_display && !separate_media {
         None
     } else {
@@ -424,6 +624,8 @@ fn start_recording(
         dead_zone_px: 20.0,
         audio_mic: mic.unwrap_or(true),
         audio_system: system.unwrap_or(true),
+        audio_mic_gain: normalized_audio_gain(mic_gain),
+        audio_system_gain: normalized_audio_gain(system_gain),
         // Empty selection = Windows default; stale IDs fall back too.
         audio_mic_device: mic_device.filter(|s| !s.is_empty()),
         audio_system_device: system_device.filter(|s| !s.is_empty()),
@@ -438,6 +640,7 @@ fn start_recording(
     // The recorder publishes a level from its own microphone stream. Pause
     // the idle preview meter so the same endpoint is never opened twice.
     state.2.lock().unwrap().pause();
+    state.11.lock().unwrap().pause();
     // Remove the controller before capture starts so it can never appear in
     // the recording. The preview itself remains visible and draggable.
     set_bubble_controls_visible(&app, &state, false);
@@ -453,6 +656,7 @@ fn start_recording(
         Ok(handle) => {
             let effective_fps = handle.fps;
             *guard = Some(handle);
+            show_recording_preview(&app, preview_target_bounds);
             show_recording_controls(&app);
             minimize_main_for_recording(&app);
             // Exact monitor size is not yet exposed by the engine handle;
@@ -466,8 +670,10 @@ fn start_recording(
             })
         }
         Err(err) => {
+            hide_recording_preview(&app);
             set_bubble_controls_visible(&app, &state, true);
             let _ = state.2.lock().unwrap().resume();
+            let _ = state.11.lock().unwrap().resume();
             OpResult::err(format!("failed to start recording: {err:#}"))
         }
     }
@@ -475,6 +681,7 @@ fn start_recording(
 
 #[tauri::command]
 fn stop_recording(app: tauri::AppHandle, state: State<AppState>) -> OpResult<DoneInfo> {
+    hide_recording_preview(&app);
     let handle = state.0.lock().unwrap().take();
     let result = match handle {
         Some(handle) => match handle.stop() {
@@ -488,6 +695,7 @@ fn stop_recording(app: tauri::AppHandle, state: State<AppState>) -> OpResult<Don
                 audio: output.has_audio,
                 separate_media: output.separate_media,
                 track_count: output.track_count,
+                project: output.project,
             }),
             Err(err) => OpResult::err(format!("recording failed: {err:#}")),
         },
@@ -495,12 +703,28 @@ fn stop_recording(app: tauri::AppHandle, state: State<AppState>) -> OpResult<Don
     };
     set_bubble_controls_visible(&app, &state, true);
     let _ = state.2.lock().unwrap().resume();
+    let _ = state.11.lock().unwrap().resume();
     if let Some(controls) = app.get_webview_window("recording-controls") {
         let _ = controls.hide();
     }
     restore_main_after_recording(&app);
     if let Some(info) = result.data.as_ref() {
+        if !info.separate_media {
+            if let Err(error) = write_combined_project_cache(
+                &app,
+                std::path::Path::new(&info.output_path),
+                &info.project,
+            ) {
+                eprintln!("could not persist combined editor project: {error}");
+            }
+        }
         *state.9.lock().unwrap() = Some(info.clone());
+        let editor_session = make_editor_session(
+            std::path::PathBuf::from(&info.output_path),
+            info.project.clone(),
+        );
+        state.12.lock().unwrap().reset(&editor_session.output_path);
+        *state.10.lock().unwrap() = Some(editor_session);
         notify_recording_complete(&app, info);
     }
     result
@@ -510,6 +734,904 @@ fn stop_recording(app: tauri::AppHandle, state: State<AppState>) -> OpResult<Don
 fn take_completed_recording(state: State<AppState>) -> Option<DoneInfo> {
     let mut completed = state.9.lock().unwrap();
     completed.take()
+}
+
+fn make_editor_session(output_path: std::path::PathBuf, project: ProjectManifest) -> EditorSession {
+    let asset_root = if output_path.is_dir() {
+        output_path.as_path()
+    } else {
+        output_path.parent().unwrap_or(output_path.as_path())
+    };
+    let asset_paths = project
+        .assets
+        .iter()
+        .enumerate()
+        .map(|(index, asset)| {
+            let path = asset_root.join(&asset.relative_path);
+            let thumbnail_path = (asset.kind == AssetKind::Video)
+                .then(|| {
+                    let cache = if output_path.is_dir() {
+                        asset_root
+                            .join(".kelios-thumbnails")
+                            .join(format!("asset-{index}.jpg"))
+                    } else {
+                        asset_root.join(".kelios-thumbnails").join(format!(
+                            "{}.jpg",
+                            output_path
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .unwrap_or("recording")
+                        ))
+                    };
+                    cached_editor_thumbnail(&path, &cache)
+                })
+                .flatten()
+                .map(|thumbnail| thumbnail.to_string_lossy().into_owned());
+            EditorAssetPath {
+                asset_id: asset.id.clone(),
+                path: path.to_string_lossy().into_owned(),
+                thumbnail_path,
+            }
+        })
+        .collect();
+    EditorSession {
+        output_path: output_path.to_string_lossy().into_owned(),
+        project,
+        asset_paths,
+    }
+}
+
+fn read_editor_project(
+    project_dir: &std::path::Path,
+) -> Result<(std::path::PathBuf, ProjectManifest), String> {
+    const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
+
+    let canonical_root = match project_dir.canonicalize() {
+        Ok(path) if path.is_dir() => path,
+        Ok(_) => return Err(String::from("editor project path is not a directory")),
+        Err(err) => return Err(format!("could not open editor project: {err}")),
+    };
+    let manifest_path = canonical_root.join("project.json");
+    let metadata = match manifest_path.metadata() {
+        Ok(metadata) => metadata,
+        Err(err) => return Err(format!("could not read project manifest: {err}")),
+    };
+    if !metadata.is_file() || metadata.len() > MAX_MANIFEST_BYTES {
+        return Err(String::from("project manifest is missing or too large"));
+    }
+    let bytes = match std::fs::read(&manifest_path) {
+        Ok(bytes) => bytes,
+        Err(err) => return Err(format!("could not read project manifest: {err}")),
+    };
+    let legacy_project_id = canonical_root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("kelios-project");
+    let mut manifest = match decode_manifest(&bytes, legacy_project_id) {
+        Ok(manifest) => manifest,
+        Err(err) => return Err(format!("project manifest is invalid: {err}")),
+    };
+    for asset in &mut manifest.assets {
+        let asset_path = canonical_root.join(&asset.relative_path);
+        let canonical_asset = match asset_path.canonicalize() {
+            Ok(path) if path.is_file() => path,
+            Ok(_) => {
+                return Err(format!(
+                    "project asset is not a file: {}",
+                    asset.relative_path
+                ));
+            }
+            Err(err) => {
+                return Err(format!(
+                    "project asset is unavailable ({}): {err}",
+                    asset.relative_path
+                ));
+            }
+        };
+        if !canonical_asset.starts_with(&canonical_root) {
+            return Err(format!(
+                "project asset is outside the project directory: {}",
+                asset.relative_path
+            ));
+        }
+        if asset.kind == AssetKind::Audio && asset.waveform.is_none() {
+            if let Ok(file) = std::fs::File::open(&canonical_asset) {
+                let mut reader = std::io::BufReader::new(file);
+                if let Ok(waveform) =
+                    summarize_float_wav(&mut reader, DEFAULT_WAVEFORM_POINTS_PER_SECOND)
+                {
+                    asset.waveform = Some(waveform);
+                }
+            }
+        }
+    }
+    if let Err(error) = manifest.validate() {
+        return Err(format!("project waveform data is invalid: {error}"));
+    }
+    Ok((canonical_root, manifest))
+}
+
+fn source_fingerprint(path: &std::path::Path) -> Result<(u64, u128), String> {
+    let metadata = path
+        .metadata()
+        .map_err(|error| format!("could not inspect recording: {error}"))?;
+    if !metadata.is_file() {
+        return Err(String::from("selected recording is not a file"));
+    }
+    let modified_ms = metadata
+        .modified()
+        .ok()
+        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    Ok((metadata.len(), modified_ms))
+}
+
+fn combined_cache_path(
+    app: &tauri::AppHandle,
+    source: &std::path::Path,
+) -> Result<std::path::PathBuf, String> {
+    // Stable FNV-1a avoids leaking the source filename into application data
+    // and does not depend on Rust's deliberately unspecified default hasher.
+    let identity = if cfg!(windows) {
+        source.to_string_lossy().to_lowercase()
+    } else {
+        source.to_string_lossy().into_owned()
+    };
+    let hash = identity
+        .as_bytes()
+        .iter()
+        .fold(0xcbf29ce484222325u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+        });
+    let cache_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("could not locate Kelios application data: {error}"))?
+        .join("editor-projects");
+    Ok(cache_dir.join(format!("{hash:016x}.json")))
+}
+
+fn write_combined_project_cache(
+    app: &tauri::AppHandle,
+    source: &std::path::Path,
+    project: &ProjectManifest,
+) -> Result<(), String> {
+    let canonical_source = source
+        .canonicalize()
+        .map_err(|error| format!("could not resolve recording path: {error}"))?;
+    let (source_len, source_modified_ms) = source_fingerprint(&canonical_source)?;
+    project
+        .validate()
+        .map_err(|error| format!("combined editor project is invalid: {error}"))?;
+    let cache_path = combined_cache_path(app, &canonical_source)?;
+    let cache_dir = cache_path
+        .parent()
+        .ok_or_else(|| String::from("editor cache directory is invalid"))?;
+    std::fs::create_dir_all(cache_dir)
+        .map_err(|error| format!("could not create editor cache: {error}"))?;
+    let payload = CombinedProjectCache {
+        source_path: canonical_source.to_string_lossy().into_owned(),
+        source_len,
+        source_modified_ms,
+        project: project.clone(),
+    };
+    let bytes = serde_json::to_vec_pretty(&payload)
+        .map_err(|error| format!("could not encode editor cache: {error}"))?;
+    let temporary = cache_path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut file = std::fs::File::create(&temporary)
+        .map_err(|error| format!("could not create editor cache: {error}"))?;
+    std::io::Write::write_all(&mut file, &bytes)
+        .map_err(|error| format!("could not write editor cache: {error}"))?;
+    file.sync_all()
+        .map_err(|error| format!("could not flush editor cache: {error}"))?;
+    drop(file);
+    match std::fs::rename(&temporary, &cache_path) {
+        Ok(()) => Ok(()),
+        Err(error)
+            if cache_path.is_file()
+                && matches!(
+                    error.kind(),
+                    std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::PermissionDenied
+                ) =>
+        {
+            // Windows rename does not replace an existing file. This cache is
+            // reproducible, so this never removes the user's recording.
+            std::fs::remove_file(&cache_path)
+                .map_err(|error| format!("could not replace editor cache: {error}"))?;
+            std::fs::rename(&temporary, &cache_path)
+                .map_err(|error| format!("could not publish editor cache: {error}"))
+        }
+        Err(error) => Err(format!("could not publish editor cache: {error}")),
+    }
+}
+
+fn read_valid_combined_cache(
+    app: &tauri::AppHandle,
+    canonical_source: &std::path::Path,
+) -> Option<ProjectManifest> {
+    const MAX_CACHE_BYTES: u64 = 16 * 1024 * 1024;
+    let (source_len, source_modified_ms) = source_fingerprint(canonical_source).ok()?;
+    let cache_path = combined_cache_path(app, canonical_source).ok()?;
+    let metadata = cache_path.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_CACHE_BYTES {
+        return None;
+    }
+    let cache =
+        serde_json::from_slice::<CombinedProjectCache>(&std::fs::read(cache_path).ok()?).ok()?;
+    let source_filename = canonical_source.file_name()?.to_str()?;
+    let assets_match_source = cache
+        .project
+        .assets
+        .iter()
+        .all(|asset| asset.relative_path == source_filename);
+    (cache.source_path == canonical_source.to_string_lossy()
+        && cache.source_len == source_len
+        && cache.source_modified_ms == source_modified_ms
+        && assets_match_source
+        && cache.project.validate().is_ok())
+    .then_some(cache.project)
+}
+
+fn read_combined_recording(
+    app: &tauri::AppHandle,
+    source: &std::path::Path,
+) -> Result<(std::path::PathBuf, ProjectManifest), String> {
+    let canonical_source = source
+        .canonicalize()
+        .map_err(|error| format!("could not open recording: {error}"))?;
+    let extension = canonical_source
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default();
+    if !matches!(extension.to_ascii_lowercase().as_str(), "mp4" | "mkv") {
+        return Err(String::from(
+            "Kelios editor supports MP4 and MKV recordings",
+        ));
+    }
+    if let Some(project) = read_valid_combined_cache(app, &canonical_source) {
+        return Ok((canonical_source, project));
+    }
+
+    let probe = kelios_encode::probe_media(&canonical_source)
+        .map_err(|error| format!("could not inspect recording: {error:#}"))?;
+    let project_id = canonical_source
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or("kelios-recording");
+    let relative_path = canonical_source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| String::from("recording filename is not valid Unicode"))?;
+    let mut project = ProjectManifest::new(project_id, probe.duration_s, probe.fps);
+    project.add_recording_track(TrackKind::Screen, relative_path);
+    if probe.has_audio {
+        let waveform = match kelios_encode::summarize_media_audio(&canonical_source) {
+            Ok(waveform) => waveform,
+            Err(error) => {
+                eprintln!("could not analyze embedded recording audio: {error:#}");
+                None
+            }
+        };
+        project.add_embedded_audio_track(relative_path, waveform);
+    }
+    project
+        .validate()
+        .map_err(|error| format!("generated editor project is invalid: {error}"))?;
+    write_combined_project_cache(app, &canonical_source, &project)?;
+    Ok((canonical_source, project))
+}
+
+#[tauri::command]
+async fn list_editor_recordings(app: tauri::AppHandle) -> OpResult<Vec<EditorRecordingEntry>> {
+    match tauri::async_runtime::spawn_blocking(move || list_editor_recordings_blocking(&app)).await
+    {
+        Ok(result) => result,
+        Err(error) => OpResult::err(format!("could not load editor recordings: {error}")),
+    }
+}
+
+fn list_editor_recordings_blocking(app: &tauri::AppHandle) -> OpResult<Vec<EditorRecordingEntry>> {
+    let recordings_dir = default_out_dir(&app);
+    if !recordings_dir.exists() {
+        return OpResult::ok(Vec::new());
+    }
+    let canonical_root = match recordings_dir.canonicalize() {
+        Ok(root) => root,
+        Err(error) => return OpResult::err(format!("could not open recordings folder: {error}")),
+    };
+    let entries = match std::fs::read_dir(&canonical_root) {
+        Ok(entries) => entries,
+        Err(error) => return OpResult::err(format!("could not list recordings: {error}")),
+    };
+    let mut recordings = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(path) = entry.path().canonicalize() else {
+            continue;
+        };
+        if !path.starts_with(&canonical_root) {
+            continue;
+        }
+        if path.is_dir() && path.join("project.json").is_file() {
+            let Ok((project_root, project)) = read_editor_project(&path) else {
+                continue;
+            };
+            let video_path = project
+                .assets
+                .iter()
+                .find(|asset| asset.kind == AssetKind::Video)
+                .and_then(|asset| project_root.join(&asset.relative_path).canonicalize().ok())
+                .filter(|asset_path| asset_path.starts_with(&project_root) && asset_path.is_file());
+            let thumbnail_path = video_path
+                .as_deref()
+                .and_then(|source| {
+                    cached_editor_thumbnail(source, &project_root.join(".kelios-thumbnail.jpg"))
+                })
+                .map(|path| path.to_string_lossy().into_owned());
+            let mut size_bytes = 0u64;
+            let mut modified_ms = 0u128;
+            for asset in &project.assets {
+                if let Ok(metadata) = project_root.join(&asset.relative_path).metadata() {
+                    size_bytes = size_bytes.saturating_add(metadata.len());
+                    modified_ms = modified_ms.max(metadata_modified_ms(&metadata));
+                }
+            }
+            recordings.push(EditorRecordingEntry {
+                path: project_root.to_string_lossy().into_owned(),
+                name: project.project_id.clone(),
+                thumbnail_path,
+                duration_s: Some(project.duration_seconds()),
+                track_count: project.tracks.len(),
+                size_bytes,
+                modified_ms,
+            });
+            continue;
+        }
+        let extension = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if !path.is_file() || !matches!(extension.as_str(), "mp4" | "mkv") {
+            continue;
+        }
+        let Ok(metadata) = path.metadata() else {
+            continue;
+        };
+        let cached_project = read_valid_combined_cache(&app, &path);
+        let thumbnail_cache = canonical_root.join(".kelios-thumbnails").join(format!(
+            "{}.jpg",
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("recording")
+        ));
+        recordings.push(EditorRecordingEntry {
+            path: path.to_string_lossy().into_owned(),
+            name: path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .unwrap_or("Kelios recording")
+                .to_owned(),
+            thumbnail_path: cached_editor_thumbnail(&path, &thumbnail_cache)
+                .map(|thumbnail| thumbnail.to_string_lossy().into_owned()),
+            duration_s: cached_project
+                .as_ref()
+                .map(ProjectManifest::duration_seconds),
+            track_count: cached_project
+                .as_ref()
+                .map(|project| project.tracks.len())
+                .unwrap_or(1),
+            size_bytes: metadata.len(),
+            modified_ms: metadata_modified_ms(&metadata),
+        });
+    }
+    recordings.sort_by(|left, right| {
+        right
+            .modified_ms
+            .cmp(&left.modified_ms)
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    recordings.truncate(500);
+    OpResult::ok(recordings)
+}
+
+fn cached_editor_thumbnail(
+    source: &std::path::Path,
+    thumbnail: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    let source_modified = source
+        .metadata()
+        .and_then(|metadata| metadata.modified())
+        .ok();
+    let cache_is_current = thumbnail
+        .metadata()
+        .ok()
+        .filter(|metadata| metadata.len() > 0)
+        .and_then(|metadata| metadata.modified().ok())
+        .zip(source_modified)
+        .map(|(thumbnail_modified, source_modified)| thumbnail_modified >= source_modified)
+        .unwrap_or(false);
+    if cache_is_current {
+        return Some(thumbnail.to_path_buf());
+    }
+    if let Err(error) = kelios_encode::generate_media_thumbnail(source, thumbnail) {
+        eprintln!("could not generate editor thumbnail: {error:#}");
+        return None;
+    }
+    Some(thumbnail.to_path_buf())
+}
+
+fn metadata_modified_ms(metadata: &std::fs::Metadata) -> u128 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0)
+}
+
+#[tauri::command]
+fn open_editor_recording(
+    path: String,
+    app: tauri::AppHandle,
+    state: State<AppState>,
+) -> OpResult<()> {
+    let recordings_root = match default_out_dir(&app).canonicalize() {
+        Ok(root) => root,
+        Err(error) => return OpResult::err(format!("could not open recordings folder: {error}")),
+    };
+    let selected = match std::path::PathBuf::from(path).canonicalize() {
+        Ok(path) if path.starts_with(&recordings_root) => path,
+        Ok(_) => {
+            return OpResult::err("selected recording is outside the Kelios recordings folder")
+        }
+        Err(error) => return OpResult::err(format!("recording is unavailable: {error}")),
+    };
+    let loaded = if selected.is_dir() {
+        read_editor_project(&selected).map(|(root, project)| (root, project))
+    } else if selected
+        .parent()
+        .map(|parent| parent.join("project.json").is_file())
+        .unwrap_or(false)
+    {
+        read_editor_project(selected.parent().unwrap()).map(|(root, project)| (root, project))
+    } else {
+        read_combined_recording(&app, &selected)
+    };
+    let (output_path, project) = match loaded {
+        Ok(project) => project,
+        Err(error) => return OpResult::err(error),
+    };
+    let editor_session = make_editor_session(output_path, project);
+    state.12.lock().unwrap().reset(&editor_session.output_path);
+    *state.10.lock().unwrap() = Some(editor_session);
+    match configure_main_workspace(&app, true) {
+        Ok(()) => OpResult::ok(()),
+        Err(error) => OpResult::err(error),
+    }
+}
+
+#[tauri::command]
+fn get_editor_session(state: State<AppState>) -> Option<EditorSession> {
+    state.10.lock().unwrap().clone()
+}
+
+#[tauri::command]
+async fn delete_editor_recording(
+    path: String,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<OpResult<()>, String> {
+    if state.0.lock().unwrap().is_some() {
+        return Ok(OpResult::err(
+            "stop the active recording before deleting saved media",
+        ));
+    }
+    let recordings_root = match default_out_dir(&app).canonicalize() {
+        Ok(root) => root,
+        Err(error) => {
+            return Ok(OpResult::err(format!(
+                "could not open recordings folder: {error}"
+            )))
+        }
+    };
+    let requested = std::path::PathBuf::from(path);
+    match requested.symlink_metadata() {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Ok(OpResult::err(
+                "symbolic links cannot be deleted from Kelios",
+            ))
+        }
+        Ok(_) => {}
+        Err(error) => return Ok(OpResult::err(format!("recording is unavailable: {error}"))),
+    }
+    let selected = match requested.canonicalize() {
+        Ok(path) if path.parent() == Some(recordings_root.as_path()) && path != recordings_root => {
+            path
+        }
+        Ok(_) => {
+            return Ok(OpResult::err(
+                "only recordings in the Kelios recordings folder can be deleted",
+            ))
+        }
+        Err(error) => return Ok(OpResult::err(format!("recording is unavailable: {error}"))),
+    };
+    let is_project = selected.is_dir() && read_editor_project(&selected).is_ok();
+    let is_recording = selected.is_file()
+        && selected
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                matches!(extension.to_ascii_lowercase().as_str(), "mp4" | "mkv")
+            });
+    if !is_project && !is_recording {
+        return Ok(OpResult::err(
+            "selected item is not a Kelios recording or project",
+        ));
+    }
+
+    let deletes_active = state
+        .10
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|session| {
+            std::path::PathBuf::from(&session.output_path)
+                .canonicalize()
+                .ok()
+        })
+        .is_some_and(|active| active == selected);
+    let deletes_completed = state
+        .9
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|recording| {
+            std::path::PathBuf::from(&recording.output_path)
+                .canonicalize()
+                .ok()
+        })
+        .is_some_and(|completed| completed == selected);
+    let thumbnail_cache = is_recording.then(|| {
+        recordings_root.join(".kelios-thumbnails").join(format!(
+            "{}.jpg",
+            selected
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("recording")
+        ))
+    });
+    let project_cache = is_recording
+        .then(|| combined_cache_path(&app, &selected).ok())
+        .flatten();
+    let selected_for_deletion = selected.clone();
+    match tauri::async_runtime::spawn_blocking(move || {
+        let metadata = selected_for_deletion.symlink_metadata()?;
+        if metadata.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "symbolic links cannot be deleted from Kelios",
+            ));
+        }
+        if metadata.is_dir() {
+            std::fs::remove_dir_all(selected_for_deletion)
+        } else {
+            std::fs::remove_file(selected_for_deletion)
+        }
+    })
+    .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            return Ok(OpResult::err(format!(
+                "could not delete recording: {error}"
+            )))
+        }
+        Err(error) => {
+            return Ok(OpResult::err(format!(
+                "recording deletion task failed: {error}"
+            )))
+        }
+    }
+
+    // These are reproducible application caches, not user media.
+    for cache in [thumbnail_cache, project_cache].into_iter().flatten() {
+        if cache.is_file() {
+            let _ = std::fs::remove_file(cache);
+        }
+    }
+    if deletes_active {
+        *state.10.lock().unwrap() = None;
+        state.12.lock().unwrap().reset("");
+    }
+    if deletes_completed {
+        *state.9.lock().unwrap() = None;
+    }
+    Ok(OpResult::ok(()))
+}
+
+fn validated_editor_name(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(String::from("project name cannot be empty"));
+    }
+    if name.chars().count() > 128 {
+        return Err(String::from("project name must be 128 characters or fewer"));
+    }
+    if name == "."
+        || name == ".."
+        || name.ends_with('.')
+        || name.ends_with(' ')
+        || name
+            .chars()
+            .any(|character| character.is_control() || r#"<>:\/|?*"#.contains(character))
+    {
+        return Err(String::from(
+            "project name contains characters that cannot be used in a file name",
+        ));
+    }
+    #[cfg(windows)]
+    {
+        let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+        let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || stem
+                .strip_prefix("COM")
+                .or_else(|| stem.strip_prefix("LPT"))
+                .and_then(|suffix| suffix.parse::<u8>().ok())
+                .is_some_and(|number| (1..=9).contains(&number));
+        if reserved {
+            return Err(String::from("project name is reserved by Windows"));
+        }
+    }
+    Ok(name.to_owned())
+}
+
+#[tauri::command]
+fn rename_editor_project(
+    name: String,
+    app: tauri::AppHandle,
+    state: State<AppState>,
+) -> OpResult<EditorSession> {
+    let name = match validated_editor_name(&name) {
+        Ok(name) => name,
+        Err(error) => return OpResult::err(error),
+    };
+    let current = match state.10.lock().unwrap().clone() {
+        Some(session) => session,
+        None => return OpResult::err("no editor project is open"),
+    };
+    let recordings_root = match default_out_dir(&app).canonicalize() {
+        Ok(root) => root,
+        Err(error) => return OpResult::err(format!("could not open recordings folder: {error}")),
+    };
+    let source = match std::path::PathBuf::from(&current.output_path).canonicalize() {
+        Ok(path) if path.starts_with(&recordings_root) => path,
+        Ok(_) => return OpResult::err("project is outside the Kelios recordings folder"),
+        Err(error) => return OpResult::err(format!("project is unavailable: {error}")),
+    };
+    let Some(parent) = source.parent() else {
+        return OpResult::err("project path has no parent folder");
+    };
+    let mut project = current.project;
+    project.project_id = name.clone();
+
+    let destination = if source.is_dir() {
+        parent.join(&name)
+    } else {
+        let Some(extension) = source.extension().and_then(|extension| extension.to_str()) else {
+            return OpResult::err("recording has no supported file extension");
+        };
+        parent.join(format!("{name}.{extension}"))
+    };
+    if source == destination {
+        if let Err(error) = persist_editor_project(&app, &source, &project) {
+            return OpResult::err(error);
+        }
+        let session = make_editor_session(source, project);
+        state.12.lock().unwrap().reset(&session.output_path);
+        *state.10.lock().unwrap() = Some(session.clone());
+        return OpResult::ok(session);
+    }
+    if destination.exists() {
+        return OpResult::err("another recording or project already uses that name");
+    }
+
+    if !source.is_dir() {
+        let Some(filename) = destination
+            .file_name()
+            .and_then(|filename| filename.to_str())
+        else {
+            return OpResult::err("new recording filename is not valid Unicode");
+        };
+        for asset in &mut project.assets {
+            if asset.relative_path
+                == source
+                    .file_name()
+                    .and_then(|filename| filename.to_str())
+                    .unwrap_or_default()
+            {
+                asset.relative_path = filename.to_owned();
+            }
+        }
+    }
+    if let Err(error) = std::fs::rename(&source, &destination) {
+        return OpResult::err(format!("could not rename project: {error}"));
+    }
+    if let Err(error) = persist_editor_project(&app, &destination, &project) {
+        let _ = std::fs::rename(&destination, &source);
+        return OpResult::err(error);
+    }
+
+    let session = make_editor_session(destination, project);
+    state.12.lock().unwrap().reset(&session.output_path);
+    *state.10.lock().unwrap() = Some(session.clone());
+    OpResult::ok(session)
+}
+
+fn write_editor_project_manifest(
+    project_root: &std::path::Path,
+    project: &ProjectManifest,
+) -> Result<(), String> {
+    let manifest_path = project_root.join("project.json");
+    let bytes = serde_json::to_vec_pretty(project)
+        .map_err(|error| format!("could not encode editor project: {error}"))?;
+    let temporary = project_root.join(format!("project.{}.tmp", std::process::id()));
+    let mut file = std::fs::File::create(&temporary)
+        .map_err(|error| format!("could not create editor project update: {error}"))?;
+    std::io::Write::write_all(&mut file, &bytes)
+        .map_err(|error| format!("could not write editor project update: {error}"))?;
+    file.sync_all()
+        .map_err(|error| format!("could not flush editor project update: {error}"))?;
+    drop(file);
+
+    let previous = project_root.join("project.previous.json");
+    if previous.exists() {
+        std::fs::remove_file(&previous)
+            .map_err(|error| format!("could not rotate editor project backup: {error}"))?;
+    }
+    std::fs::rename(&manifest_path, &previous)
+        .map_err(|error| format!("could not back up editor project: {error}"))?;
+    if let Err(error) = std::fs::rename(&temporary, &manifest_path) {
+        let _ = std::fs::rename(&previous, &manifest_path);
+        return Err(format!("could not publish editor project update: {error}"));
+    }
+    Ok(())
+}
+
+fn persist_editor_project(
+    app: &tauri::AppHandle,
+    output_path: &std::path::Path,
+    project: &ProjectManifest,
+) -> Result<(), String> {
+    project
+        .validate()
+        .map_err(|error| format!("edited project is invalid: {error}"))?;
+    if output_path.is_dir() {
+        write_editor_project_manifest(output_path, project)
+    } else {
+        write_combined_project_cache(app, output_path, project)
+    }
+}
+
+#[tauri::command]
+fn apply_editor_edit(
+    operation: EditOperation,
+    app: tauri::AppHandle,
+    state: State<AppState>,
+) -> OpResult<EditorEditResult> {
+    let current = match state.10.lock().unwrap().clone() {
+        Some(session) => session,
+        None => return OpResult::err("no editor project is open"),
+    };
+    let mut history = state.12.lock().unwrap();
+    history.ensure_project(&current.output_path);
+    let original = current.project;
+    let mut edited = original.clone();
+    if let Err(error) = edited.apply_edit(operation) {
+        return OpResult::err(error.to_string());
+    }
+    let output_path = std::path::PathBuf::from(&current.output_path);
+    if let Err(error) = persist_editor_project(&app, &output_path, &edited) {
+        return OpResult::err(error);
+    }
+    history.push_undo(original);
+    history.redo.clear();
+    *state.10.lock().unwrap() = Some(make_editor_session(output_path, edited.clone()));
+    OpResult::ok(EditorEditResult {
+        project: edited,
+        can_undo: true,
+        can_redo: false,
+    })
+}
+
+#[tauri::command]
+fn get_editor_history_state(state: State<AppState>) -> EditorHistoryState {
+    let Some(session) = state.10.lock().unwrap().clone() else {
+        return EditorHistoryState {
+            can_undo: false,
+            can_redo: false,
+        };
+    };
+    let mut history = state.12.lock().unwrap();
+    history.ensure_project(&session.output_path);
+    EditorHistoryState::from(&*history)
+}
+
+fn restore_editor_history(
+    undo: bool,
+    app: &tauri::AppHandle,
+    state: &State<AppState>,
+) -> OpResult<EditorEditResult> {
+    let current = match state.10.lock().unwrap().clone() {
+        Some(session) => session,
+        None => return OpResult::err("no editor project is open"),
+    };
+    let mut history = state.12.lock().unwrap();
+    history.ensure_project(&current.output_path);
+    let target = if undo {
+        history.undo.pop()
+    } else {
+        history.redo.pop()
+    };
+    let Some(target) = target else {
+        return OpResult::err(if undo {
+            "there is nothing to undo"
+        } else {
+            "there is nothing to redo"
+        });
+    };
+    let output_path = std::path::PathBuf::from(&current.output_path);
+    if let Err(error) = persist_editor_project(app, &output_path, &target) {
+        if undo {
+            history.undo.push(target);
+        } else {
+            history.redo.push(target);
+        }
+        return OpResult::err(error);
+    }
+    if undo {
+        history.push_redo(current.project);
+    } else {
+        history.push_undo(current.project);
+    }
+    let result = EditorEditResult {
+        project: target.clone(),
+        can_undo: !history.undo.is_empty(),
+        can_redo: !history.redo.is_empty(),
+    };
+    *state.10.lock().unwrap() = Some(make_editor_session(output_path, target));
+    OpResult::ok(result)
+}
+
+#[tauri::command]
+fn undo_editor_edit(app: tauri::AppHandle, state: State<AppState>) -> OpResult<EditorEditResult> {
+    restore_editor_history(true, &app, &state)
+}
+
+#[tauri::command]
+fn redo_editor_edit(app: tauri::AppHandle, state: State<AppState>) -> OpResult<EditorEditResult> {
+    restore_editor_history(false, &app, &state)
+}
+
+#[tauri::command]
+fn set_main_workspace(editor: bool, app: tauri::AppHandle, state: State<AppState>) -> OpResult<()> {
+    if editor && state.0.lock().unwrap().is_some() {
+        return OpResult::err("stop the active recording before opening the editor");
+    }
+    match configure_main_workspace(&app, editor) {
+        Ok(()) => OpResult::ok(()),
+        Err(error) => OpResult::err(error),
+    }
+}
+
+fn configure_main_workspace(app: &tauri::AppHandle, _editor: bool) -> Result<(), String> {
+    // Record and Editor now share the same native window. Its resizable and
+    // minimum-size policies are configured once in tauri.conf.json. Reapplying
+    // those native styles while the window is maximized can make Windows clear
+    // the maximized flag while retaining maximized bounds.
+    app.get_webview_window("main")
+        .ok_or_else(|| String::from("main window is unavailable"))?;
+    Ok(())
 }
 
 fn notify_recording_complete(app: &tauri::AppHandle, info: &DoneInfo) {
@@ -633,6 +1755,81 @@ fn show_recording_controls(app: &tauri::AppHandle) {
     let _ = window.show();
 }
 
+/// Places the live recording monitor on a different physical display when
+/// one is available. On a single-display setup it becomes a compact floating
+/// window in the capture monitor's work area.
+fn show_recording_preview(app: &tauri::AppHandle, target_bounds: (i32, i32, u32, u32)) {
+    let Some(window) = app.get_webview_window("recording-preview") else {
+        return;
+    };
+    let monitors = app.available_monitors().unwrap_or_default();
+    let target_center = (
+        i64::from(target_bounds.0) + i64::from(target_bounds.2) / 2,
+        i64::from(target_bounds.1) + i64::from(target_bounds.3) / 2,
+    );
+    let target_monitor = monitors.iter().position(|monitor| {
+        let position = monitor.position();
+        let size = monitor.size();
+        target_center.0 >= i64::from(position.x)
+            && target_center.1 >= i64::from(position.y)
+            && target_center.0 < i64::from(position.x) + i64::from(size.width)
+            && target_center.1 < i64::from(position.y) + i64::from(size.height)
+    });
+    let secondary = if monitors.len() > 1 {
+        monitors
+            .iter()
+            .enumerate()
+            .find(|(index, _)| Some(*index) != target_monitor)
+            .map(|(_, monitor)| monitor)
+    } else {
+        None
+    };
+
+    if let Some(monitor) = secondary {
+        let position = monitor.position();
+        let size = monitor.size();
+        let _ = window.set_position(tauri::PhysicalPosition::new(position.x, position.y));
+        let _ = window.set_size(tauri::PhysicalSize::new(size.width, size.height));
+    } else {
+        let monitor = target_monitor
+            .and_then(|index| monitors.get(index))
+            .or_else(|| monitors.first());
+        let (x, y, available_width, available_height) = monitor
+            .map(|monitor| {
+                let work_area = monitor.work_area();
+                (
+                    work_area.position.x,
+                    work_area.position.y,
+                    work_area.size.width,
+                    work_area.size.height,
+                )
+            })
+            .unwrap_or_else(work_area);
+        let width = 420u32.min(available_width.saturating_sub(48).max(1));
+        let aspect = f64::from(target_bounds.2.max(1)) / f64::from(target_bounds.3.max(1));
+        let height = ((f64::from(width) / aspect).round() as u32)
+            .clamp(1, available_height.saturating_sub(48).max(1));
+        let _ = window.set_size(tauri::PhysicalSize::new(width, height));
+        let _ = window.set_position(tauri::PhysicalPosition::new(
+            x + available_width.saturating_sub(width).saturating_sub(24) as i32,
+            y + available_height.saturating_sub(height).min(24) as i32,
+        ));
+    }
+    configure_floating_window(&window);
+    if !set_window_capture_excluded(&window, true) {
+        let _ = window.hide();
+        eprintln!("recording preview disabled because capture exclusion is unavailable");
+        return;
+    }
+    let _ = window.show();
+}
+
+fn hide_recording_preview(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("recording-preview") {
+        let _ = window.hide();
+    }
+}
+
 #[tauri::command]
 fn start_recording_controls_drag(app: tauri::AppHandle) -> OpResult<()> {
     let Some(window) = app.get_webview_window("recording-controls") else {
@@ -724,7 +1921,37 @@ fn resume_recording(state: State<AppState>) -> OpResult<()> {
 
 #[tauri::command]
 fn open_recording(path: String, app: tauri::AppHandle) -> OpResult<()> {
-    match app.opener().open_path(path, None::<&str>) {
+    let requested_path = std::path::PathBuf::from(path);
+    let media_path = if requested_path.is_dir() {
+        let (project_root, manifest) = match read_editor_project(&requested_path) {
+            Ok(project) => project,
+            Err(error) => return OpResult::err(error),
+        };
+        let Some(screen_track) = manifest
+            .tracks
+            .iter()
+            .find(|track| track.kind == TrackKind::Screen)
+        else {
+            return OpResult::err("project has no screen recording track");
+        };
+        let Some(screen_clip) = screen_track.clips.first() else {
+            return OpResult::err("project screen track is empty");
+        };
+        let Some(screen_asset) = manifest
+            .assets
+            .iter()
+            .find(|asset| asset.id == screen_clip.asset_id)
+        else {
+            return OpResult::err("project screen recording asset is missing");
+        };
+        project_root.join(&screen_asset.relative_path)
+    } else {
+        requested_path
+    };
+    match app
+        .opener()
+        .open_path(media_path.to_string_lossy().into_owned(), None::<&str>)
+    {
         Ok(()) => OpResult::ok(()),
         Err(err) => OpResult::err(format!("could not open file: {err}")),
     }
@@ -745,16 +1972,18 @@ fn reveal_recording(path: String, app: tauri::AppHandle) -> OpResult<()> {
 async fn configure_mic_meter(
     enabled: bool,
     device: Option<String>,
+    gain: Option<f32>,
     app: tauri::AppHandle,
 ) -> OpResult<()> {
     let state: State<AppState> = app.state();
     let recording = state.0.lock().unwrap().is_some();
     let device = device.filter(|value| !value.is_empty());
-    let configured = state
-        .2
-        .lock()
-        .unwrap()
-        .configure(enabled, device, !recording);
+    let configured =
+        state
+            .2
+            .lock()
+            .unwrap()
+            .configure(enabled, device, normalized_audio_gain(gain), !recording);
     match configured {
         Ok(()) => OpResult::ok(()),
         Err(err) => OpResult::err(err),
@@ -765,9 +1994,44 @@ async fn configure_mic_meter(
 #[tauri::command]
 fn get_mic_level(state: State<AppState>) -> f32 {
     if let Some(handle) = state.0.lock().unwrap().as_ref() {
-        kelios_engine::load_audio_level(&handle.mic_level)
+        let gain = state.2.lock().unwrap().gain;
+        (kelios_engine::load_audio_level(&handle.mic_level) * gain).clamp(0.0, 1.0)
     } else {
         state.2.lock().unwrap().level()
+    }
+}
+
+#[tauri::command]
+async fn configure_system_meter(
+    enabled: bool,
+    device: Option<String>,
+    gain: Option<f32>,
+    app: tauri::AppHandle,
+) -> OpResult<()> {
+    let state: State<AppState> = app.state();
+    let recording = state.0.lock().unwrap().is_some();
+    let device = device.filter(|value| !value.is_empty());
+    let configured = state.11.lock().unwrap().configure(
+        enabled,
+        device,
+        normalized_audio_gain(gain),
+        !recording,
+    );
+    match configured {
+        Ok(()) => OpResult::ok(()),
+        Err(error) => OpResult::err(error),
+    }
+}
+
+/// Lock-free cached read from either the active recording or idle loopback
+/// meter. This never opens a device on the UI thread.
+#[tauri::command]
+fn get_system_level(state: State<AppState>) -> f32 {
+    if let Some(handle) = state.0.lock().unwrap().as_ref() {
+        let gain = state.11.lock().unwrap().gain;
+        (kelios_engine::load_audio_level(&handle.system_level) * gain).clamp(0.0, 1.0)
+    } else {
+        state.11.lock().unwrap().level()
     }
 }
 
@@ -1114,6 +2378,23 @@ mod bubble_tests {
         extend_rgba_from_bgra(&mut rgba, &[3, 2, 1, 255, 30, 20, 10, 128]);
         assert_eq!(rgba, [1, 2, 3, 255, 10, 20, 30, 128]);
     }
+
+    #[test]
+    fn editor_history_is_bounded_and_project_scoped() {
+        let mut history = EditorHistory::default();
+        history.reset("first-project");
+        for index in 0..=MAX_EDITOR_HISTORY {
+            history.push_undo(ProjectManifest::new(format!("edit-{index}"), 1.0, 30));
+        }
+        assert_eq!(history.undo.len(), MAX_EDITOR_HISTORY);
+        assert_eq!(history.undo.first().unwrap().project_id, "edit-1");
+        history.push_redo(ProjectManifest::new("redo", 1.0, 30));
+
+        history.ensure_project("second-project");
+        assert_eq!(history.output_path, "second-project");
+        assert!(history.undo.is_empty());
+        assert!(history.redo.is_empty());
+    }
 }
 
 /// Primary-monitor work area (excludes the taskbar) in physical px:
@@ -1322,13 +2603,13 @@ fn configure_countdown_overlay(_win: &tauri::WebviewWindow) {}
 /// This is defense-in-depth for the CSS/native resize sequencing and also
 /// keeps the Kelios settings window out of recordings.
 #[cfg(target_os = "windows")]
-fn set_window_capture_excluded(win: &tauri::WebviewWindow, excluded: bool) {
+fn set_window_capture_excluded(win: &tauri::WebviewWindow, excluded: bool) -> bool {
     use windows::Win32::{
         Foundation::HWND,
         UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE},
     };
     let Ok(tauri_hwnd) = win.hwnd() else {
-        return;
+        return false;
     };
     let hwnd = HWND(tauri_hwnd.0.cast());
     let affinity = if excluded {
@@ -1338,18 +2619,21 @@ fn set_window_capture_excluded(win: &tauri::WebviewWindow, excluded: bool) {
     };
     if unsafe { SetWindowDisplayAffinity(hwnd, affinity) }.is_err() {
         eprintln!("could not set capture affinity for window {}", win.label());
+        false
+    } else {
+        true
     }
 }
 
 #[cfg(target_os = "macos")]
-fn set_window_capture_excluded(win: &tauri::WebviewWindow, excluded: bool) {
+fn set_window_capture_excluded(win: &tauri::WebviewWindow, excluded: bool) -> bool {
     use objc2_app_kit::{NSWindow, NSWindowSharingType};
 
     let Ok(pointer) = win.ns_window() else {
-        return;
+        return false;
     };
     if pointer.is_null() {
-        return;
+        return false;
     }
     let window = unsafe { &*pointer.cast::<NSWindow>() };
     window.setSharingType(if excluded {
@@ -1357,10 +2641,13 @@ fn set_window_capture_excluded(win: &tauri::WebviewWindow, excluded: bool) {
     } else {
         NSWindowSharingType::ReadOnly
     });
+    true
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-fn set_window_capture_excluded(_win: &tauri::WebviewWindow, _excluded: bool) {}
+fn set_window_capture_excluded(_win: &tauri::WebviewWindow, _excluded: bool) -> bool {
+    false
+}
 
 /// Shows (and positions) the floating camera bubble. The bubble is
 /// owned by the settings UI: it appears when a camera is picked and
@@ -1557,6 +2844,36 @@ fn get_camera_frame(after: Option<u64>, state: State<AppState>) -> tauri::ipc::R
     }
 }
 
+/// Returns a throttled RGBA copy of the exact composited recording output.
+/// The shared frame uses `Arc` storage, so polling never copies the encoder's
+/// full-resolution buffer or holds the engine lock during IPC serialization.
+#[tauri::command]
+fn get_recording_preview_frame(after: Option<u64>, state: State<AppState>) -> tauri::ipc::Response {
+    let frame = state
+        .0
+        .lock()
+        .unwrap_or_else(|value| value.into_inner())
+        .as_ref()
+        .and_then(|handle| {
+            handle
+                .preview
+                .lock()
+                .unwrap_or_else(|value| value.into_inner())
+                .clone()
+        });
+    match frame {
+        Some(frame) if !after.is_some_and(|sequence| sequence >= frame.sequence) => {
+            let mut payload = Vec::with_capacity(16 + frame.data.len());
+            payload.extend_from_slice(&frame.width.to_le_bytes());
+            payload.extend_from_slice(&frame.height.to_le_bytes());
+            payload.extend_from_slice(&frame.sequence.to_le_bytes());
+            payload.extend_from_slice(&frame.data);
+            tauri::ipc::Response::new(payload)
+        }
+        _ => tauri::ipc::Response::new(Vec::<u8>::new()),
+    }
+}
+
 #[tauri::command]
 fn get_status(state: State<AppState>) -> StatusInfo {
     let guard = state.0.lock().unwrap();
@@ -1616,7 +2933,11 @@ pub fn run() {
                 // this only after the camera-only layout is painted.
                 set_window_capture_excluded(&bubble, true);
             }
-            for label in ["countdown-overlay", "recording-controls"] {
+            for label in [
+                "countdown-overlay",
+                "recording-controls",
+                "recording-preview",
+            ] {
                 if let Some(window) = app.get_webview_window(label) {
                     configure_floating_window(&window);
                     set_window_capture_excluded(&window, true);
@@ -1629,16 +2950,19 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             // Finalize the recording on window close so the MP4 is remuxed.
-            if let tauri::WindowEvent::CloseRequested { .. } = event {
-                let state: State<AppState> = window.app_handle().state();
-                let mut guard = state.0.lock().unwrap();
-                let handle = guard.take();
-                drop(guard);
-                if let Some(handle) = handle {
-                    let _ = handle.stop();
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { .. } = event {
+                    let state: State<AppState> = window.app_handle().state();
+                    let mut guard = state.0.lock().unwrap();
+                    let handle = guard.take();
+                    drop(guard);
+                    if let Some(handle) = handle {
+                        let _ = handle.stop();
+                    }
+                    state.2.lock().unwrap().pause();
+                    state.11.lock().unwrap().pause();
+                    stop_preview_inner(&state);
                 }
-                state.2.lock().unwrap().pause();
-                stop_preview_inner(&state);
             }
             // The hidden bubble window outlives the main window and would
             // keep the process running invisibly (locking the exe on the
@@ -1660,6 +2984,16 @@ pub fn run() {
             skip_countdown,
             get_countdown_state,
             take_completed_recording,
+            list_editor_recordings,
+            open_editor_recording,
+            delete_editor_recording,
+            get_editor_session,
+            rename_editor_project,
+            apply_editor_edit,
+            get_editor_history_state,
+            undo_editor_edit,
+            redo_editor_edit,
+            set_main_workspace,
             get_status,
             get_platform,
             list_audio_devices,
@@ -1668,11 +3002,14 @@ pub fn run() {
             list_cameras,
             configure_mic_meter,
             get_mic_level,
+            configure_system_meter,
+            get_system_level,
             start_camera_preview,
             stop_camera_preview,
             set_camera_background,
             choose_camera_background,
             get_camera_frame,
+            get_recording_preview_frame,
             show_bubble_window,
             resize_camera_bubble,
             toggle_camera_shape,
