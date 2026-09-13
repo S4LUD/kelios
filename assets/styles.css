@@ -677,7 +677,6 @@ button.app-alert-modal-backdrop:hover { background: rgba(4, 5, 7, 0.72); filter:
     grid-template-columns: minmax(0, 1fr);
     gap: 16px;
 }
-.editor-upper-workspace.inspector-open { grid-template-columns: minmax(0, 1fr) 340px; }
 .editor-window .editor-timeline { height: clamp(260px, 38vh, 360px); flex: 0 0 auto; }
 .editor-window .timeline-grid { grid-template-columns: 52px minmax(0, 1fr) 44px; min-width: 100%; }
 .editor-window .timeline-track-row { grid-template-columns: 52px minmax(0, 1fr) 44px; }
@@ -919,8 +918,7 @@ button.editor-toggle.active { color: #ffd4d9; background: rgba(255, 104, 121, 0.
     .editor-window { padding: 8px; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; }
     .editor-rail { padding-inline: 4px; }
     .editor-workspace { overflow-y: auto; }
-    .editor-upper-workspace,
-    .editor-upper-workspace.inspector-open { min-height: 720px; flex: none; grid-template-columns: 1fr; }
+    .editor-upper-workspace { min-height: 720px; flex: none; grid-template-columns: 1fr; }
     .editor-preview { min-height: 340px; }
     .editor-window .editor-timeline { min-height: 420px; height: auto; }
     .clip-inspector { min-height: 360px; overflow: visible; }

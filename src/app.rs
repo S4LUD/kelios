@@ -2811,6 +2811,7 @@ fn TimelineView(
     }
 }
 
+#[allow(dead_code)]
 #[component]
 fn ClipInspector(
     project: ProjectManifest,
@@ -3137,7 +3138,6 @@ fn EditorWindow(on_recorder: EventHandler<()>, show_projects_initially: bool) ->
     let mut session = use_signal(|| None::<EditorSessionInfo>);
     let mut error = use_signal(String::new);
     let mut selected_clip = use_signal(String::new);
-    let mut split_position = use_signal(|| 500u32);
     let mut recordings = use_signal(Vec::<EditorRecordingEntry>::new);
     let mut projects_loading = use_signal(|| true);
     let mut show_library = use_signal(|| show_projects_initially);
@@ -3461,34 +3461,13 @@ fn EditorWindow(on_recorder: EventHandler<()>, show_projects_initially: bool) ->
                     }
                 } else if let Some(active) = session.read().as_ref() {
                     div { class: "editor-workspace",
-                        div {
-                            class: if selected_clip.read().is_empty() {
-                                "editor-upper-workspace"
-                            } else {
-                                "editor-upper-workspace inspector-open"
-                            },
+                        div { class: "editor-upper-workspace",
                             EditorPreview {
                                 project: active.project.clone(),
                                 selected_clip: selected_clip(),
                                 asset_paths: active.asset_paths.clone(),
                                 playing: preview_playing,
                                 playhead_seconds: preview_time,
-                            }
-                            if !selected_clip.read().is_empty() {
-                                ClipInspector {
-                                    project: active.project.clone(),
-                                    clip_id: selected_clip(),
-                                    on_close: move |_| {
-                                        selected_clip.set(String::new());
-                                        split_position.set(500);
-                                    },
-                                    split_position,
-                                    session,
-                                    busy: edit_busy,
-                                    error,
-                                    can_undo,
-                                    can_redo,
-                                }
                             }
                         }
                         TimelineView {
@@ -3506,7 +3485,6 @@ fn EditorWindow(on_recorder: EventHandler<()>, show_projects_initially: bool) ->
                             on_notice: move |message| editor_notice.set(Some(message)),
                             on_select: move |clip_id| {
                                 selected_clip.set(clip_id);
-                                split_position.set(500);
                             }
                         }
                     }
