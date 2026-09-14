@@ -1,0 +1,258 @@
+use super::*;
+
+pub(super) async fn load_editor_recording(path: String) -> Result<EditorSessionInfo, String> {
+    let args = serde_wasm_bindgen::to_value(&PathArgs { path })
+        .map_err(|_| String::from("Could not prepare the project path."))?;
+    match serde_wasm_bindgen::from_value::<Ack>(invoke("open_editor_recording", args).await) {
+        Ok(response) if response.ok => {}
+        Ok(response) => {
+            return Err(response
+                .error
+                .unwrap_or_else(|| String::from("Could not open recording.")));
+        }
+        Err(_) => return Err(String::from("Unexpected editor response.")),
+    }
+
+    serde_wasm_bindgen::from_value::<Option<EditorSessionInfo>>(
+        invoke("get_editor_session", JsValue::UNDEFINED).await,
+    )
+    .ok()
+    .flatten()
+    .ok_or_else(|| String::from("The project opened but its timeline could not be loaded."))
+}
+
+pub(super) async fn delete_editor_recording_path(path: String) -> Result<(), String> {
+    let args = serde_wasm_bindgen::to_value(&PathArgs { path })
+        .map_err(|_| String::from("Could not prepare the recording path."))?;
+    match serde_wasm_bindgen::from_value::<Ack>(invoke("delete_editor_recording", args).await) {
+        Ok(response) if response.ok => Ok(()),
+        Ok(response) => Err(response
+            .error
+            .unwrap_or_else(|| String::from("Could not delete the recording."))),
+        Err(_) => Err(String::from("Unexpected recording deletion response.")),
+    }
+}
+
+pub(super) fn submit_editor_rename(
+    name: String,
+    mut project_name: Signal<String>,
+    mut session: Signal<Option<EditorSessionInfo>>,
+    mut recordings: Signal<Vec<EditorRecordingEntry>>,
+    mut busy: Signal<bool>,
+    mut error: Signal<String>,
+    mut can_undo: Signal<bool>,
+    mut can_redo: Signal<bool>,
+) {
+    if busy() {
+        return;
+    }
+    let name = name.trim().to_owned();
+    let current_name = session
+        .read()
+        .as_ref()
+        .map(|current| current.project.project_id.clone())
+        .unwrap_or_default();
+    if name == current_name {
+        project_name.set(current_name);
+        return;
+    }
+    busy.set(true);
+    spawn(async move {
+        let args = match serde_wasm_bindgen::to_value(&EditorRenameArgs { name }) {
+            Ok(args) => args,
+            Err(_) => {
+                project_name.set(current_name);
+                error.set(String::from("Could not prepare the new project name."));
+                busy.set(false);
+                return;
+            }
+        };
+        match serde_wasm_bindgen::from_value::<EditorRenameResp>(
+            invoke("rename_editor_project", args).await,
+        ) {
+            Ok(EditorRenameResp {
+                ok: true,
+                data: Some(next),
+                ..
+            }) => {
+                project_name.set(next.project.project_id.clone());
+                session.set(Some(next));
+                can_undo.set(false);
+                can_redo.set(false);
+                error.set(String::new());
+                if let Ok(EditorRecordingListResp {
+                    ok: true,
+                    data: Some(entries),
+                    ..
+                }) = serde_wasm_bindgen::from_value::<EditorRecordingListResp>(
+                    invoke("list_editor_recordings", JsValue::UNDEFINED).await,
+                ) {
+                    recordings.set(entries);
+                }
+            }
+            Ok(response) => {
+                project_name.set(current_name);
+                error.set(
+                    response
+                        .error
+                        .unwrap_or_else(|| String::from("Could not rename the project.")),
+                );
+            }
+            Err(_) => {
+                project_name.set(current_name);
+                error.set(String::from("Unexpected project rename response."));
+            }
+        }
+        busy.set(false);
+    });
+}
+
+pub(super) fn submit_editor_edit(
+    operation: EditOperation,
+    mut session: Signal<Option<EditorSessionInfo>>,
+    mut busy: Signal<bool>,
+    mut error: Signal<String>,
+    mut can_undo: Signal<bool>,
+    mut can_redo: Signal<bool>,
+) {
+    if busy() {
+        return;
+    }
+    busy.set(true);
+    error.set(String::new());
+    spawn(async move {
+        let args = serde_wasm_bindgen::to_value(&EditorEditArgs { operation }).unwrap();
+        match serde_wasm_bindgen::from_value::<EditorEditResp>(
+            invoke("apply_editor_edit", args).await,
+        ) {
+            Ok(EditorEditResp {
+                ok: true,
+                data: Some(result),
+                ..
+            }) => {
+                if let Some(active) = session.write().as_mut() {
+                    active.project = result.project;
+                }
+                can_undo.set(result.can_undo);
+                can_redo.set(result.can_redo);
+            }
+            Ok(response) => error.set(
+                response
+                    .error
+                    .unwrap_or_else(|| String::from("Could not apply the edit.")),
+            ),
+            Err(_) => error.set(String::from("Unexpected editor response.")),
+        }
+        refresh_editor_history_state(can_undo, can_redo).await;
+        busy.set(false);
+    });
+}
+
+pub(super) fn submit_editor_drag_edit(
+    operation: EditOperation,
+    mut dragging: Signal<Option<TimelineClipDrag>>,
+    mut session: Signal<Option<EditorSessionInfo>>,
+    mut busy: Signal<bool>,
+    mut error: Signal<String>,
+    mut can_undo: Signal<bool>,
+    mut can_redo: Signal<bool>,
+) {
+    if busy() {
+        dragging.set(None);
+        return;
+    }
+    busy.set(true);
+    error.set(String::new());
+    spawn(async move {
+        let args = serde_wasm_bindgen::to_value(&EditorEditArgs { operation }).unwrap();
+        match serde_wasm_bindgen::from_value::<EditorEditResp>(
+            invoke("apply_editor_edit", args).await,
+        ) {
+            Ok(EditorEditResp {
+                ok: true,
+                data: Some(result),
+                ..
+            }) => {
+                if let Some(active) = session.write().as_mut() {
+                    active.project = result.project;
+                }
+                can_undo.set(result.can_undo);
+                can_redo.set(result.can_redo);
+            }
+            Ok(response) => error.set(
+                response
+                    .error
+                    .unwrap_or_else(|| String::from("Could not move the clip.")),
+            ),
+            Err(_) => error.set(String::from("Unexpected editor response.")),
+        }
+        // Clear the visual drop state only after the confirmed project has
+        // replaced the old one, preventing an old-position frame on release.
+        dragging.set(None);
+        refresh_editor_history_state(can_undo, can_redo).await;
+        busy.set(false);
+    });
+}
+
+pub(super) async fn refresh_editor_history_state(
+    mut can_undo: Signal<bool>,
+    mut can_redo: Signal<bool>,
+) {
+    if let Ok(history) = serde_wasm_bindgen::from_value::<EditorHistoryState>(
+        invoke("get_editor_history_state", JsValue::UNDEFINED).await,
+    ) {
+        can_undo.set(history.can_undo);
+        can_redo.set(history.can_redo);
+    }
+}
+
+pub(super) fn submit_editor_history_action(
+    command: &'static str,
+    mut session: Signal<Option<EditorSessionInfo>>,
+    mut busy: Signal<bool>,
+    mut error: Signal<String>,
+    mut can_undo: Signal<bool>,
+    mut can_redo: Signal<bool>,
+    mut selected_clip: Signal<String>,
+) {
+    if busy() {
+        return;
+    }
+    busy.set(true);
+    error.set(String::new());
+    spawn(async move {
+        match serde_wasm_bindgen::from_value::<EditorEditResp>(
+            invoke(command, JsValue::UNDEFINED).await,
+        ) {
+            Ok(EditorEditResp {
+                ok: true,
+                data: Some(result),
+                ..
+            }) => {
+                let selected_exists = result.project.tracks.iter().any(|track| {
+                    track
+                        .clips
+                        .iter()
+                        .any(|clip| clip.id == *selected_clip.read())
+                });
+                if !selected_exists {
+                    selected_clip.set(String::new());
+                }
+                if let Some(active) = session.write().as_mut() {
+                    active.project = result.project;
+                }
+                can_undo.set(result.can_undo);
+                can_redo.set(result.can_redo);
+            }
+            Ok(response) => error.set(response.error.unwrap_or_else(|| {
+                format!(
+                    "Could not {} the edit.",
+                    command.trim_end_matches("_editor_edit")
+                )
+            })),
+            Err(_) => error.set(String::from("Unexpected editor history response.")),
+        }
+        refresh_editor_history_state(can_undo, can_redo).await;
+        busy.set(false);
+    });
+}

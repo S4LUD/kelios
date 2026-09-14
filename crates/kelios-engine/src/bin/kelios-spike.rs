@@ -93,6 +93,7 @@ fn main() -> anyhow::Result<()> {
         recording_name: format!("kelios-{timestamp}"),
         format,
         separate_media: false,
+        live_preview: false,
         transition_ms: 250.0,
         follow_smoothing: 0.25,
         dead_zone_px: 20.0,

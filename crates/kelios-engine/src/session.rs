@@ -1,0 +1,437 @@
+use super::*;
+
+pub(super) fn add_manifest_track(
+    manifest: &mut ProjectManifest,
+    kind: TrackKind,
+    path: &std::path::Path,
+    root: &std::path::Path,
+) -> Result<()> {
+    let relative = path.strip_prefix(root).with_context(|| {
+        format!(
+            "track asset {} is outside project directory {}",
+            path.display(),
+            root.display()
+        )
+    })?;
+    manifest.add_recording_track(kind, relative.to_string_lossy().replace('\\', "/"));
+    if matches!(kind, TrackKind::Microphone | TrackKind::SystemAudio) {
+        match std::fs::File::open(path).and_then(|file| {
+            let mut reader = std::io::BufReader::new(file);
+            summarize_float_wav(&mut reader, DEFAULT_WAVEFORM_POINTS_PER_SECOND)
+                .map_err(std::io::Error::other)
+        }) {
+            Ok(waveform) => manifest.set_track_waveform(kind, waveform),
+            Err(error) => tracing::warn!(
+                "could not generate {} waveform for {}: {error}",
+                kind.display_name(),
+                path.display()
+            ),
+        }
+    }
+    Ok(())
+}
+
+/// Starts a recording pipeline for the selected display, window, or region.
+///
+/// Returns once capture is live (WGC initialized) — the transform and
+/// encoder keep running on their own threads.
+pub fn start(config: EngineConfig) -> Result<EngineHandle> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let paused = Arc::new(AtomicBool::new(false));
+    let recording_out_dir = if config.separate_media {
+        config.out_dir.join(&config.recording_name)
+    } else {
+        config.out_dir.clone()
+    };
+    std::fs::create_dir_all(&recording_out_dir)
+        .with_context(|| format!("create_dir_all {}", recording_out_dir.display()))?;
+
+    // Software-encode fallback caps to 30 fps (plan §3.2 rule 2); hardware
+    // encoders take the requested fps as-is. Probing also warms the cached
+    // backend detection the encoder thread would do anyway.
+    let backend = kelios_encode::preflight(&recording_out_dir)?;
+    let requested_fps = config.fps.clamp(1, 240);
+    let fps = if backend == kelios_encode::Backend::X264 {
+        requested_fps.min(30)
+    } else {
+        requested_fps
+    };
+    if requested_fps != config.fps {
+        info!(
+            "recording frame rate clamped from {} to {requested_fps} fps",
+            config.fps
+        );
+    }
+    if fps != requested_fps {
+        info!(
+            "software encoder fallback: capping recording from {} to {fps} fps",
+            requested_fps
+        );
+    }
+
+    // Preflight may launch FFmpeg probes and must not count toward the media
+    // timeline. Both video and audio use this epoch as their common clock.
+    let epoch = Instant::now();
+    let clock = MediaClock::new(epoch);
+
+    // Capture → transform channel (bounded: backpressure drops oldest).
+    let (frame_tx, frame_rx) = bounded::<kelios_capture::CapturedFrame>(4);
+    let capture_bounds = config.capture_target.desktop_bounds();
+    let capture = kelios_capture::spawn_capture(
+        &CaptureConfig {
+            fps,
+            target: config.capture_target,
+        },
+        epoch,
+        frame_tx,
+        frame_rx.clone(),
+        stop.clone(),
+    )?;
+    let source = capture.source_size;
+    info!(
+        "engine: capture live at {}x{} @{}fps",
+        source.0, source.1, fps
+    );
+
+    // Transform → encode channel.
+    // Encoding is timeline-critical: unlike source capture, transformed
+    // output frames must never be evicted or the saved video runs fast.
+    let (enc_tx, enc_rx) = bounded::<EncodedFrame>(2);
+
+    // Zoom state shared between the control thread (writes) and the
+    // transform (reads per frame).
+    let zoom_state = Arc::new(Mutex::new(ZoomState::new(
+        kelios_hotkeys::M0_PRESETS[0].scale,
+        config.transition_ms,
+        Curve::Cubic,
+    )));
+    let zoom_status = ZoomStatus {
+        active: Arc::new(AtomicBool::new(false)),
+        scale: Arc::new(Mutex::new(1.0)),
+        preset_id: Arc::new(Mutex::new(String::from("-"))),
+    };
+    let recording_preview: RecordingPreviewSlot = Arc::new(Mutex::new(None));
+    let annotations = AnnotationRuntime::new();
+
+    // Toggle source: global hotkeys or a scripted demo schedule.
+    let (toggle_tx, toggle_rx) = bounded::<kelios_hotkeys::HotkeyEvent>(16);
+    let toggles = match config.toggles {
+        ToggleSource::None => None,
+        ToggleSource::Hotkeys => match kelios_hotkeys::spawn_hotkey_thread(toggle_tx, stop.clone())
+        {
+            Ok(handle) => Some(ToggleControl::Hotkeys(handle)),
+            Err(err) => {
+                // Don't leak the already-live capture thread.
+                let _ = capture.stop();
+                return Err(err.context("failed to register global hotkeys"));
+            }
+        },
+        ToggleSource::Demo(schedule) => {
+            let join = spawn_demo_thread(schedule, epoch, toggle_tx, stop.clone())?;
+            Some(ToggleControl::Demo {
+                join,
+                stop: stop.clone(),
+            })
+        }
+    };
+
+    // Control thread: preset toggles → zoom state.
+    let control_stop = stop.clone();
+    let control_zoom = zoom_state.clone();
+    let control_status = zoom_status.clone();
+    let control_clock = clock.clone();
+    let control_join = std::thread::Builder::new()
+        .name("kelios-zoom-ctl".into())
+        .spawn(move || {
+            let mut manual_on = false;
+            while !control_stop.load(Ordering::Relaxed) {
+                match toggle_rx.recv_timeout(Duration::from_millis(100)) {
+                    Ok(event) => {
+                        let preset = &kelios_hotkeys::M0_PRESETS[event.preset_index];
+                        let now = control_clock.elapsed().as_millis() as u64;
+                        let mut zoom = control_zoom.lock().unwrap();
+                        // Pressing the active preset's combo zooms out;
+                        // pressing a different preset retargets to it.
+                        let target = if manual_on && zoom.target_scale() == preset.scale {
+                            1.0
+                        } else {
+                            preset.scale
+                        };
+                        manual_on = target > 1.0;
+                        zoom.set_target(target, now as f64);
+                        control_status.active.store(manual_on, Ordering::Relaxed);
+                        *control_status.preset_id.lock().unwrap() = if manual_on {
+                            preset.id.to_string()
+                        } else {
+                            String::from("-")
+                        };
+                        info!(
+                            "zoom toggle: preset={} scale={:.2} on={} (t={now}ms)",
+                            preset.id, preset.scale, manual_on
+                        );
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        })?;
+
+    // Transform thread. Encoder spawned first so the channel's consumer
+    // exists before the transform starts producing.
+    let engine_stats = EngineStats {
+        frames_captured: capture.stats.frames_captured.clone(),
+        frames_encoded: Arc::new(AtomicU64::new(0)),
+        frames_dropped_capture: capture.stats.frames_dropped.clone(),
+        frames_dropped_transform: Arc::new(AtomicU64::new(0)),
+        frames_duplicated: Arc::new(AtomicU64::new(0)),
+    };
+    // Audio pipeline. Capture threads feed the mixer; a wall-clock-paced
+    // writer drains mixed 48 kHz mono into a raw f32le stereo sidecar. Missing
+    // device packets become silence, keeping audio locked to the video clock.
+    let mut extra_joins: Vec<JoinHandle<()>> = Vec::new();
+    let mic_level = kelios_audio::shared_level();
+    let system_level = kelios_audio::shared_level();
+    let mut audio_tracks = Vec::new();
+    let mut recording_mixer = None;
+    let audio_pcm: Option<PathBuf> = if config.audio_mic || config.audio_system {
+        let mut audio_mixer = kelios_audio::Mixer::new(config.audio_system, config.audio_mic);
+        audio_mixer.set_input_gains(config.audio_system_gain, config.audio_mic_gain);
+        let mixer = Arc::new(Mutex::new(audio_mixer));
+        recording_mixer = Some(mixer.clone());
+        extra_joins.extend(kelios_audio::spawn_audio_capture(
+            kelios_audio::AudioSources {
+                system: config.audio_system,
+                mic: config.audio_mic,
+                system_device: config.audio_system_device.clone(),
+                mic_device: config.audio_mic_device.clone(),
+                voice_processing: config.voice_processing,
+            },
+            mixer.clone(),
+            stop.clone(),
+            paused.clone(),
+            mic_level.clone(),
+            system_level.clone(),
+        ));
+        if config.separate_media {
+            let system_path = recording_out_dir.join("system-audio.wav");
+            let mic_path = recording_out_dir.join("microphone.wav");
+            if config.audio_system {
+                audio_tracks.push((TrackKind::SystemAudio, system_path.clone()));
+            }
+            if config.audio_mic {
+                audio_tracks.push((TrackKind::Microphone, mic_path.clone()));
+            }
+            let (writer_mixer, writer_stop, writer_clock, writer_paused) =
+                (mixer.clone(), stop.clone(), clock.clone(), paused.clone());
+            let write_system = config.audio_system;
+            let write_mic = config.audio_mic;
+            extra_joins.push(
+                std::thread::Builder::new()
+                    .name("kelios-audio-stem-writer".into())
+                    .spawn(move || {
+                        run_stem_writer(
+                            system_path,
+                            mic_path,
+                            write_system,
+                            write_mic,
+                            writer_mixer,
+                            writer_stop,
+                            writer_clock,
+                            writer_paused,
+                        )
+                    })
+                    .expect("failed to spawn audio stem writer thread"),
+            );
+            None
+        } else {
+            let pcm_path = recording_out_dir.join(format!("{}.pcm", config.recording_name));
+            let (writer_mixer, writer_stop, writer_path, writer_clock, writer_paused) = (
+                mixer.clone(),
+                stop.clone(),
+                pcm_path.clone(),
+                clock.clone(),
+                paused.clone(),
+            );
+            extra_joins.push(
+                std::thread::Builder::new()
+                    .name("kelios-audio-writer".into())
+                    .spawn(move || {
+                        run_audio_writer(
+                            writer_path,
+                            writer_mixer,
+                            writer_stop,
+                            writer_clock,
+                            writer_paused,
+                        )
+                    })
+                    .expect("failed to spawn audio writer thread"),
+            );
+            Some(pcm_path)
+        }
+    } else {
+        None
+    };
+
+    // Webcam PiP. The capture thread keeps only the newest pre-scaled
+    // frame in the slot; a missing/busy camera logs and records without
+    // PiP instead of failing.
+    let external_camera = config
+        .external_camera
+        .as_ref()
+        .map(|config| external_camera_feed(config, source, capture_bounds));
+    let camera_composition = external_camera
+        .as_ref()
+        .map(|(_, composition)| *composition);
+    let cam_feed: Option<CamFeed> = external_camera.map(|(feed, _)| feed).or_else(|| {
+        config.camera.as_ref().and_then(|cfg| {
+            let slot: kelios_cam::CamSlot = Arc::new(Mutex::new(None));
+            let join = kelios_cam::spawn_camera_capture(
+                kelios_cam::CamRequest {
+                    device_id: cfg.device_id.clone(),
+                    target_width: cfg.pip_width,
+                    target_height: (cfg.pip_width * 9 / 16).max(36),
+                    mirror: cfg.mirror,
+                    prefer_encoded: cfg.prefer_encoded,
+                },
+                slot.clone(),
+                stop.clone(),
+            )?;
+            extra_joins.push(join);
+            Some(CamFeed {
+                slot,
+                placement: CameraPlacement::Corner(cfg.position),
+                pip_width: None,
+                circle: false,
+            })
+        })
+    });
+
+    let camera_track = if config.separate_media {
+        cam_feed.as_ref().and_then(|feed| {
+            match spawn_camera_track(
+                feed.slot.clone(),
+                recording_out_dir.clone(),
+                config.format,
+                fps,
+                clock.clone(),
+                stop.clone(),
+                paused.clone(),
+            ) {
+                Ok(handle) => Some(handle),
+                Err(err) => {
+                    tracing::warn!("camera track unavailable: {err:#}");
+                    None
+                }
+            }
+        })
+    } else {
+        None
+    };
+    let camera_mask = cam_feed
+        .as_ref()
+        .filter(|feed| feed.circle)
+        .map(|_| VisualMask::Circle)
+        .unwrap_or_default();
+
+    let encoder = kelios_encode::spawn_encoder(
+        EncodeConfig {
+            width: source.0,
+            height: source.1,
+            fps,
+            out_dir: recording_out_dir.clone(),
+            recording_name: if config.separate_media {
+                String::from("screen")
+            } else {
+                config.recording_name.clone()
+            },
+            format: config.format,
+            audio_pcm: audio_pcm.clone(),
+        },
+        enc_rx,
+    );
+
+    let transform_stats = engine_stats.clone();
+    let transform_zoom = zoom_state.clone();
+    let transform_status_scale = zoom_status.scale.clone();
+    let transform_cursor = capture.cursor.clone();
+    let transform_clicks = capture.clicks.clone();
+    let transform_cam = if config.separate_media {
+        None
+    } else {
+        cam_feed.clone()
+    };
+    let transform_stop = stop.clone();
+    let transform_clock = clock.clone();
+    let transform_paused = paused.clone();
+    let pipeline_failure = Arc::new(Mutex::new(None));
+    let transform_failure = pipeline_failure.clone();
+    let transform_preview = config.live_preview.then(|| recording_preview.clone());
+    let transform_annotations = annotations.scene.clone();
+    let transform_annotation_view_box = annotations.view_box.clone();
+    let burn_annotations = !config.separate_media;
+    let transform_follow = FollowParams {
+        smoothing: config.follow_smoothing,
+        dead_zone_px: config.dead_zone_px,
+    };
+    let transform_join = std::thread::Builder::new()
+        .name("kelios-transform".into())
+        .spawn(move || {
+            let result = run_transform(
+                transform_clock,
+                frame_rx,
+                enc_tx,
+                transform_stop,
+                transform_paused,
+                transform_stats,
+                transform_zoom,
+                transform_status_scale,
+                transform_cursor,
+                transform_clicks,
+                transform_cam,
+                transform_follow,
+                source,
+                fps,
+                transform_preview,
+                transform_annotations,
+                transform_annotation_view_box,
+                burn_annotations,
+            );
+            // Transform failures are logged; the encoder still gets a clean
+            // channel close so the recording finalizes with what was made.
+            if let Err(err) = result {
+                let message = format!("transform thread failed: {err:#}");
+                *transform_failure.lock().unwrap() = Some(message.clone());
+                tracing::error!("{message}");
+            }
+        })?;
+
+    let mut joins = vec![control_join, transform_join];
+    joins.extend(extra_joins);
+    Ok(EngineHandle {
+        stats: engine_stats,
+        zoom: zoom_status,
+        mic_level,
+        system_level,
+        fps,
+        preview: recording_preview,
+        live_preview_enabled: config.live_preview,
+        annotations,
+        epoch,
+        clock,
+        paused,
+        capture: Some(capture),
+        encoder: Some(encoder),
+        pipeline_failure,
+        audio_mixer: recording_mixer,
+        audio_mic_enabled: config.audio_mic,
+        camera_track,
+        camera_mask,
+        camera_composition,
+        separate_media: config.separate_media,
+        project_dir: config.separate_media.then_some(recording_out_dir),
+        audio_tracks,
+        toggles,
+        stop,
+        joins,
+    })
+}

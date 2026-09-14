@@ -1,0 +1,156 @@
+use super::*;
+
+#[component]
+pub(super) fn EditorVideoSlot(
+    slot_id: String,
+    video: Option<EditorPreviewVideo>,
+    playing: Signal<bool>,
+    playhead_seconds: Signal<f64>,
+    active_video_slot: Signal<bool>,
+) -> Element {
+    let mut playing = playing;
+    let mut playhead_seconds = playhead_seconds;
+    let active_video_slot = active_video_slot;
+    let Some(video) = video else {
+        return rsx! {
+            video {
+                id: "{slot_id}",
+                class: "editor-preview-media editor-preview-media-buffered",
+                preload: "auto",
+                muted: true,
+                "data-editor-video-active": "false",
+                "data-ready": "false"
+            }
+        };
+    };
+    let metadata_slot = slot_id.clone();
+    let canplay_slot = slot_id.clone();
+    let seeked_slot = slot_id.clone();
+    let update_slot = slot_id.clone();
+    let play_slot = slot_id.clone();
+    let pause_slot = slot_id.clone();
+    let ended_slot = slot_id.clone();
+
+    rsx! {
+        video {
+            id: "{slot_id}",
+            class: if video.active { "editor-preview-media" } else { "editor-preview-media editor-preview-media-buffered" },
+            src: "{video.source}",
+            style: "{video.style}",
+            preload: "auto",
+            muted: true,
+            "data-clip-id": "{video.clip_id}",
+            "data-timeline-start": "{video.timeline_start}",
+            "data-timeline-end": "{video.timeline_end}",
+            "data-source-start": "{video.source_start}",
+            "data-duration": "{video.duration}",
+            "data-project-duration": "{video.project_duration}",
+            "data-editor-video-active": if video.active { "true" } else { "false" },
+            "data-ready": if video.active { "true" } else { "false" },
+            "data-has-next": if video.has_next { "true" } else { "false" },
+            onloadedmetadata: move |_| {
+                if let Some(media) = editor_preview_slot_media(&metadata_slot) {
+                    let timeline_start = editor_media_number(&media, "data-timeline-start");
+                    let timeline_end = editor_media_number(&media, "data-timeline-end");
+                    let source_start = editor_media_number(&media, "data-source-start");
+                    let active = media.get_attribute("data-editor-video-active").as_deref()
+                        == Some("true");
+                    let timeline = if active {
+                        playhead_seconds().clamp(timeline_start, timeline_end)
+                    } else {
+                        timeline_start
+                    };
+                    let _ = media.set_attribute("data-ready", "false");
+                    media.set_current_time(source_start + timeline - timeline_start);
+                    if active {
+                        sync_editor_preview_audio(timeline, playing(), !playing());
+                        position_editor_camera_overlay();
+                        if playing() {
+                            let _ = media.play();
+                        }
+                    }
+                }
+            },
+            oncanplay: move |_| {
+                if let Some(media) = editor_preview_slot_media(&canplay_slot) {
+                    let _ = media.set_attribute("data-ready", "true");
+                }
+            },
+            onseeked: move |_| {
+                if let Some(media) = editor_preview_slot_media(&seeked_slot) {
+                    let _ = media.set_attribute("data-ready", "true");
+                }
+            },
+            ontimeupdate: move |_| {
+                if let Some(media) = editor_preview_slot_media(&update_slot) {
+                    if media.get_attribute("data-editor-video-active").as_deref() == Some("true")
+                        && playing()
+                        && editor_preview_master_audio().is_none()
+                    {
+                        let timeline = editor_media_timeline_seconds(&media);
+                        if let Some(next_timeline) = advance_editor_visual_boundary(
+                            timeline,
+                            active_video_slot,
+                        ) {
+                            playhead_seconds.set(next_timeline);
+                            sync_editor_preview_audio(next_timeline, true, false);
+                        } else {
+                            playhead_seconds.set(timeline);
+                            sync_editor_preview_audio(timeline, true, false);
+                        }
+                    }
+                }
+            },
+            onplay: move |_| {
+                if let Some(media) = editor_preview_slot_media(&play_slot) {
+                    if media.get_attribute("data-editor-video-active").as_deref() == Some("true") {
+                        playing.set(true);
+                        sync_editor_preview_audio(
+                            editor_media_timeline_seconds(&media),
+                            true,
+                            false,
+                        );
+                    }
+                }
+            },
+            onpause: move |_| {
+                if let Some(media) = editor_preview_slot_media(&pause_slot) {
+                    if media.get_attribute("data-editor-video-active").as_deref() == Some("true") {
+                        sync_editor_preview_audio(
+                            editor_media_timeline_seconds(&media),
+                            playing(),
+                            false,
+                        );
+                    }
+                }
+            },
+            onended: move |_| {
+                if let Some(media) = editor_preview_slot_media(&ended_slot) {
+                    if media.get_attribute("data-editor-video-active").as_deref() != Some("true") {
+                        return;
+                    }
+                    let timeline_end = editor_media_number(&media, "data-timeline-end");
+                    if media.get_attribute("data-has-next").as_deref() == Some("true") {
+                        let timeline = editor_playback_timeline_seconds()
+                            .unwrap_or(timeline_end)
+                            .max(timeline_end);
+                        if let Some(next_timeline) = advance_editor_visual_boundary(
+                            timeline,
+                            active_video_slot,
+                        ) {
+                            playhead_seconds.set(next_timeline);
+                        }
+                    } else {
+                        playhead_seconds.set(timeline_end);
+                        playing.set(false);
+                        if let Some(camera) = editor_preview_camera() {
+                            let _ = camera.set_attribute("data-playback-enabled", "false");
+                            let _ = camera.pause();
+                        }
+                        sync_editor_preview_audio(timeline_end, false, false);
+                    }
+                }
+            }
+        }
+    }
+}

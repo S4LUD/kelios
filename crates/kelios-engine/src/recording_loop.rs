@@ -1,0 +1,415 @@
+use super::*;
+
+pub(super) fn spawn_demo_thread(
+    schedule: Vec<(u64, usize)>,
+    epoch: Instant,
+    tx: Sender<kelios_hotkeys::HotkeyEvent>,
+    stop: Arc<AtomicBool>,
+) -> Result<JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("kelios-demo".into())
+        .spawn(move || {
+            for (at_ms, preset_index) in schedule {
+                let target = epoch + Duration::from_millis(at_ms);
+                let now = Instant::now();
+                if target > now && stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                if target > now {
+                    std::thread::sleep(target - now);
+                }
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                info!("demo toggle: preset index {preset_index} at t={at_ms}ms");
+                let _ = tx.send(kelios_hotkeys::HotkeyEvent { preset_index });
+            }
+        })
+        .context("failed to spawn demo thread")
+}
+
+pub(super) const NANOS_PER_SECOND: u128 = 1_000_000_000;
+
+pub(super) fn frame_count_for_duration(elapsed: Duration, fps: u32) -> u64 {
+    let count = elapsed.as_nanos() * fps.max(1) as u128 / NANOS_PER_SECOND;
+    count.min(u64::MAX as u128) as u64
+}
+
+pub(super) fn frame_duration(ordinal: u64, fps: u32) -> Duration {
+    let nanos = ordinal as u128 * NANOS_PER_SECOND / fps.max(1) as u128;
+    Duration::from_nanos(nanos.min(u64::MAX as u128) as u64)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_transform(
+    clock: MediaClock,
+    frame_rx: Receiver<kelios_capture::CapturedFrame>,
+    enc_tx: Sender<EncodedFrame>,
+    stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    stats: EngineStats,
+    zoom_state: Arc<Mutex<ZoomState>>,
+    status_scale: Arc<Mutex<f32>>,
+    cursor: Arc<Mutex<CursorSample>>,
+    clicks: kelios_capture::ClickQueue,
+    cam: Option<CamFeed>,
+    follow: FollowParams,
+    source: (u32, u32),
+    source_fps: u32,
+    preview: Option<RecordingPreviewSlot>,
+    annotations: SharedAnnotationScene,
+    annotation_view_box: SharedAnnotationViewBox,
+    burn_annotations: bool,
+) -> Result<()> {
+    let mut transformer = transform::WgpuTransformer::new(source.0, source.1)?;
+    let (src_w, src_h) = (source.0 as f32, source.1 as f32);
+    let mut focus = kelios_focus::Vec2::new(src_w * 0.5, src_h * 0.5);
+    let mut last_advance_ms: Option<u64> = None;
+    let mut pip_current = kelios_focus::PipCorner::BottomRight;
+    let mut prepared_cam: Option<kelios_cam::CamFrame> = None;
+    let mut ripples: Vec<kelios_capture::ClickEvent> = Vec::new();
+
+    // Constant-fps output: WGC is change-driven (a static screen produces no
+    // frames), so the transform paces emissions at exactly `fps` and
+    // duplicates the latest captured frame when nothing new arrived. Without
+    // this the video timeline would compress on idle stretches.
+    let mut last_frame: Option<kelios_capture::CapturedFrame> = None;
+    let mut frames_emitted = 0u64;
+    let mut fresh_since_emit = false;
+    let mut source_disconnected = false;
+    let mut preview_sequence = 0u64;
+    let mut last_preview_ms = 0u64;
+
+    loop {
+        if paused.load(Ordering::Acquire) {
+            match frame_rx.recv_timeout(Duration::from_millis(25)) {
+                Ok(frame) => last_frame = Some(frame),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => source_disconnected = true,
+            }
+            clicks.lock().unwrap().clear();
+            if stop.load(Ordering::Relaxed) || source_disconnected {
+                break;
+            }
+            continue;
+        }
+        let timeout =
+            frame_duration(frames_emitted + 1, source_fps).saturating_sub(clock.elapsed());
+        match frame_rx.recv_timeout(timeout) {
+            Ok(frame) => {
+                fresh_since_emit = true;
+                last_frame = Some(frame);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                source_disconnected = true;
+            }
+        }
+
+        let due = frame_count_for_duration(clock.elapsed(), source_fps);
+        if due <= frames_emitted || last_frame.is_none() {
+            if stop.load(Ordering::Relaxed) || source_disconnected {
+                break;
+            }
+            continue;
+        }
+        // One transform represents the freshest content. If processing was
+        // delayed, duplicate that result for every missing presentation slot
+        // so CFR duration remains tied to wall time instead of running fast.
+        let emit_count = due - frames_emitted;
+
+        let now = clock.elapsed().as_millis() as u64;
+
+        // Follow: advance toward the latest cursor sample once per emission.
+        // The focus keeps converging toward the last known cursor position
+        // even while the mouse is idle (no fresh samples arrive), and the
+        // step's dt is emit-to-emit time — deriving it from cursor-sample
+        // timestamps caused freeze-while-idle then snap-on-move stutter.
+        let sample = *cursor.lock().unwrap();
+        if sample.updated_ms > 0 {
+            let dt = match last_advance_ms {
+                Some(prev) => now.saturating_sub(prev).clamp(1, 100) as f32,
+                None => 16.0,
+            };
+            focus = advance_follow(
+                focus,
+                kelios_focus::Vec2::new(sample.x, sample.y),
+                follow,
+                dt,
+            );
+            last_advance_ms = Some(now);
+        }
+
+        let scale = zoom_state.lock().unwrap().scale_at(now as f64);
+        *status_scale.lock().unwrap() = scale;
+        let crop = crop_rect(src_w, src_h, focus, scale);
+        update_annotation_view_box(&annotation_view_box, source, crop);
+
+        let frame = last_frame.as_ref().unwrap();
+        // Fast path: no zoom → pass the captured frame straight through.
+        let mut out = if crop.w >= src_w && crop.h >= src_h {
+            frame.data.clone()
+        } else {
+            transformer.process(&frame.data, crop)?
+        };
+        // Webcam PiP under the cursor overlay: latest frame only, placed
+        // per the configured corner (`Auto` avoids the zoom focus).
+        if let Some(feed) = cam.as_ref() {
+            let raw = feed.slot.lock().unwrap().clone();
+            if let Some(raw) = raw {
+                if let Some(requested_width) = feed.pip_width {
+                    let max_width = (source.0 * 2 / 5).max(64);
+                    let width = requested_width.clamp(64, max_width);
+                    let height = if feed.circle {
+                        width
+                    } else {
+                        (width * 9 / 16).max(36)
+                    };
+                    let stale = prepared_cam.as_ref().is_none_or(|frame| {
+                        frame.sequence != raw.sequence
+                            || frame.width != width
+                            || frame.height != height
+                    });
+                    if stale {
+                        prepared_cam = kelios_cam::resize_bgra_frame(&raw, width, height);
+                    }
+                } else {
+                    prepared_cam = Some(raw);
+                }
+            }
+            if let Some(cf) = prepared_cam.as_ref() {
+                let (px, py) = match feed.placement {
+                    CameraPlacement::Corner(corner) => {
+                        pip_current = kelios_focus::resolve_pip_corner(
+                            src_w,
+                            src_h,
+                            focus,
+                            cf.width as f32,
+                            cf.height as f32,
+                            24.0,
+                            corner,
+                            pip_current,
+                        );
+                        kelios_focus::pip_position(
+                            src_w,
+                            src_h,
+                            cf.width as f32,
+                            cf.height as f32,
+                            24.0,
+                            pip_current,
+                        )
+                    }
+                    CameraPlacement::Absolute { x, y } => (
+                        x.clamp(0, source.0.saturating_sub(cf.width) as i32) as f32,
+                        y.clamp(0, source.1.saturating_sub(cf.height) as i32) as f32,
+                    ),
+                };
+                transform::overlay_pip(
+                    &mut out,
+                    source.0,
+                    source.1,
+                    &cf.data,
+                    px as u32,
+                    py as u32,
+                    cf.width,
+                    cf.height,
+                    if feed.circle { cf.width / 2 } else { 16 },
+                    3,
+                );
+            }
+        }
+        // Annotations live in source-relative coordinates, so they remain
+        // aligned while cursor-focused zoom changes the output crop.
+        if burn_annotations {
+            overlay_annotations(&mut out, source.0, source.1, crop, &annotations);
+        }
+        // Crisp cursor overlay (reference behavior): capture hides the OS
+        // cursor, so this vector arrow — scaled with the zoom — is the only
+        // cursor in the recording. Skipped until the first cursor sample.
+        if sample.updated_ms > 0 {
+            // The overlay is drawn at the raw sample: the cursor is the
+            // truth and must sit exactly on the real mouse. Only the camera
+            // (the crop rect, via `focus` above) trails with a delay.
+            let pos = cursor_output_pos(
+                src_w,
+                src_h,
+                crop,
+                kelios_focus::Vec2::new(sample.x, sample.y),
+            );
+            transform::overlay_cursor(
+                &mut out,
+                source.0,
+                source.1,
+                pos.x,
+                pos.y,
+                scale,
+                sample.pixel_scale,
+                sample.kind,
+            );
+        }
+        // Click ripples: drain new presses, drop expired ones, draw the
+        // rest. Positions are source-space (glued to the content) and map
+        // through the current crop, so rings track correctly while zoomed.
+        {
+            let mut q = clicks.lock().unwrap();
+            while let Some(mut e) = q.pop_front() {
+                // Capture timestamps use wall time; normalize new clicks to
+                // the pause-aware media clock before adding them to output.
+                e.pressed_ms = now;
+                if now.saturating_sub(e.pressed_ms) <= transform::RIPPLE_DURATION_MS {
+                    ripples.push(e);
+                }
+            }
+        }
+        ripples.retain(|e| now.saturating_sub(e.pressed_ms) <= transform::RIPPLE_DURATION_MS);
+        for e in &ripples {
+            let rp = cursor_output_pos(src_w, src_h, crop, kelios_focus::Vec2::new(e.x, e.y));
+            let progress =
+                now.saturating_sub(e.pressed_ms) as f32 / transform::RIPPLE_DURATION_MS as f32;
+            transform::overlay_ripple(&mut out, source.0, source.1, rp.x, rp.y, progress);
+        }
+        // Monitoring is deliberately capped independently from recording.
+        // This keeps binary IPC and canvas uploads bounded while displaying
+        // the exact composited frame that is about to enter the encoder.
+        if let Some(preview) = preview.as_ref() {
+            if preview_sequence == 0 || now.saturating_sub(last_preview_ms) >= 83 {
+                preview_sequence = preview_sequence.wrapping_add(1);
+                let annotated_preview;
+                let preview_source = if burn_annotations {
+                    &out
+                } else {
+                    annotated_preview = {
+                        let mut frame = out.clone();
+                        overlay_annotations(&mut frame, source.0, source.1, crop, &annotations);
+                        frame
+                    };
+                    &annotated_preview
+                };
+                if let Some(frame) =
+                    make_recording_preview(preview_source, source.0, source.1, preview_sequence)
+                {
+                    *preview.lock().unwrap_or_else(|value| value.into_inner()) = Some(frame);
+                    last_preview_ms = now;
+                }
+            }
+        }
+        for slot in 0..emit_count {
+            let data = if slot + 1 == emit_count {
+                std::mem::take(&mut out)
+            } else {
+                out.clone()
+            };
+            if enc_tx.send(EncodedFrame { data }).is_err() {
+                return Ok(());
+            }
+        }
+        stats
+            .frames_encoded
+            .fetch_add(emit_count, Ordering::Relaxed);
+        let duplicates = emit_count.saturating_sub(u64::from(fresh_since_emit));
+        stats
+            .frames_duplicated
+            .fetch_add(duplicates, Ordering::Relaxed);
+        frames_emitted = due;
+        fresh_since_emit = false;
+        if stop.load(Ordering::Relaxed) || source_disconnected {
+            break;
+        }
+    }
+    info!(
+        "transform stopped: {} encoded ({} duplicated), {} dropped in transit",
+        stats.frames_encoded.load(Ordering::Relaxed),
+        stats.frames_duplicated.load(Ordering::Relaxed),
+        stats.frames_dropped_transform.load(Ordering::Relaxed)
+    );
+    Ok(())
+}
+
+pub(super) fn make_recording_preview(
+    bgra: &[u8],
+    source_width: u32,
+    source_height: u32,
+    sequence: u64,
+) -> Option<RecordingPreviewFrame> {
+    const MAX_WIDTH: u32 = 1280;
+    const MAX_HEIGHT: u32 = 720;
+    let expected_len = usize::try_from(source_width)
+        .ok()?
+        .checked_mul(usize::try_from(source_height).ok()?)?
+        .checked_mul(4)?;
+    if source_width == 0 || source_height == 0 || bgra.len() != expected_len {
+        return None;
+    }
+    let scale = (MAX_WIDTH as f64 / source_width as f64)
+        .min(MAX_HEIGHT as f64 / source_height as f64)
+        .min(1.0);
+    let width = (source_width as f64 * scale).round().max(1.0) as u32;
+    let height = (source_height as f64 * scale).round().max(1.0) as u32;
+    let mut rgba = vec![0u8; width as usize * height as usize * 4];
+    let source_columns = (0..width)
+        .map(|x| (u64::from(x) * u64::from(source_width) / u64::from(width)) as usize * 4)
+        .collect::<Vec<_>>();
+    for y in 0..height {
+        let source_y = (u64::from(y) * u64::from(source_height) / u64::from(height)) as usize;
+        let source_row = source_y * source_width as usize * 4;
+        let destination_row = y as usize * width as usize * 4;
+        for (x, source_column) in source_columns.iter().copied().enumerate() {
+            let source_index = source_row + source_column;
+            let destination_index = destination_row + x * 4;
+            rgba[destination_index] = bgra[source_index + 2];
+            rgba[destination_index + 1] = bgra[source_index + 1];
+            rgba[destination_index + 2] = bgra[source_index];
+            rgba[destination_index + 3] = bgra[source_index + 3];
+        }
+    }
+    Some(RecordingPreviewFrame {
+        data: Arc::from(rgba),
+        width,
+        height,
+        sequence,
+    })
+}
+
+#[cfg(test)]
+mod pacing_tests {
+    use super::*;
+
+    #[test]
+    fn frame_count_tracks_wall_clock_without_millisecond_rounding() {
+        assert_eq!(frame_count_for_duration(Duration::from_secs(1), 24), 24);
+        assert_eq!(frame_count_for_duration(Duration::from_secs(1), 60), 60);
+        assert_eq!(frame_count_for_duration(Duration::from_secs(1), 144), 144);
+        assert_eq!(frame_count_for_duration(Duration::from_millis(500), 75), 37);
+    }
+
+    #[test]
+    fn recording_preview_converts_bgra_to_rgba() {
+        let frame = make_recording_preview(&[1, 2, 3, 255, 4, 5, 6, 128], 2, 1, 7).unwrap();
+        assert_eq!((frame.width, frame.height, frame.sequence), (2, 1, 7));
+        assert_eq!(&*frame.data, &[3, 2, 1, 255, 6, 5, 4, 128]);
+    }
+
+    #[test]
+    fn recording_preview_rejects_malformed_frames() {
+        assert!(make_recording_preview(&[0; 7], 2, 1, 1).is_none());
+        assert!(make_recording_preview(&[], 0, 0, 1).is_none());
+    }
+
+    #[test]
+    fn frame_durations_preserve_fractional_intervals() {
+        assert_eq!(frame_duration(60, 60), Duration::from_secs(1));
+        assert_eq!(frame_duration(144, 144), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn media_clock_excludes_paused_time() {
+        let clock = MediaClock::new(Instant::now());
+        clock.pause();
+        let paused_at = clock.elapsed();
+        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(clock.elapsed(), paused_at);
+        clock.resume();
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(clock.elapsed() > paused_at);
+    }
+}

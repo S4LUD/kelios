@@ -1,0 +1,324 @@
+/// Shows the camera bubble at the configured corner of the primary
+/// monitor's work area, so it sits above the taskbar instead of behind
+/// it. The screen recorder captures it naturally (Loom-style), so the
+/// engine bakes no PiP while the bubble is up.
+fn show_bubble(app: &tauri::AppHandle, corner: &str, width: f64, height: f64) {
+    let Some(win) = app.get_webview_window("cam-bubble") else {
+        return;
+    };
+    let monitor = app.primary_monitor().ok().flatten();
+    let scale = monitor
+        .as_ref()
+        .map(|monitor| monitor.scale_factor())
+        .unwrap_or(1.0)
+        .max(0.5);
+    #[cfg(target_os = "windows")]
+    let (x0, y0, w, h) = work_area();
+    #[cfg(not(target_os = "windows"))]
+    let (x0, y0, w, h) = monitor
+        .as_ref()
+        .map(|monitor| {
+            let work_area = monitor.work_area();
+            (
+                work_area.position.x,
+                work_area.position.y,
+                work_area.size.width,
+                work_area.size.height,
+            )
+        })
+        .unwrap_or_else(work_area);
+    let width = (width * scale).round();
+    let height = (height * scale).round();
+    let m = (24.0 * scale).round();
+    let (x0, y0, w, h) = (x0 as f64, y0 as f64, w as f64, h as f64);
+    let (x, y) = match corner {
+        "tl" => (x0 + m, y0 + m),
+        "tr" => (x0 + w - width - m, y0 + m),
+        "bl" => (x0 + m, y0 + h - height - m),
+        _ => (x0 + w - width - m, y0 + h - height - m),
+    };
+    let _ = win.set_size(tauri::Size::Physical(tauri::PhysicalSize {
+        width: width as u32,
+        height: height as u32,
+    }));
+    let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition {
+        x: x.round() as i32,
+        y: y.round() as i32,
+    }));
+    let _ = win.show();
+}
+
+fn hide_bubble(app: &tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("cam-bubble") {
+        let _ = win.hide();
+    }
+}
+
+/// Applies transparency to both the webview and its native host window.
+/// Tauri's static `transparent`/`shadow` flags are sufficient on Windows,
+/// while AppKit may otherwise retain an opaque backing surface and recompute
+/// a shadow after a borderless window is resized.
+fn configure_floating_window(win: &tauri::WebviewWindow) {
+    let _ = win.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+    let _ = win.set_shadow(false);
+
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::NSWindow;
+
+        let Ok(pointer) = win.ns_window() else {
+            return;
+        };
+        if pointer.is_null() {
+            return;
+        }
+        let window = unsafe { &*pointer.cast::<NSWindow>() };
+        window.setOpaque(false);
+        window.setHasShadow(false);
+    }
+}
+
+/// Places the brief countdown above macOS system UI. `alwaysOnTop` maps to a
+/// floating AppKit level, which remains below the menu bar and Dock even when
+/// the window itself spans the monitor's complete bounds.
+#[cfg(target_os = "macos")]
+fn configure_countdown_overlay(win: &tauri::WebviewWindow) {
+    use objc2_app_kit::{NSScreenSaverWindowLevel, NSWindow};
+
+    let Ok(pointer) = win.ns_window() else {
+        return;
+    };
+    if pointer.is_null() {
+        return;
+    }
+    let window = unsafe { &*pointer.cast::<NSWindow>() };
+    window.setLevel(NSScreenSaverWindowLevel);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn configure_countdown_overlay(_win: &tauri::WebviewWindow) {}
+
+/// The single switch for disabling every recording-time UI hiding behavior.
+/// It is on in development and off in optimized release builds.
+const DISABLE_RECORDING_UI_HIDING: bool = cfg!(debug_assertions);
+
+/// Uses the Windows compositor to omit a native window from screen capture.
+/// This is defense-in-depth for the CSS/native resize sequencing and also
+/// keeps the Kelios settings window out of recordings.
+#[cfg(target_os = "windows")]
+fn set_window_capture_excluded(win: &tauri::WebviewWindow, excluded: bool) -> bool {
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE},
+    };
+    let Ok(tauri_hwnd) = win.hwnd() else {
+        return false;
+    };
+    let hwnd = HWND(tauri_hwnd.0.cast());
+    // The annotation surface is rendered into the encoded frame by the
+    // engine. Capturing its WebView as well would draw every stroke twice.
+    let must_exclude = win.label() == "annotation-overlay";
+    let affinity = if excluded && (must_exclude || !DISABLE_RECORDING_UI_HIDING) {
+        WDA_EXCLUDEFROMCAPTURE
+    } else {
+        WDA_NONE
+    };
+    if unsafe { SetWindowDisplayAffinity(hwnd, affinity) }.is_err() {
+        eprintln!("could not set capture affinity for window {}", win.label());
+        false
+    } else {
+        true
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn set_window_capture_excluded(win: &tauri::WebviewWindow, excluded: bool) -> bool {
+    use objc2_app_kit::{NSWindow, NSWindowSharingType};
+
+    let Ok(pointer) = win.ns_window() else {
+        return false;
+    };
+    if pointer.is_null() {
+        return false;
+    }
+    let window = unsafe { &*pointer.cast::<NSWindow>() };
+    // The annotation surface is rendered into the encoded frame by the
+    // engine. Capturing its WebView as well would draw every stroke twice.
+    let must_exclude = win.label() == "annotation-overlay";
+    window.setSharingType(
+        if excluded && (must_exclude || !DISABLE_RECORDING_UI_HIDING) {
+            NSWindowSharingType::None
+        } else {
+            NSWindowSharingType::ReadOnly
+        },
+    );
+    true
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn set_window_capture_excluded(_win: &tauri::WebviewWindow, _excluded: bool) -> bool {
+    false
+}
+
+/// Shows (and positions) the floating camera bubble. The bubble is
+/// owned by the settings UI: it appears when a camera is picked and
+/// stays up through recordings.
+#[tauri::command]
+fn show_bubble_window(
+    corner: Option<String>,
+    app: tauri::AppHandle,
+    state: State<AppState>,
+) -> OpResult<()> {
+    if app.get_webview_window("cam-bubble").is_none() {
+        return OpResult::err(String::from(
+            "bubble window missing — rebuild the app to pick up the new window",
+        ));
+    }
+    let bubble = state.3.lock().unwrap();
+    let (width, height) = bubble_window_dimensions(&bubble);
+    drop(bubble);
+    show_bubble(&app, corner.as_deref().unwrap_or("br"), width, height);
+    OpResult::ok(())
+}
+
+/// Resizes the native bubble window while keeping its center fixed and inside
+/// the primary monitor's work area.
+fn apply_bubble_dimensions(
+    win: &tauri::WebviewWindow,
+    old_dimensions: (f64, f64),
+    new_dimensions: (f64, f64),
+) {
+    if old_dimensions == new_dimensions {
+        return;
+    }
+    let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
+    let current = win.outer_position().ok();
+    let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize {
+        width: new_dimensions.0,
+        height: new_dimensions.1,
+    }));
+    if let Some(position) = current {
+        let shift_x = ((new_dimensions.0 - old_dimensions.0) * scale * 0.5).round() as i32;
+        let shift_y = ((new_dimensions.1 - old_dimensions.1) * scale * 0.5).round() as i32;
+        #[cfg(target_os = "windows")]
+        let (ox, oy, ow, oh) = {
+            let center_x = position.x + ((old_dimensions.0 * scale) * 0.5).round() as i32;
+            let center_y = position.y + ((old_dimensions.1 * scale) * 0.5).round() as i32;
+            work_area_near(center_x, center_y)
+        };
+        #[cfg(not(target_os = "windows"))]
+        let (ox, oy, ow, oh) = win
+            .current_monitor()
+            .ok()
+            .flatten()
+            .map(|monitor| {
+                let work_area = monitor.work_area();
+                (
+                    work_area.position.x,
+                    work_area.position.y,
+                    work_area.size.width,
+                    work_area.size.height,
+                )
+            })
+            .unwrap_or_else(work_area);
+        let new_width = (new_dimensions.0 * scale).round() as i32;
+        let new_height = (new_dimensions.1 * scale).round() as i32;
+        let max_x = (ox + ow as i32 - new_width).max(ox);
+        let max_y = (oy + oh as i32 - new_height).max(oy);
+        let x = (position.x - shift_x).clamp(ox, max_x);
+        let y = (position.y - shift_y).clamp(oy, max_y);
+        let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x, y }));
+    }
+}
+
+/// Changes size without restarting camera capture, so it remains immediate
+/// during recording.
+#[tauri::command]
+fn resize_camera_bubble(
+    delta: i32,
+    app: tauri::AppHandle,
+    state: State<AppState>,
+) -> OpResult<BubbleAppearance> {
+    let Some(win) = app.get_webview_window("cam-bubble") else {
+        return OpResult::err("camera bubble window is unavailable");
+    };
+    let mut bubble = state.3.lock().unwrap();
+    let old_index = bubble.size_index.min(CIRCLE_SIZES.len() - 1);
+    let new_index =
+        (old_index as i32 + delta.signum()).clamp(0, CIRCLE_SIZES.len() as i32 - 1) as usize;
+    let old_dimensions = bubble_window_dimensions(&bubble);
+    bubble.size_index = new_index;
+    let new_dimensions = bubble_window_dimensions(&bubble);
+    let appearance = bubble_appearance(&bubble);
+    drop(bubble);
+
+    apply_bubble_dimensions(&win, old_dimensions, new_dimensions);
+    OpResult::ok(appearance)
+}
+
+/// Switches between a circular center crop and a native 16:9 rectangle.
+#[tauri::command]
+fn toggle_camera_shape(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+) -> OpResult<BubbleAppearance> {
+    let Some(win) = app.get_webview_window("cam-bubble") else {
+        return OpResult::err("camera bubble window is unavailable");
+    };
+    let mut bubble = state.3.lock().unwrap();
+    let old_dimensions = bubble_window_dimensions(&bubble);
+    bubble.circle = !bubble.circle;
+    let new_dimensions = bubble_window_dimensions(&bubble);
+    let appearance = bubble_appearance(&bubble);
+    drop(bubble);
+
+    apply_bubble_dimensions(&win, old_dimensions, new_dimensions);
+    OpResult::ok(appearance)
+}
+
+/// Adds/removes the idle controller and adjusts the transparent native window
+/// before capture starts/after it ends.
+fn set_bubble_controls_visible(app: &tauri::AppHandle, state: &State<AppState>, visible: bool) {
+    let Some(win) = app.get_webview_window("cam-bubble") else {
+        return;
+    };
+    let visible = visible || DISABLE_RECORDING_UI_HIDING;
+    let was_visible = win.is_visible().unwrap_or(false);
+    // Exclude first. When recording starts, exclusion is lifted only after
+    // the controller has been hidden, resized away, and repainted.
+    set_window_capture_excluded(&win, true);
+    let mut bubble = state.3.lock().unwrap();
+    if bubble.controls_visible == visible {
+        return;
+    }
+    let old_dimensions = bubble_window_dimensions(&bubble);
+    bubble.controls_visible = visible;
+    let new_dimensions = bubble_window_dimensions(&bubble);
+    drop(bubble);
+
+    let script = if visible {
+        "document.documentElement.classList.remove('bubble-recording')"
+    } else {
+        "document.documentElement.classList.add('bubble-recording')"
+    };
+    if !visible && was_visible {
+        let _ = win.hide();
+    }
+    let _ = win.eval(script);
+    apply_bubble_dimensions(&win, old_dimensions, new_dimensions);
+    if !visible && was_visible {
+        // Give WebView one paint while hidden. Capture starts only after this
+        // function returns, so the idle controller cannot leak into frame 1.
+        std::thread::sleep(std::time::Duration::from_millis(34));
+        let _ = win.show();
+    }
+    if !visible {
+        set_window_capture_excluded(&win, false);
+    }
+}
+
+#[tauri::command]
+fn hide_bubble_window(app: tauri::AppHandle) -> OpResult<()> {
+    hide_bubble(&app);
+    OpResult::ok(())
+}

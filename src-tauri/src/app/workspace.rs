@@ -1,0 +1,218 @@
+#[tauri::command]
+fn set_main_workspace(editor: bool, app: tauri::AppHandle) -> OpResult<()> {
+    match configure_main_workspace(&app, editor) {
+        Ok(()) => OpResult::ok(()),
+        Err(error) => OpResult::err(error),
+    }
+}
+
+fn configure_main_workspace(app: &tauri::AppHandle, _editor: bool) -> Result<(), String> {
+    // Record and Editor share the same fixed-size native window. Its normal
+    // dimensions and maximize policy are configured once in tauri.conf.json.
+    // Reapplying native styles during a workspace switch can make Windows
+    // clear the maximized flag while retaining maximized bounds.
+    app.get_webview_window("main")
+        .ok_or_else(|| String::from("main window is unavailable"))?;
+    Ok(())
+}
+
+fn notify_recording_complete(app: &tauri::AppHandle, info: &DoneInfo) {
+    let saved_name = std::path::Path::new(&info.output_path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("Kelios recording");
+    let total_seconds = info.duration_s.max(0.0).round() as u64;
+    let duration = format!("{:02}:{:02}", total_seconds / 60, total_seconds % 60);
+    let body = if info.separate_media {
+        format!(
+            "Saved {} synchronized tracks in {saved_name} · {duration}",
+            info.track_count
+        )
+    } else {
+        format!("Saved {saved_name} · {duration}")
+    };
+    if let Err(err) = show_system_notification(app, "Recording complete", &body) {
+        // Notification delivery is best-effort and must never turn a
+        // successfully finalized recording into a reported failure.
+        eprintln!("could not show recording notification: {err}");
+    }
+}
+
+#[cfg(target_os = "windows")]
+const KELIOS_APP_USER_MODEL_ID: &str = "com.s4lud.kelios";
+
+#[cfg(target_os = "windows")]
+fn register_windows_notification_identity() -> Result<(), String> {
+    let key = windows_registry::CURRENT_USER
+        .create(format!(
+            r"SOFTWARE\Classes\AppUserModelId\{KELIOS_APP_USER_MODEL_ID}"
+        ))
+        .map_err(|err| err.to_string())?;
+    key.set_string("DisplayName", "Kelios")
+        .map_err(|err| err.to_string())?;
+    key.set_string("IconBackgroundColor", "0")
+        .map_err(|err| err.to_string())?;
+    if let Ok(executable) = std::env::current_exe() {
+        key.set_string("IconUri", executable.to_string_lossy())
+            .map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn show_system_notification(
+    _app: &tauri::AppHandle,
+    title: &str,
+    body: &str,
+) -> Result<(), String> {
+    tauri_winrt_notification::Toast::new(KELIOS_APP_USER_MODEL_ID)
+        .title(title)
+        .text1(body)
+        .show()
+        .map_err(|err| err.to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn show_system_notification(app: &tauri::AppHandle, title: &str, body: &str) -> Result<(), String> {
+    app.notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+        .map_err(|err| err.to_string())
+}
+
+/// Keep the settings window out of the user's way and out of Alt+Tab/taskbar
+/// while a recording is active. The dedicated capture-excluded controls remain
+/// available, so the session can always be paused or stopped.
+fn minimize_main_for_recording(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if DISABLE_RECORDING_UI_HIDING {
+        let _ = window.set_skip_taskbar(false);
+        let _ = window.show();
+        return;
+    }
+    let _ = window.set_skip_taskbar(true);
+    let _ = window.minimize();
+}
+
+/// Restore the normal application presence after every explicit stop,
+/// including encoder failures surfaced while finalizing the recording.
+fn restore_main_after_recording(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let _ = window.set_skip_taskbar(false);
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
+fn show_recording_controls(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("recording-controls") else {
+        return;
+    };
+    let monitor = app
+        .get_webview_window("main")
+        .and_then(|main| main.current_monitor().ok().flatten())
+        .or_else(|| window.current_monitor().ok().flatten())
+        .or_else(|| app.primary_monitor().ok().flatten());
+    let (x, y, width, height) = monitor
+        .as_ref()
+        .map(|monitor| {
+            let work_area = monitor.work_area();
+            (
+                work_area.position.x,
+                work_area.position.y,
+                work_area.size.width,
+                work_area.size.height,
+            )
+        })
+        .unwrap_or_else(work_area);
+    let control_size = window
+        .outer_size()
+        .unwrap_or_else(|_| tauri::PhysicalSize::new(300, 64));
+    let _ = window.set_position(tauri::PhysicalPosition::new(
+        x + (width as i32 - control_size.width as i32) / 2,
+        y + height as i32 - control_size.height as i32 - 24,
+    ));
+    set_window_capture_excluded(&window, true);
+    let _ = window.show();
+}
+
+/// Places the live recording monitor on a different physical display when
+/// one is available. On a single-display setup it becomes a compact floating
+/// window in the capture monitor's work area.
+fn show_recording_preview(app: &tauri::AppHandle, target_bounds: (i32, i32, u32, u32)) {
+    let Some(window) = app.get_webview_window("recording-preview") else {
+        return;
+    };
+    let monitors = app.available_monitors().unwrap_or_default();
+    let target_center = (
+        i64::from(target_bounds.0) + i64::from(target_bounds.2) / 2,
+        i64::from(target_bounds.1) + i64::from(target_bounds.3) / 2,
+    );
+    let target_monitor = monitors.iter().position(|monitor| {
+        let position = monitor.position();
+        let size = monitor.size();
+        target_center.0 >= i64::from(position.x)
+            && target_center.1 >= i64::from(position.y)
+            && target_center.0 < i64::from(position.x) + i64::from(size.width)
+            && target_center.1 < i64::from(position.y) + i64::from(size.height)
+    });
+    let secondary = if monitors.len() > 1 {
+        monitors
+            .iter()
+            .enumerate()
+            .find(|(index, _)| Some(*index) != target_monitor)
+            .map(|(_, monitor)| monitor)
+    } else {
+        None
+    };
+
+    if let Some(monitor) = secondary {
+        let position = monitor.position();
+        let size = monitor.size();
+        let _ = window.set_position(tauri::PhysicalPosition::new(position.x, position.y));
+        let _ = window.set_size(tauri::PhysicalSize::new(size.width, size.height));
+    } else {
+        let monitor = target_monitor
+            .and_then(|index| monitors.get(index))
+            .or_else(|| monitors.first());
+        let (x, y, available_width, available_height) = monitor
+            .map(|monitor| {
+                let work_area = monitor.work_area();
+                (
+                    work_area.position.x,
+                    work_area.position.y,
+                    work_area.size.width,
+                    work_area.size.height,
+                )
+            })
+            .unwrap_or_else(work_area);
+        let width = 420u32.min(available_width.saturating_sub(48).max(1));
+        let aspect = f64::from(target_bounds.2.max(1)) / f64::from(target_bounds.3.max(1));
+        let height = ((f64::from(width) / aspect).round() as u32)
+            .clamp(1, available_height.saturating_sub(48).max(1));
+        let _ = window.set_size(tauri::PhysicalSize::new(width, height));
+        let _ = window.set_position(tauri::PhysicalPosition::new(
+            x + available_width.saturating_sub(width).saturating_sub(24) as i32,
+            y + available_height.saturating_sub(height).min(24) as i32,
+        ));
+    }
+    configure_floating_window(&window);
+    if !set_window_capture_excluded(&window, true) {
+        let _ = window.hide();
+        eprintln!("recording preview disabled because capture exclusion is unavailable");
+        return;
+    }
+    let _ = window.show();
+}
+
+fn hide_recording_preview(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("recording-preview") {
+        let _ = window.hide();
+    }
+}

@@ -9,10 +9,10 @@ tools.
 | Area | Kelios now | Leading products |
 | --- | --- | --- |
 | Capture target | Display, region, and application-window selection on Windows and macOS | Browser-tab capture |
-| Recording controls | Cancelable countdown, synchronized start/pause/resume/stop, and a capture-excluded live output monitor | Restart, rewind, and re-record |
+| Recording controls | Cancelable countdown, synchronized start/pause/resume/stop, a capture-excluded live output monitor, and capture-excluded screen drawing tools | Restart, rewind, and re-record |
 | Camera composition | Camera can be baked in or exported as a separate synchronized track | Scene presets and non-destructive repositioning after recording |
 | Audio | Microphone and system audio can be mixed or exported as synchronized WAV stems; microphone supports local AI noise removal, leveling, and studio enhancement | Acoustic echo cancellation and per-track post-production controls |
-| Editor foundation | Versioned multi-track project schema, synchronized source clips, and timeline viewer | Core editing tools, transcript editing, preview playback, undo/redo, and deterministic export |
+| Editor foundation | Versioned multi-track project schema, synchronized source clips, vector annotation tracks, and timeline viewer | Transcript editing and deterministic export |
 | AI-assisted editing | Not implemented | Plain-language edit requests converted into reviewable and reversible timeline operations |
 | Sound effects | Not implemented | Built-in and custom sound libraries with manual or AI-assisted placement |
 | Stickers | Not implemented | Built-in and custom sticker libraries with manual or AI-assisted placement and animation |
@@ -44,7 +44,7 @@ to reproduce every cloud collaboration feature immediately:
 
 | Category | Feature | Planned behavior | AI role |
 | --- | --- | --- | --- |
-| Editor foundation | Multi-track timeline | **Implemented:** Versioned synchronized tracks for screen, camera, microphone, system audio, captions, sound effects, stickers, and generated voices; combined recordings reopen as screen plus mixed-audio lanes; audio waveforms and editor metadata are cached persistently | Use the shared timeline as the source for every suggested edit |
+| Editor foundation | Multi-track timeline | **Implemented:** Versioned synchronized tracks for screen, camera, microphone, system audio, annotations, captions, sound effects, stickers, and generated voices; combined recordings reopen as screen plus mixed-audio lanes; audio waveforms and editor metadata are cached persistently | Use the shared timeline as the source for every suggested edit |
 | Editor foundation | Core editing tools | **Implemented:** Select clips and apply validated, non-destructive trim, playhead split, crop, stitch/close-gap, visual composition, opacity, mute, and volume operations; visual clips support magnetic reordering, ripple deletion, visible cut boundaries, and edited-sequence preview playback while audio clips remain freely positioned so gaps represent silence; the timeline supports playhead-centered zoom, horizontal scrolling, adaptive millisecond labels, and frame-snapped seeking | Apply the same structured project operations without modifying original media |
 | Editor foundation | Safe editing workflow | **Partially implemented:** Preview, autosave, and bounded per-project undo/redo are available; project recovery and deterministic export remain | Make every AI operation visible, reproducible, and reversible |
 | Editor foundation | Transcript editing | Link editable transcript words and sentences to their media segments | Convert text corrections and deletions into synchronized timeline edits |
@@ -78,7 +78,7 @@ Serious editing and AI layout features require camera and audio sources to
 remain separate instead of being permanently baked into the screen recording.
 A future Kelios project should preserve screen video, camera video,
 microphone audio, system audio, cursor/click events, the presenter script,
-transcript metadata, sound effects, and stickers as independent synchronized
+transcript metadata, annotations, sound effects, and stickers as independent synchronized
 assets. The project manifest should store asset references and deterministic,
 non-destructive edit operations so manual and AI edits share the same undoable
 pipeline and can be reproduced during export. Transcript and caption tracks

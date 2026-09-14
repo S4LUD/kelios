@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "identifier": "com.s4lud.kelios",
   "build": {
-    "beforeDevCommand": "dx serve --port 1420 --interactive false",
+    "beforeDevCommand": "dx serve --web --port 1420 --interactive false",
     "devUrl": "http://localhost:1420",
     "beforeBuildCommand": "dx bundle --release",
     "frontendDist": "../dist/public"
@@ -16,11 +16,10 @@
       {
         "label": "main",
         "title": "kelios",
-        "width": 1180,
+        "width": 1200,
         "height": 760,
-        "minWidth": 900,
-        "minHeight": 620,
-        "resizable": true,
+        "resizable": false,
+        "maximizable": true,
         "center": true,
         "backgroundColor": "#0d0e10"
       },
@@ -61,7 +60,7 @@
       {
         "label": "recording-controls",
         "url": "/#controls",
-        "width": 300,
+        "width": 394,
         "height": 64,
         "decorations": false,
         "transparent": true,
@@ -91,10 +90,29 @@
         "maximizable": false,
         "closable": false,
         "shadow": false
+      },
+      {
+        "label": "annotation-overlay",
+        "url": "/#annotations",
+        "width": 1,
+        "height": 1,
+        "decorations": false,
+        "transparent": true,
+        "backgroundColor": "#00000000",
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "visible": false,
+        "resizable": false,
+        "minimizable": false,
+        "maximizable": false,
+        "closable": false,
+        "shadow": false
       }
     ],
     "security": {
       "csp": "default-src 'self' customprotocol: asset:; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' asset: http://asset.localhost blob: data:; media-src 'self' asset: http://asset.localhost blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; frame-src 'none'",
+      "devCsp": "default-src 'self' customprotocol: asset:; connect-src 'self' ipc: http://ipc.localhost ws://localhost:1420 ws://127.0.0.1:1420; img-src 'self' asset: http://asset.localhost blob: data:; media-src 'self' asset: http://asset.localhost blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; frame-src 'none'",
       "assetProtocol": {
         "enable": true,
         "scope": [

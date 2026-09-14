@@ -1,44 +1,109 @@
 # Kelios
 
-Kelios is a local-first desktop screen recorder for creating polished screen
-demos and presentations. It records a display or an individual application
-window together with microphone audio, system audio, a movable camera bubble,
-and cursor-focused zoom effects.
+Kelios is a local-first desktop screen recorder and non-destructive editor for
+creating polished screen demos, walkthroughs, and presentations. It records a
+display or application window together with microphone audio, system audio, a
+movable camera bubble, and cursor-focused zoom effects.
 
 Recordings stay on the computer. Kelios does not require an account or upload
-recordings to a hosted service.
+media to a hosted service.
 
 ## Current Features
 
+### Recording
+
 - Visual capture-target picker for displays and application windows
-- Native display, region, and application-window capture on Windows and macOS
-- Cursor rendering and click feedback on both desktop platforms
-- Selectable microphones and system-audio capture on Windows and macOS
-- Local AI microphone noise suppression, automatic leveling, and optional studio voice enhancement
-- Optional separate-media projects with synchronized screen, camera, microphone, and system-audio tracks
+- Native Windows and macOS capture with cursor rendering and click feedback
+- Automatic display refresh rate, 24, 30, and 60 FPS modes
+- MP4 and MKV output with hardware H.264 detection and FFmpeg fallback
+- Full-screen animated countdown with a skip action
+- Synchronized pause and resume
+- Draggable floating recording controls with stop, pause/resume, and live
+  microphone mute/unmute
+- Capture-excluded screen drawing palette with pen, highlighter, shapes,
+  colors, erasing, undo, redo, and clear controls
+- Microphone activity feedback directly on the floating mic icon
+- Optional draggable live output monitor, which can be disabled to avoid its
+  preview rendering and frame-transfer work
+- Automatic application minimization while recording and restoration after
+  stopping
+- In-app completion actions and native system notifications
+
+### Audio
+
+- Selectable microphone and system-audio sources on Windows and macOS
+- Independent microphone and system-audio input levels
+- Live input meters that return to zero during silence
+- Local RNNoise-based microphone noise suppression
+- Automatic voice leveling and optional studio voice enhancement
+- Runtime microphone muting that writes synchronized silence without stopping
+  capture or shifting the timeline
+
+### Camera and composition
+
 - Draggable camera preview with circular and rectangular layouts
-- Camera resizing and capture-hidden preview controls
-- Capture-excluded live recording monitor: fullscreen on a secondary display or compact and draggable on a single display
-- Camera background blur and custom background images without a green screen
-- Manual cursor-following zoom presets:
-  - `F6` toggles 1.5x zoom
-  - `F7` toggles 2.5x zoom
-  - `Shift+F8` toggles 4x zoom
-- Automatic, 24, 30, and 60 FPS recording modes
-- Full-screen skippable recording countdown and synchronized pause/resume
-- MP4 and MKV output
-- Hardware H.264 encoder detection with a software fallback through FFmpeg
-- Direct access to the completed recording and its containing folder
+- Three preview sizes with compact, capture-hidden controls
+- Camera background blur, solid color, and custom background images without a
+  green screen
+- Camera reuse across source changes to avoid unnecessary device restarts
+- Camera-only separate recording track when separate media is enabled
+- Camera shape preserved as non-destructive project metadata and reproduced in
+  the editor
+
+### Editor foundation
+
+- Recorder and editor workspaces inside the same native application window
+- Project library with thumbnails, editable project names, and permanent
+  recording deletion
+- Versioned project manifest with synchronized screen, camera, microphone,
+  system audio, annotations, captions, sound effects, stickers, and
+  generated-voice track types
+- Synchronized vector annotation tracks for separate-media projects, with
+  combined recordings baking annotations directly into the video
+- Combined recordings reopen as a screen lane with their embedded mixed-audio
+  lane
+- Separate-media recordings preserve clean synchronized source tracks
+- Video preview with custom playback, rewind, and forward controls
+- Audio playback synchronized with the edited visual sequence
+- Audio waveforms and cached project metadata
+- Selectable clips with non-destructive trim, split, crop, position, scale,
+  opacity, mute, volume, reorder, delete, and close-gap operations
+- Bounded per-project undo and redo history
+- Draggable playhead, frame-snapped seeking, horizontal scrolling, timeline
+  zoom, and adaptive millisecond labels
 
 Kelios currently captures an entire browser window, not an individual browser
 tab.
 
+## Recording Formats
+
+Kelios supports two recording workflows:
+
+- **Combined media:** saves one video containing the screen and mixed audio.
+- **Separate media:** saves a Kelios project folder containing synchronized
+  screen, camera, microphone, and system-audio assets plus `project.json`.
+
+Separate media is enabled by default and recommended when the recording will be
+edited. Muted microphone periods remain present as silence, so all tracks keep
+the same project clock.
+
+Completed recordings are saved to `Kelios Recordings` inside the user's Videos
+folder. If that folder is unavailable, Kelios falls back to Documents and then
+the current working directory.
+
+MP4 recording uses an intermediate MKV file and remuxes it after recording is
+stopped. If MP4 remuxing fails, Kelios preserves the MKV recording instead of
+discarding it.
+
 ## Platform Support
 
-- Windows and macOS 13+ support display, region, and application-window
-  recording; microphone and system audio; camera capture and effects;
-  cursor/click tracking; global zoom shortcuts; and hardware-assisted output.
-- Linux is not currently supported.
+- **Windows:** display and application-window recording, microphone and system
+  audio, camera capture and effects, cursor/click tracking, global zoom
+  shortcuts, capture-excluded controls, and hardware-assisted output.
+- **macOS 13+:** display and application-window recording, microphone and
+  system audio, camera capture and effects, cursor/click tracking, global zoom
+  shortcuts, and hardware-assisted output.
+- **Linux:** not currently supported.
 
 On first use, macOS asks for Screen Recording, Camera, and Microphone
 permissions as the corresponding features are enabled. Usage descriptions and
@@ -61,8 +126,8 @@ Add the WebAssembly target with:
 rustup target add wasm32-unknown-unknown
 ```
 
-The production build copies FFmpeg into the Tauri bundle as an external
-binary. FFmpeg is required when packaging the application.
+Production builds package FFmpeg as an external binary. FFmpeg is required
+when packaging the application.
 
 ## Development
 
@@ -74,10 +139,16 @@ cargo tauri dev
 
 The Tauri configuration starts the Dioxus development server automatically.
 
-Run the Rust test suite:
+Run the complete Rust test suite:
 
 ```powershell
-cargo test --workspace
+cargo test --workspace --all-targets
+```
+
+Run a compile check without launching the application:
+
+```powershell
+cargo check --workspace --all-targets
 ```
 
 ## Production Build
@@ -88,15 +159,9 @@ Create the optimized application and platform installer with:
 cargo tauri build
 ```
 
-Release builds use link-time optimization and can take several minutes. The
-generated executable and installers are written beneath:
-
-```text
-target/release/
-target/release/bundle/msi/
-target/release/bundle/nsis/
-target/release/bundle/dmg/
-```
+Release builds use link-time optimization and can take several minutes. Build
+artifacts are written beneath `target/release/` and platform installers beneath
+`target/release/bundle/`.
 
 ### Production macOS release
 
@@ -119,44 +184,41 @@ version `0.1.0` must be released with tag `v0.1.0`. A release intentionally
 fails instead of emitting an unsigned or unnotarized customer artifact when
 any credential or verification is missing.
 
-## Recordings
-
-Completed recordings are saved to `Kelios Recordings` inside the user's Videos
-folder. If that folder is unavailable, Kelios falls back to Documents and then
-the current working directory.
-
-MP4 recording uses an intermediate MKV file and remuxes it after recording is
-stopped. If MP4 remuxing fails, Kelios preserves the MKV recording rather than
-discarding it.
-
 ## Architecture
 
 Kelios is a Rust workspace with a Dioxus interface hosted by Tauri:
 
 | Component | Responsibility |
 | --- | --- |
-| `src/` | Dioxus application and camera-bubble interface |
-| `src-tauri/` | Native window lifecycle, commands, and packaging |
-| `kelios-capture` | Native display, region, and application-window capture |
-| `kelios-audio` | Microphone/system capture and local AI voice processing |
+| `src/` | Dioxus recorder, editor, and floating-window interfaces |
+| `src-tauri/` | Native commands, window lifecycle, notifications, and packaging |
+| `kelios-capture` | Native display and application-window capture |
+| `kelios-audio` | Microphone/system capture, mixing, stems, and local voice processing |
 | `kelios-cam` | Camera capture, scaling, and background effects |
 | `kelios-focus` | Zoom, cursor-following, and camera placement math |
 | `kelios-hotkeys` | Global zoom hotkeys |
-| `kelios-engine` | Recording pipeline orchestration |
-| `kelios-encode` | FFmpeg encoding, audio muxing, and MP4 remuxing |
+| `kelios-engine` | Recording pipeline, synchronization, and runtime controls |
+| `kelios-encode` | FFmpeg encoding, audio muxing, and crash-safe MP4 remuxing |
+| `kelios-project` | Versioned timeline schema, validation, edits, and waveforms |
 
-The main video path is:
+The main recording path is:
 
 ```text
 native capture -> focus/camera composition -> FFmpeg encoder -> MKV or MP4
 ```
 
-Bounded frame channels favor realtime recording: when downstream processing
-cannot keep up, stale frames are dropped instead of allowing memory use and
-latency to grow without limit.
+Bounded frame and audio queues favor real-time recording. When downstream
+processing cannot keep up, stale frames are dropped instead of allowing memory
+use and latency to grow without limit. Audio writers use the shared media clock
+and emit silence for missing or muted input so tracks remain synchronized.
+
+The editor is non-destructive: operations update project metadata while source
+media remains unchanged.
 
 ## Project Status
 
-Kelios is under active development. The current application provides local
-recording and presentation tools; it does not yet include a timeline editor,
-transcription, cloud sharing, a teleprompter, or AI-assisted editing.
+Kelios is under active development. Recording and the multi-track editor
+foundation are functional. Deterministic edited-video export, transcript-based
+editing, captions and translation, teleprompter tools, cloud sharing, and the
+AI editing assistant remain planned work. See [FEATURE_GAPS.md](FEATURE_GAPS.md)
+for the current roadmap.

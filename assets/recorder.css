@@ -1,0 +1,92 @@
+/* Recorder and editor share one restrained application shell. */
+.recorder-workspace.container {
+    position: relative;
+    display: flex;
+    width: 100%;
+    max-width: none;
+    min-height: 100vh;
+    margin: 0;
+    padding: 16px 16px 16px 112px;
+    gap: 16px;
+    overflow-y: auto;
+    background: #08090a;
+}
+
+.recording-preview-shell {
+    position: fixed;
+    inset: 0;
+    display: grid;
+    overflow: hidden;
+    place-items: center;
+    background: #050607;
+    border-radius: 12px;
+    box-shadow: none;
+    cursor: grab;
+}
+.recording-preview-shell:active { cursor: grabbing; }
+.recording-preview-canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    background: #050607;
+    opacity: 0;
+    transition: opacity 120ms ease;
+}
+.recording-preview-canvas.live { opacity: 1; }
+.recording-preview-loading {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: var(--text-soft);
+    background: #050607;
+    font-size: var(--type-body);
+    pointer-events: none;
+}
+.recording-preview-canvas.live + .recording-preview-loading { display: none; }
+.recording-preview-drag-surface {
+    position: absolute;
+    z-index: 2;
+    inset: 0;
+    background: transparent;
+    cursor: grab;
+}
+.recording-preview-drag-surface:active { cursor: grabbing; }
+@media (min-width: 600px) {
+    .recording-preview-shell { border-radius: 0; }
+}
+.recorder-workspace > :not(.recorder-rail) { width: 100%; align-self: stretch; }
+.recorder-workspace .recorder-rail { position: fixed; z-index: 20; top: 16px; bottom: 16px; left: 16px; width: 80px; }
+.recorder-workspace .header { min-height: 40px; padding: 0; justify-content: flex-end; }
+.recorder-workspace .badge { min-height: 36px; padding-inline: 14px; font-size: var(--type-supporting); }
+.recorder-workspace .hero,
+.recorder-workspace .hero.live { display: grid; padding: 24px; align-items: center; grid-template-columns: minmax(0, 1fr) auto; gap: 24px; background: #111214; border-color: rgba(255, 255, 255, 0.07); border-radius: 13px; box-shadow: none; }
+.recorder-workspace .hero::after { display: none; }
+.recorder-workspace .hero h2 { font-size: 26px; font-weight: 590; }
+.recorder-workspace .hero-sub { font-size: 16px; }
+.recorder-workspace .actions { margin-top: 0; }
+.recorder-workspace .actions button { min-width: 148px; min-height: 42px; border-radius: 9px; box-shadow: none; font-size: var(--type-body); }
+.recorder-workspace .actions button.primary { color: #090a0b; background: #a8e5f4; }
+.recorder-workspace .hint { padding: 14px 16px; background: #0e0f11; border-color: rgba(255, 255, 255, 0.06); border-radius: 11px; font-size: var(--type-supporting); }
+.recorder-workspace .hint-title { font-size: var(--type-title); }
+.recorder-workspace .hint b { font-size: var(--type-metadata); }
+.recorder-workspace .stat { padding: 14px 16px; background: #111214; border-color: rgba(255, 255, 255, 0.07); border-radius: 11px; }
+.recorder-workspace .stat .label { font-size: var(--type-metadata); }
+.recorder-workspace .stat .value { font-size: 18px; }
+.recorder-workspace .stat .value.zoom { color: #c8d0d5; }
+.recorder-workspace .settings-panel { display: flex; overflow: visible; flex-direction: column; gap: 6px; background: transparent; border: 0; border-radius: 0; }
+.recorder-workspace .panel-heading { padding: 8px var(--space-row-x) 10px; border-bottom: 0; }
+.recorder-workspace .panel-heading h3 { font-size: var(--type-title); line-height: 1.35; }
+.recorder-workspace .panel-heading p { margin-top: 4px; font-size: var(--type-supporting); line-height: 1.45; }
+.recorder-workspace .format-row,
+.recorder-workspace .settings-panel .format-row:last-child { min-height: 72px; padding: var(--space-row-y) var(--space-row-x); align-items: center; background: #17191b; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 9px; }
+.recorder-workspace .settings-panel .format-label { font-size: var(--type-title); font-weight: 500; line-height: 1.35; }
+.recorder-workspace .setting-copy { gap: 5px; }
+.recorder-workspace .settings-panel .setting-note { max-width: 440px; font-size: var(--type-supporting); line-height: 1.45; }
+.recorder-workspace button.seg { min-height: 38px; padding-inline: 14px; font-size: var(--type-body); }
+.recorder-workspace select.picker { min-height: 42px; font-size: var(--type-body); }
+.recorder-workspace .source-picker-trigger { min-height: 52px; padding: 9px 14px; }
+.recorder-workspace .source-picker-trigger-copy b { font-size: var(--type-title); }
+.recorder-workspace .source-picker-trigger-copy small { font-size: var(--type-supporting); }
+.recorder-workspace .volume-value { font-size: var(--type-supporting); }

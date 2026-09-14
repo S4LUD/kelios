@@ -1,0 +1,121 @@
+/// Returns the latest preview as binary IPC: width/height (u32 LE), sequence
+/// (u64 LE), then RGBA pixels for browser `ImageData`. Native capture and
+/// effects remain BGRA; conversion at this boundary prevents red/blue channel
+/// swapping without complicating the hot native pipeline. An empty response
+/// means no newer frame. This avoids JSON, base64 expansion, and
+/// duplicate-frame transfers.
+fn extend_rgba_from_bgra(output: &mut Vec<u8>, bgra: &[u8]) {
+    debug_assert_eq!(bgra.len() % 4, 0);
+    for pixel in bgra.chunks_exact(4) {
+        output.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
+    }
+}
+
+#[tauri::command]
+fn get_camera_frame(after: Option<u64>, state: State<AppState>) -> tauri::ipc::Response {
+    let guard = state.1.lock().unwrap();
+    let frame = guard
+        .as_ref()
+        .and_then(|preview| preview.slot.lock().unwrap().clone());
+    drop(guard);
+    match frame {
+        Some(frame) if !after.is_some_and(|sequence| sequence >= frame.sequence) => {
+            let mut payload = Vec::with_capacity(16 + frame.data.len());
+            payload.extend_from_slice(&frame.width.to_le_bytes());
+            payload.extend_from_slice(&frame.height.to_le_bytes());
+            payload.extend_from_slice(&frame.sequence.to_le_bytes());
+            extend_rgba_from_bgra(&mut payload, &frame.data);
+            tauri::ipc::Response::new(payload)
+        }
+        _ => tauri::ipc::Response::new(Vec::<u8>::new()),
+    }
+}
+
+/// Returns a throttled RGBA copy of the exact composited recording output.
+/// The shared frame uses `Arc` storage, so polling never copies the encoder's
+/// full-resolution buffer or holds the engine lock during IPC serialization.
+#[tauri::command]
+fn get_recording_preview_frame(after: Option<u64>, state: State<AppState>) -> tauri::ipc::Response {
+    let frame = state
+        .0
+        .lock()
+        .unwrap_or_else(|value| value.into_inner())
+        .as_ref()
+        .and_then(|handle| {
+            handle
+                .preview
+                .lock()
+                .unwrap_or_else(|value| value.into_inner())
+                .clone()
+        });
+    match frame {
+        Some(frame) if !after.is_some_and(|sequence| sequence >= frame.sequence) => {
+            let mut payload = Vec::with_capacity(16 + frame.data.len());
+            payload.extend_from_slice(&frame.width.to_le_bytes());
+            payload.extend_from_slice(&frame.height.to_le_bytes());
+            payload.extend_from_slice(&frame.sequence.to_le_bytes());
+            payload.extend_from_slice(&frame.data);
+            tauri::ipc::Response::new(payload)
+        }
+        _ => tauri::ipc::Response::new(Vec::<u8>::new()),
+    }
+}
+
+#[tauri::command]
+fn get_status(state: State<AppState>) -> StatusInfo {
+    let guard = state.0.lock().unwrap();
+    match guard.as_ref() {
+        Some(handle) => {
+            use std::sync::atomic::Ordering;
+            let mic_muted = handle.microphone_muted();
+            let mic_level = if handle.microphone_enabled() && !mic_muted {
+                let gain = state.2.lock().unwrap().gain;
+                (kelios_engine::load_audio_level(&handle.mic_level) * gain).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            StatusInfo {
+                recording: true,
+                paused: handle.is_paused(),
+                mic_enabled: handle.microphone_enabled(),
+                mic_muted,
+                mic_level,
+                live_preview: handle.live_preview_enabled(),
+                annotation_active: state.13.load(Ordering::Acquire),
+                annotations_visible: handle.annotations_visible(),
+                fps: handle.fps,
+                elapsed_ms: handle.elapsed_ms(),
+                frames_captured: handle.stats.frames_captured.load(Ordering::Relaxed),
+                frames_encoded: handle.stats.frames_encoded.load(Ordering::Relaxed),
+                frames_dropped: handle.stats.frames_dropped_capture.load(Ordering::Relaxed)
+                    + handle
+                        .stats
+                        .frames_dropped_transform
+                        .load(Ordering::Relaxed),
+                zoom_active: handle.zoom.active.load(Ordering::Relaxed),
+                zoom_scale: *handle.zoom.scale.lock().unwrap(),
+                zoom_preset: handle.zoom.preset_id.lock().unwrap().clone(),
+                error: handle.failure(),
+            }
+        }
+        None => StatusInfo {
+            recording: false,
+            paused: false,
+            mic_enabled: false,
+            mic_muted: false,
+            mic_level: 0.0,
+            live_preview: false,
+            annotation_active: false,
+            annotations_visible: false,
+            fps: 0,
+            elapsed_ms: 0,
+            frames_captured: 0,
+            frames_encoded: 0,
+            frames_dropped: 0,
+            zoom_active: false,
+            zoom_scale: 1.0,
+            zoom_preset: String::from("-"),
+            error: None,
+        },
+    }
+}
