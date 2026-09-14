@@ -22,14 +22,17 @@ use tracing::{info, warn};
 
 use kelios_project::{AudioWaveform, DEFAULT_WAVEFORM_POINTS_PER_SECOND, WaveformPeak};
 
+mod editor_annotation_export;
+mod editor_export;
+mod editor_export_graph;
 /// Windows creation flag that keeps the ffmpeg console window from flashing
 /// over the UI (the encoder is spawned from a windowed app).
-#[cfg(windows)]
 mod ffmpeg;
 mod finalize;
 mod model;
 mod pipeline;
 
+pub use editor_export::{EditorExportControl, EditorExportRequest, export_editor_project};
 use ffmpeg::ffmpeg_command;
 pub use ffmpeg::{MediaProbe, generate_media_thumbnail, probe_media, summarize_media_audio};
 use finalize::*;

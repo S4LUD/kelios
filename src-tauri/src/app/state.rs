@@ -25,6 +25,8 @@ struct AppState(
     Mutex<EditorHistory>,
     /// Whether the full-screen annotation overlay currently accepts input.
     AtomicBool,
+    /// Background editor export and its shared progress/cancellation state.
+    Mutex<Option<EditorExportTask>>,
 );
 
 const MAX_EDITOR_HISTORY: usize = 100;
@@ -86,6 +88,23 @@ struct EditorEditResult {
     project: ProjectManifest,
     can_undo: bool,
     can_redo: bool,
+}
+
+#[derive(Clone)]
+struct EditorExportTask {
+    cancel: Arc<AtomicBool>,
+    progress_milli: Arc<AtomicU64>,
+    outcome: Arc<Mutex<Option<Result<(), String>>>>,
+    source_path: String,
+    destination: String,
+}
+
+#[derive(Serialize)]
+struct EditorExportStatus {
+    state: &'static str,
+    progress_milli: u64,
+    destination: Option<String>,
+    error: Option<String>,
 }
 
 struct BubbleState {
@@ -279,6 +298,8 @@ struct EditorSession {
     output_path: String,
     project: ProjectManifest,
     asset_paths: Vec<EditorAssetPath>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery_notice: Option<String>,
 }
 
 #[derive(Serialize, Clone)]

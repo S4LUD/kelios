@@ -1,4 +1,5 @@
 use super::*;
+use crate::camera_timeline::CameraLayoutTimeline;
 
 pub(super) fn add_manifest_track(
     manifest: &mut ProjectManifest,
@@ -332,6 +333,9 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
         .filter(|feed| feed.circle)
         .map(|_| VisualMask::Circle)
         .unwrap_or_default();
+    let camera_layout_timeline = camera_composition.map(|composition| {
+        CameraLayoutTimeline::new(source, capture_bounds, camera_mask, composition)
+    });
 
     let encoder = kelios_encode::spawn_encoder(
         EncodeConfig {
@@ -427,6 +431,7 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
         camera_track,
         camera_mask,
         camera_composition,
+        camera_layout_timeline,
         separate_media: config.separate_media,
         project_dir: config.separate_media.then_some(recording_out_dir),
         audio_tracks,

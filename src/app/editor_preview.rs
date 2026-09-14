@@ -14,24 +14,36 @@ pub(super) fn EditorPreview(
     let playback_clock = playing;
     let mut playback_playhead = playhead_seconds;
     let playback_video_slot = active_video_slot;
-    use_future(move || async move {
-        loop {
-            if playback_clock() {
-                next_animation_frame().await;
-                if let Some(timeline) = sync_editor_playhead_position() {
-                    if let Some(next_timeline) =
-                        advance_editor_visual_boundary(timeline, playback_video_slot)
-                    {
-                        playback_playhead.set(next_timeline);
-                    } else {
-                        sync_editor_preview_video(timeline);
+    let camera_layout_ranges = editor_camera_playback::layout_ranges(&project);
+    let mut playback_camera_layout = use_signal(|| usize::MAX);
+    use_future(move || {
+        let camera_layout_ranges = camera_layout_ranges.clone();
+        async move {
+            loop {
+                if playback_clock() {
+                    next_animation_frame().await;
+                    if let Some(timeline) = sync_editor_playhead_position() {
+                        let camera_layout =
+                            editor_camera_playback::active_layout(&camera_layout_ranges, timeline);
+                        if playback_camera_layout() != camera_layout {
+                            playback_camera_layout.set(camera_layout);
+                            playback_playhead.set(timeline);
+                        }
+                        if let Some(next_timeline) =
+                            advance_editor_visual_boundary(timeline, playback_video_slot)
+                        {
+                            playback_playhead.set(next_timeline);
+                        } else {
+                            sync_editor_preview_video(timeline);
+                        }
                     }
+                } else {
+                    sleep_ms(50).await;
                 }
-            } else {
-                sleep_ms(50).await;
             }
         }
     });
+    let _camera_layout_revision = playback_camera_layout();
     let _ = selected_clip;
     let ticks_per_second = f64::from(project.timebase.ticks_per_second.max(1));
     let timeline_seconds = playhead_seconds().clamp(0.0, project.duration_seconds());
@@ -280,7 +292,7 @@ pub(super) fn EditorPreview(
                 })
                 .unwrap_or(("", String::new()));
             Some((
-                camera_clip.id.clone(),
+                camera_asset.id.clone(),
                 convert_file_src(camera_path),
                 camera_clip.timeline_start_ticks as f64 / ticks_per_second,
                 camera_clip

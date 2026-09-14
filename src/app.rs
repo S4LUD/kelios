@@ -31,7 +31,9 @@ mod annotation_toolbar;
 mod audio_settings;
 mod camera_settings;
 mod editor_annotations;
+mod editor_camera_playback;
 mod editor_commands;
+mod editor_export;
 mod editor_playback;
 mod editor_preview;
 mod editor_timeline;
@@ -51,6 +53,7 @@ mod runtime;
 use audio_settings::AudioSettings;
 use camera_settings::CameraSettings;
 use editor_commands::*;
+use editor_export::EditorExportControl;
 use editor_playback::*;
 use editor_preview::EditorPreview;
 use editor_timeline::TimelineView;
@@ -71,9 +74,7 @@ use recording_settings::RecordingSettings;
 use recording_toast::RecordingToast;
 use runtime::{Stylesheets, next_animation_frame, set_cursor_suppressed, sleep_ms};
 
-/// Auxiliary windows render from location hashes without recorder hooks.
 mod overlays;
-
 use overlays::auxiliary_window;
 
 pub fn App() -> Element {

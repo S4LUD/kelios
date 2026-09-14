@@ -1,0 +1,186 @@
+fn editor_export_status(
+    task: Option<&EditorExportTask>,
+    active_source: Option<&str>,
+) -> EditorExportStatus {
+    let Some(task) = task else {
+        return EditorExportStatus {
+            state: "idle",
+            progress_milli: 0,
+            destination: None,
+            error: None,
+        };
+    };
+    let outcome = task.outcome.lock().unwrap();
+    if active_source != Some(task.source_path.as_str()) {
+        return EditorExportStatus {
+            state: if outcome.is_none() { "busy_other" } else { "idle" },
+            progress_milli: 0,
+            destination: None,
+            error: None,
+        };
+    }
+    let (state, error) = match outcome.as_ref() {
+        None => ("running", None),
+        Some(Ok(())) => ("completed", None),
+        Some(Err(error)) if error == "export canceled" => ("canceled", None),
+        Some(Err(error)) => ("failed", Some(error.clone())),
+    };
+    EditorExportStatus {
+        state,
+        progress_milli: task.progress_milli.load(Ordering::Acquire).min(1_000),
+        destination: Some(task.destination.clone()),
+        error,
+    }
+}
+
+#[tauri::command]
+fn get_editor_export_status(state: State<AppState>) -> EditorExportStatus {
+    let active_source = state
+        .10
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|session| session.output_path.clone());
+    editor_export_status(
+        state.14.lock().unwrap().as_ref(),
+        active_source.as_deref(),
+    )
+}
+
+#[tauri::command]
+fn cancel_editor_export(state: State<AppState>) -> OpResult<()> {
+    let exports = state.14.lock().unwrap();
+    let Some(task) = exports.as_ref() else {
+        return OpResult::err("no editor export is active");
+    };
+    if task.outcome.lock().unwrap().is_some() {
+        return OpResult::err("editor export has already finished");
+    }
+    task.cancel.store(true, Ordering::Release);
+    OpResult::ok(())
+}
+
+#[tauri::command]
+async fn start_editor_export(
+    state: State<'_, AppState>,
+) -> Result<OpResult<EditorExportStatus>, String> {
+    let session = match state.10.lock().unwrap().clone() {
+        Some(session) => session,
+        None => return Ok(OpResult::err("no editor project is open")),
+    };
+    if state
+        .14
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|task| task.outcome.lock().unwrap().is_none())
+    {
+        return Ok(OpResult::err("an editor export is already running"));
+    }
+    let output_path = std::path::PathBuf::from(&session.output_path);
+    let directory = if output_path.is_dir() {
+        output_path.parent().map(std::path::Path::to_path_buf)
+    } else {
+        output_path.parent().map(std::path::Path::to_path_buf)
+    };
+    let suggested = format!("{}-edited.mp4", session.project.project_id);
+    let destination = tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = rfd::FileDialog::new()
+            .add_filter("MP4 video", &["mp4"])
+            .set_file_name(&suggested);
+        if let Some(directory) = directory {
+            dialog = dialog.set_directory(directory);
+        }
+        dialog.save_file()
+    })
+    .await
+    .map_err(|error| format!("export dialog failed: {error}"))?;
+    let Some(mut destination) = destination else {
+        return Ok(OpResult::ok(EditorExportStatus {
+            state: "idle",
+            progress_milli: 0,
+            destination: None,
+            error: None,
+        }));
+    };
+    if !destination
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("mp4"))
+    {
+        destination.set_extension("mp4");
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    let progress_milli = Arc::new(AtomicU64::new(0));
+    let outcome = Arc::new(Mutex::new(None));
+    let task = EditorExportTask {
+        cancel: cancel.clone(),
+        progress_milli: progress_milli.clone(),
+        outcome: outcome.clone(),
+        source_path: session.output_path.clone(),
+        destination: destination.to_string_lossy().into_owned(),
+    };
+    *state.14.lock().unwrap() = Some(task.clone());
+    let worker_outcome = outcome.clone();
+    if let Err(error) = std::thread::Builder::new()
+        .name("kelios-editor-export".into())
+        .spawn(move || {
+            let request = kelios_encode::EditorExportRequest {
+                project: session.project,
+                assets: session
+                    .asset_paths
+                    .into_iter()
+                    .map(|asset| (asset.asset_id, std::path::PathBuf::from(asset.path)))
+                    .collect(),
+                destination,
+            };
+            let control = kelios_encode::EditorExportControl {
+                cancel,
+                progress_milli,
+            };
+            let result = kelios_encode::export_editor_project(request, control)
+                .map_err(|error| format!("{error:#}"));
+            *outcome.lock().unwrap() = Some(result);
+        })
+    {
+        *worker_outcome.lock().unwrap() = Some(Err(format!(
+            "could not start export worker: {error}"
+        )));
+        return Ok(OpResult::err("could not start export worker"));
+    }
+    Ok(OpResult::ok(editor_export_status(
+        Some(&task),
+        Some(&task.source_path),
+    )))
+}
+
+#[cfg(test)]
+mod editor_export_status_tests {
+    use super::*;
+
+    fn task(outcome: Option<Result<(), String>>) -> EditorExportTask {
+        EditorExportTask {
+            cancel: Arc::new(AtomicBool::new(false)),
+            progress_milli: Arc::new(AtomicU64::new(1_000)),
+            outcome: Arc::new(Mutex::new(outcome)),
+            source_path: String::from("project-a"),
+            destination: String::from("project-a-export.mp4"),
+        }
+    }
+
+    #[test]
+    fn completed_export_is_hidden_from_another_project() {
+        let export = task(Some(Ok(())));
+        let status = editor_export_status(Some(&export), Some("project-b"));
+        assert_eq!(status.state, "idle");
+        assert!(status.destination.is_none());
+    }
+
+    #[test]
+    fn running_export_blocks_another_project_without_leaking_its_path() {
+        let export = task(None);
+        let status = editor_export_status(Some(&export), Some("project-b"));
+        assert_eq!(status.state, "busy_other");
+        assert!(status.destination.is_none());
+    }
+}

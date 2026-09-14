@@ -149,7 +149,7 @@ fn start_recording(
         // Separate-media mode always excludes the visible bubble because the
         // engine writes that same feed to its own clean camera track.
         if let Some(bubble) = app.get_webview_window("cam-bubble") {
-            set_window_capture_excluded(&bubble, true);
+            require_window_capture_excluded(&bubble);
         }
     }
     match start(config) {

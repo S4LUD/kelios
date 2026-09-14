@@ -1,7 +1,7 @@
 use super::*;
 
 #[component]
-pub(super) fn AlertModal(message: String, on_close: EventHandler<()>) -> Element {
+pub(super) fn AlertModal(title: String, message: String, on_close: EventHandler<()>) -> Element {
     let close_from_backdrop = on_close.clone();
     rsx! {
         div { class: "app-alert-modal-layer",
@@ -16,7 +16,7 @@ pub(super) fn AlertModal(message: String, on_close: EventHandler<()>) -> Element
                 aria_modal: "true",
                 aria_labelledby: "app-alert-title",
                 aria_describedby: "app-alert-description",
-                h2 { id: "app-alert-title", "Coming soon" }
+                h2 { id: "app-alert-title", "{title}" }
                 p { id: "app-alert-description", "{message}" }
                 div { class: "app-alert-modal-actions",
                     button {
@@ -89,6 +89,9 @@ pub(super) fn EditorWindow(
                         })
                         .unwrap_or(true);
                     if changed {
+                        if let Some(notice) = next.recovery_notice.clone() {
+                            editor_notice.set(Some(notice));
+                        }
                         project_name.set(next.project.project_id.clone());
                         let selected_exists = next.project.tracks.iter().any(|track| {
                             track
@@ -259,6 +262,10 @@ pub(super) fn EditorWindow(
                                     }
                                 }
                             }
+                            EditorExportControl {
+                                key: "{active_output_path}",
+                                project_path: active_output_path.clone()
+                            }
                         }
                     }
                 }
@@ -363,6 +370,7 @@ pub(super) fn EditorWindow(
                     div { class: "editor-workspace",
                         div { class: "editor-upper-workspace",
                             EditorPreview {
+                                key: "{active.project.project_id}",
                                 project: active.project.clone(),
                                 selected_clip: selected_clip(),
                                 asset_paths: active.asset_paths.clone(),
@@ -468,6 +476,7 @@ pub(super) fn EditorWindow(
                 }
                 if let Some(message) = editor_notice() {
                     AlertModal {
+                        title: String::from("Project recovered"),
                         message,
                         on_close: move |_| editor_notice.set(None)
                     }

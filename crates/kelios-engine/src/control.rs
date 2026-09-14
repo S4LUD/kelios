@@ -1,4 +1,5 @@
 use super::*;
+use crate::camera_timeline::CameraLayoutTimeline;
 
 #[derive(Clone)]
 pub(super) struct MediaClock {
@@ -90,6 +91,7 @@ pub struct EngineHandle {
     pub(super) camera_track: Option<JoinHandle<Result<Option<kelios_encode::RecordingOutput>>>>,
     pub(super) camera_mask: VisualMask,
     pub(super) camera_composition: Option<kelios_project::CompositionRect>,
+    pub(super) camera_layout_timeline: Option<CameraLayoutTimeline>,
     pub(super) separate_media: bool,
     pub(super) project_dir: Option<PathBuf>,
     pub(super) audio_tracks: Vec<(TrackKind, PathBuf)>,
@@ -171,6 +173,20 @@ impl EngineHandle {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .set_mic_muted(muted);
+        true
+    }
+
+    pub fn update_external_camera_layout(
+        &mut self,
+        circle: bool,
+        pip_width: u32,
+        desktop_position: (i32, i32),
+    ) -> bool {
+        let Some(timeline) = self.camera_layout_timeline.as_mut() else {
+            return false;
+        };
+        let at_ticks = self.clock.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
+        timeline.update(at_ticks, circle, pip_width, desktop_position);
         true
     }
 
@@ -292,6 +308,9 @@ impl EngineHandle {
                     )?;
                     manifest.set_camera_mask(self.camera_mask);
                     manifest.set_camera_composition(self.camera_composition);
+                    if let Some(timeline) = self.camera_layout_timeline.as_ref() {
+                        timeline.apply(&mut manifest);
+                    }
                 }
                 Ok(Ok(None)) => info!("camera track omitted because no camera frame arrived"),
                 Ok(Err(err)) => tracing::warn!("camera track could not be finalized: {err:#}"),

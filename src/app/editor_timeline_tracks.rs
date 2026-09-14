@@ -12,6 +12,8 @@ pub(super) fn TimelineTracks(
     error: Signal<String>,
     can_undo: Signal<bool>,
     can_redo: Signal<bool>,
+    playing: Signal<bool>,
+    playhead_seconds: Signal<f64>,
     dragging_clip: Signal<Option<TimelineClipDrag>>,
     drag_snapshot: Option<TimelineClipDrag>,
     drag_positions: std::collections::HashMap<String, u64>,
@@ -47,12 +49,10 @@ pub(super) fn TimelineTracks(
                         onclick: {
                             let track_id = track.id.clone();
                             let muted = track.muted;
-                            move |_| submit_editor_edit(
-                                EditOperation::SetTrackMuted {
-                                    track_id: track_id.clone(),
-                                    muted: !muted,
-                                },
+                            move |_| submit_editor_track_mute(
+                                track_id.clone(), !muted,
                                 session, busy, error, can_undo, can_redo,
+                                playing, playhead_seconds,
                             )
                         },
                         {timeline_track_icon(track.kind, track.muted)}

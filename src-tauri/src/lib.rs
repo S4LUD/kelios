@@ -52,7 +52,9 @@ include!("app/platform.rs");
 include!("app/state.rs");
 include!("app/recording.rs");
 include!("app/editor_loading.rs");
+include!("app/project_recovery.rs");
 include!("app/editor_mutation.rs");
+include!("app/editor_export.rs");
 include!("app/workspace.rs");
 include!("app/controls.rs");
 include!("app/annotation_window.rs");
@@ -111,6 +113,9 @@ pub fn run() {
                     }
                     state.2.lock().unwrap().pause();
                     state.11.lock().unwrap().pause();
+                    if let Some(export) = state.14.lock().unwrap().as_ref() {
+                        export.cancel.store(true, Ordering::Release);
+                    }
                     stop_preview_inner(&state);
                 }
             }
@@ -148,6 +153,9 @@ pub fn run() {
             get_editor_history_state,
             undo_editor_edit,
             redo_editor_edit,
+            start_editor_export,
+            get_editor_export_status,
+            cancel_editor_export,
             set_main_workspace,
             get_status,
             get_platform,

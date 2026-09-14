@@ -6,11 +6,39 @@ pub(super) fn external_camera_feed(
     source: (u32, u32),
     bounds: kelios_capture::CaptureRect,
 ) -> (CamFeed, CompositionRect) {
+    let (x, y, width, composition) = external_camera_layout(
+        config.pip_width,
+        config.placement,
+        config.circle,
+        source,
+        bounds,
+    );
+    (
+        CamFeed {
+            slot: config.slot.clone(),
+            placement: CameraPlacement::Absolute {
+                x: x as i32,
+                y: y as i32,
+            },
+            pip_width: Some(width),
+            circle: config.circle,
+        },
+        composition,
+    )
+}
+
+pub(super) fn external_camera_layout(
+    pip_width: u32,
+    placement: CameraPlacement,
+    circle: bool,
+    source: (u32, u32),
+    bounds: kelios_capture::CaptureRect,
+) -> (u32, u32, u32, CompositionRect) {
     let scale_x = f64::from(source.0) / f64::from(bounds.width.max(1));
     let scale_y = f64::from(source.1) / f64::from(bounds.height.max(1));
-    let width = ((f64::from(config.pip_width) * scale_x).round() as u32)
-        .clamp(64, (source.0 * 2 / 5).max(64));
-    let height = if config.circle {
+    let width =
+        ((f64::from(pip_width) * scale_x).round() as u32).clamp(64, (source.0 * 2 / 5).max(64));
+    let height = if circle {
         width
     } else {
         (width * 9 / 16).max(36)
@@ -18,7 +46,7 @@ pub(super) fn external_camera_feed(
     .min(source.1);
     let max_x = source.0.saturating_sub(width);
     let max_y = source.1.saturating_sub(height);
-    let (x, y) = match config.placement {
+    let (x, y) = match placement {
         CameraPlacement::Absolute { x, y } => (
             ((f64::from(x) * scale_x).round() as i64).clamp(0, i64::from(max_x)) as u32,
             ((f64::from(y) * scale_y).round() as i64).clamp(0, i64::from(max_y)) as u32,
@@ -34,15 +62,9 @@ pub(super) fn external_camera_feed(
     let width_milli = normalized(width, source.0).max(1).min(1_000 - x_milli);
     let height_milli = normalized(height, source.1).max(1).min(1_000 - y_milli);
     (
-        CamFeed {
-            slot: config.slot.clone(),
-            placement: CameraPlacement::Absolute {
-                x: x as i32,
-                y: y as i32,
-            },
-            pip_width: Some(width),
-            circle: config.circle,
-        },
+        x,
+        y,
+        width,
         CompositionRect {
             x_milli,
             y_milli,

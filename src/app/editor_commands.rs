@@ -148,6 +148,59 @@ pub(super) fn submit_editor_edit(
     });
 }
 
+pub(super) fn submit_editor_track_mute(
+    track_id: String,
+    muted: bool,
+    mut session: Signal<Option<EditorSessionInfo>>,
+    mut busy: Signal<bool>,
+    mut error: Signal<String>,
+    mut can_undo: Signal<bool>,
+    mut can_redo: Signal<bool>,
+    playing: Signal<bool>,
+    playhead_seconds: Signal<f64>,
+) {
+    if busy() {
+        return;
+    }
+    busy.set(true);
+    error.set(String::new());
+    spawn(async move {
+        let operation = EditOperation::SetTrackMuted { track_id, muted };
+        let args = serde_wasm_bindgen::to_value(&EditorEditArgs { operation }).unwrap();
+        match serde_wasm_bindgen::from_value::<EditorEditResp>(
+            invoke("apply_editor_edit", args).await,
+        ) {
+            Ok(EditorEditResp {
+                ok: true,
+                data: Some(result),
+                ..
+            }) => {
+                if let Some(active) = session.write().as_mut() {
+                    active.project = result.project;
+                }
+                can_undo.set(result.can_undo);
+                can_redo.set(result.can_redo);
+
+                // Let Dioxus apply the new data-muted attributes, then align
+                // every audio element with the uninterrupted video clock.
+                next_animation_frame().await;
+                let timeline = editor_preview_media()
+                    .map(|media| editor_media_timeline_seconds(&media))
+                    .unwrap_or_else(|| playhead_seconds());
+                sync_editor_preview_audio(timeline, playing(), true);
+            }
+            Ok(response) => error.set(
+                response
+                    .error
+                    .unwrap_or_else(|| String::from("Could not update track audio.")),
+            ),
+            Err(_) => error.set(String::from("Unexpected editor response.")),
+        }
+        refresh_editor_history_state(can_undo, can_redo).await;
+        busy.set(false);
+    });
+}
+
 pub(super) fn submit_editor_drag_edit(
     operation: EditOperation,
     mut dragging: Signal<Option<TimelineClipDrag>>,

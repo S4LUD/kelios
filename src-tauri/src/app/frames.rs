@@ -11,6 +11,12 @@ fn extend_rgba_from_bgra(output: &mut Vec<u8>, bgra: &[u8]) {
     }
 }
 
+fn camera_frame_changed(after: Option<u64>, current: u64) -> bool {
+    // A newly opened camera starts its sequence from the beginning. A value
+    // lower than `after` therefore represents a new session, not an old frame.
+    after != Some(current)
+}
+
 #[tauri::command]
 fn get_camera_frame(after: Option<u64>, state: State<AppState>) -> tauri::ipc::Response {
     let guard = state.1.lock().unwrap();
@@ -19,7 +25,7 @@ fn get_camera_frame(after: Option<u64>, state: State<AppState>) -> tauri::ipc::R
         .and_then(|preview| preview.slot.lock().unwrap().clone());
     drop(guard);
     match frame {
-        Some(frame) if !after.is_some_and(|sequence| sequence >= frame.sequence) => {
+        Some(frame) if camera_frame_changed(after, frame.sequence) => {
             let mut payload = Vec::with_capacity(16 + frame.data.len());
             payload.extend_from_slice(&frame.width.to_le_bytes());
             payload.extend_from_slice(&frame.height.to_le_bytes());
@@ -28,6 +34,18 @@ fn get_camera_frame(after: Option<u64>, state: State<AppState>) -> tauri::ipc::R
             tauri::ipc::Response::new(payload)
         }
         _ => tauri::ipc::Response::new(Vec::<u8>::new()),
+    }
+}
+
+#[cfg(test)]
+mod camera_frame_tests {
+    use super::camera_frame_changed;
+
+    #[test]
+    fn a_restarted_camera_sequence_is_delivered() {
+        assert!(!camera_frame_changed(Some(42), 42));
+        assert!(camera_frame_changed(Some(42), 43));
+        assert!(camera_frame_changed(Some(42), 1));
     }
 }
 

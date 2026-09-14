@@ -36,43 +36,31 @@ fn make_editor_session(output_path: std::path::PathBuf, project: ProjectManifest
             }
         })
         .collect();
+    let recovery_notice = output_path
+        .is_dir()
+        .then(|| take_project_recovery_notice(&output_path))
+        .flatten();
     EditorSession {
         output_path: output_path.to_string_lossy().into_owned(),
         project,
         asset_paths,
+        recovery_notice,
     }
 }
 
 fn read_editor_project(
     project_dir: &std::path::Path,
 ) -> Result<(std::path::PathBuf, ProjectManifest), String> {
-    const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
-
     let canonical_root = match project_dir.canonicalize() {
         Ok(path) if path.is_dir() => path,
         Ok(_) => return Err(String::from("editor project path is not a directory")),
         Err(err) => return Err(format!("could not open editor project: {err}")),
     };
-    let manifest_path = canonical_root.join("project.json");
-    let metadata = match manifest_path.metadata() {
-        Ok(metadata) => metadata,
-        Err(err) => return Err(format!("could not read project manifest: {err}")),
-    };
-    if !metadata.is_file() || metadata.len() > MAX_MANIFEST_BYTES {
-        return Err(String::from("project manifest is missing or too large"));
-    }
-    let bytes = match std::fs::read(&manifest_path) {
-        Ok(bytes) => bytes,
-        Err(err) => return Err(format!("could not read project manifest: {err}")),
-    };
     let legacy_project_id = canonical_root
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("kelios-project");
-    let mut manifest = match decode_manifest(&bytes, legacy_project_id) {
-        Ok(manifest) => manifest,
-        Err(err) => return Err(format!("project manifest is invalid: {err}")),
-    };
+    let mut manifest = read_or_recover_manifest(&canonical_root, legacy_project_id)?;
     for asset in &mut manifest.assets {
         let asset_path = canonical_root.join(&asset.relative_path);
         let canonical_asset = match asset_path.canonicalize() {
@@ -188,24 +176,19 @@ fn write_combined_project_cache(
     file.sync_all()
         .map_err(|error| format!("could not flush editor cache: {error}"))?;
     drop(file);
-    match std::fs::rename(&temporary, &cache_path) {
-        Ok(()) => Ok(()),
-        Err(error)
-            if cache_path.is_file()
-                && matches!(
-                    error.kind(),
-                    std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::PermissionDenied
-                ) =>
-        {
-            // Windows rename does not replace an existing file. This cache is
-            // reproducible, so this never removes the user's recording.
-            std::fs::remove_file(&cache_path)
-                .map_err(|error| format!("could not replace editor cache: {error}"))?;
-            std::fs::rename(&temporary, &cache_path)
-                .map_err(|error| format!("could not publish editor cache: {error}"))
-        }
-        Err(error) => Err(format!("could not publish editor cache: {error}")),
+    if !cache_path.exists() {
+        return std::fs::rename(&temporary, &cache_path)
+            .map_err(|error| format!("could not publish editor cache: {error}"));
     }
+    let previous = cache_path.with_extension("previous.json");
+    let _ = std::fs::remove_file(&previous);
+    std::fs::rename(&cache_path, &previous)
+        .map_err(|error| format!("could not back up editor cache: {error}"))?;
+    if let Err(error) = std::fs::rename(&temporary, &cache_path) {
+        let _ = std::fs::rename(&previous, &cache_path);
+        return Err(format!("could not publish editor cache: {error}"));
+    }
+    Ok(())
 }
 
 fn read_valid_combined_cache(
@@ -215,24 +198,21 @@ fn read_valid_combined_cache(
     const MAX_CACHE_BYTES: u64 = 16 * 1024 * 1024;
     let (source_len, source_modified_ms) = source_fingerprint(canonical_source).ok()?;
     let cache_path = combined_cache_path(app, canonical_source).ok()?;
-    let metadata = cache_path.metadata().ok()?;
-    if !metadata.is_file() || metadata.len() > MAX_CACHE_BYTES {
-        return None;
-    }
-    let cache =
-        serde_json::from_slice::<CombinedProjectCache>(&std::fs::read(cache_path).ok()?).ok()?;
+    let previous = cache_path.with_extension("previous.json");
     let source_filename = canonical_source.file_name()?.to_str()?;
-    let assets_match_source = cache
-        .project
-        .assets
-        .iter()
-        .all(|asset| asset.relative_path == source_filename);
-    (cache.source_path == canonical_source.to_string_lossy()
-        && cache.source_len == source_len
-        && cache.source_modified_ms == source_modified_ms
-        && assets_match_source
-        && cache.project.validate().is_ok())
-    .then_some(cache.project)
+    for candidate in [&cache_path, &previous] {
+        let Ok(metadata) = candidate.metadata() else { continue };
+        if !metadata.is_file() || metadata.len() > MAX_CACHE_BYTES { continue; }
+        let Ok(bytes) = std::fs::read(candidate) else { continue };
+        let Ok(cache) = serde_json::from_slice::<CombinedProjectCache>(&bytes) else { continue };
+        let valid = cache.source_path == canonical_source.to_string_lossy()
+            && cache.source_len == source_len
+            && cache.source_modified_ms == source_modified_ms
+            && cache.project.assets.iter().all(|asset| asset.relative_path == source_filename)
+            && cache.project.validate().is_ok();
+        if valid { return Some(cache.project); }
+    }
+    None
 }
 
 fn read_combined_recording(

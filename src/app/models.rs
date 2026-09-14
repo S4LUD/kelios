@@ -189,6 +189,8 @@ pub(super) struct EditorSessionInfo {
     pub(super) output_path: String,
     pub(super) project: ProjectManifest,
     pub(super) asset_paths: Vec<EditorAssetPath>,
+    #[serde(default)]
+    pub(super) recovery_notice: Option<String>,
 }
 
 #[derive(Deserialize, Clone, PartialEq)]
@@ -217,6 +219,21 @@ pub(super) struct EditorEditResult {
 pub(super) struct EditorHistoryState {
     pub(super) can_undo: bool,
     pub(super) can_redo: bool,
+}
+
+#[derive(Deserialize, Clone, PartialEq, Default)]
+pub(super) struct EditorExportStatus {
+    pub(super) state: String,
+    pub(super) progress_milli: u64,
+    pub(super) destination: Option<String>,
+    pub(super) error: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct EditorExportResp {
+    pub(super) ok: bool,
+    pub(super) data: Option<EditorExportStatus>,
+    pub(super) error: Option<String>,
 }
 
 #[derive(Deserialize)]

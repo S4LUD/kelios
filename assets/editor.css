@@ -54,6 +54,26 @@ button.editor-project-menu-item:hover { background: rgba(255, 255, 255, 0.06); f
 button.editor-project-menu-item b { width: 100%; overflow: hidden; font-size: var(--type-title); font-weight: 560; text-overflow: ellipsis; white-space: nowrap; }
 button.editor-project-menu-item small { color: var(--text-faint); font-size: var(--type-metadata); }
 .editor-project-menu-empty { padding: 18px 12px; color: var(--text-faint); font-size: var(--type-supporting); text-align: center; }
+.editor-export-control { display: flex; min-width: 0; margin-left: auto; align-items: center; gap: 8px; }
+.editor-export-control button { width: auto; min-width: 82px; min-height: 36px; padding: 0 14px; flex: 0 0 auto; border-radius: 9px; box-shadow: none; }
+.editor-export-start { color: #081014; background: var(--accent-light); }
+.editor-export-progress { width: min(180px, 18vw); height: 5px; overflow: hidden; background: rgba(255, 255, 255, 0.09); border-radius: 999px; }
+.editor-export-progress span { display: block; width: var(--export-progress); height: 100%; background: var(--accent-light); transition: width 160ms linear; }
+.editor-export-control > small { min-width: 34px; color: var(--text-soft); font-family: var(--mono); font-size: var(--type-metadata); text-align: right; }
+.editor-export-modal-layer { position: fixed; z-index: 1600; inset: 0; display: grid; padding: 24px; place-items: center; }
+.editor-export-modal-backdrop { position: absolute; inset: 0; background: rgba(4, 5, 7, 0.76); backdrop-filter: blur(5px); }
+.editor-export-modal { position: relative; z-index: 1; display: flex; width: min(420px, 100%); padding: 24px; align-items: center; flex-direction: column; gap: 12px; color: var(--text); text-align: center; background: #191a1e; border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: 0 24px 72px rgba(0, 0, 0, 0.48); }
+.editor-export-spinner { width: 28px; height: 28px; border: 3px solid rgba(168, 229, 244, 0.18); border-top-color: var(--accent-light); border-radius: 50%; animation: editor-export-spin 800ms linear infinite; }
+.editor-export-modal h2 { font-size: 17px; font-weight: 620; }
+.editor-export-modal p { max-width: 330px; color: var(--text-soft); line-height: 1.5; }
+.editor-export-modal-progress { width: 100%; height: 6px; margin-top: 4px; overflow: hidden; background: rgba(255, 255, 255, 0.09); border-radius: 999px; }
+.editor-export-modal-progress span { display: block; width: var(--export-progress); height: 100%; background: var(--accent-light); transition: width 160ms linear; }
+.editor-export-modal strong { color: var(--text-soft); font-family: var(--mono); font-size: var(--type-supporting); font-weight: 550; }
+.editor-export-modal button.editor-export-modal-cancel { width: auto; min-width: 120px; margin-top: 4px; flex: none; }
+.editor-export-modal-actions { display: flex; margin-top: 4px; justify-content: center; gap: 8px; }
+.editor-export-modal-actions button { width: auto; min-width: 100px; flex: none; }
+@keyframes editor-export-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .editor-export-spinner { animation: none; border-color: var(--accent-light); } }
 
 .editor-library { display: flex; min-height: 0; padding: 0; flex: 1; flex-direction: column; overflow-y: auto; background: transparent; border: 0; border-radius: 0; }
 .editor-library-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); align-content: start; gap: 16px; }

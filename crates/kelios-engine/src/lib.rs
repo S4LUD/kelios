@@ -216,6 +216,7 @@ pub struct ZoomStatus {
 mod annotations;
 mod audio_pipeline;
 mod camera_composition;
+mod camera_timeline;
 mod control;
 mod recording_loop;
 mod session;

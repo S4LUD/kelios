@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// `ffmpeg` preconfigured to run silently in the background.
@@ -53,6 +54,8 @@ pub struct MediaProbe {
     pub duration_s: f64,
     pub fps: u32,
     pub has_audio: bool,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
 }
 
 pub fn probe_media(path: &Path) -> Result<MediaProbe> {
@@ -65,11 +68,25 @@ pub fn probe_media(path: &Path) -> Result<MediaProbe> {
     let duration_s = parse_ffmpeg_duration(&description)
         .with_context(|| format!("could not determine duration for {}", path.display()))?;
     let fps = parse_ffmpeg_fps(&description).unwrap_or(30).clamp(1, 240);
+    let dimensions = parse_ffmpeg_dimensions(&description);
     Ok(MediaProbe {
         duration_s,
         fps,
         has_audio: description.lines().any(|line| line.contains("Audio:")),
+        width: dimensions.map(|value| value.0),
+        height: dimensions.map(|value| value.1),
     })
+}
+
+pub(super) fn parse_ffmpeg_dimensions(description: &str) -> Option<(u32, u32)> {
+    description
+        .lines()
+        .find(|line| line.contains("Video:"))?
+        .split(|character: char| character == ',' || character.is_whitespace())
+        .find_map(|field| {
+            let (width, height) = field.trim().split_once('x')?;
+            Some((width.parse().ok()?, height.parse().ok()?))
+        })
 }
 
 /// Creates a browser-friendly still image for editor project cards.

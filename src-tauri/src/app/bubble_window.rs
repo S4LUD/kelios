@@ -54,6 +54,25 @@ fn hide_bubble(app: &tauri::AppHandle) {
     }
 }
 
+fn record_camera_layout_change(
+    window: &tauri::WebviewWindow,
+    state: &State<AppState>,
+    appearance: &BubbleAppearance,
+) {
+    let Ok(position) = window.outer_position() else {
+        return;
+    };
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+    let pip_width = (f64::from(appearance.width) * scale).round().max(1.0) as u32;
+    if let Some(recording) = state.0.lock().unwrap().as_mut() {
+        recording.update_external_camera_layout(
+            appearance.circle,
+            pip_width,
+            (position.x, position.y),
+        );
+    }
+}
+
 /// Applies transparency to both the webview and its native host window.
 /// Tauri's static `transparent`/`shadow` flags are sufficient on Windows,
 /// while AppKit may otherwise retain an opaque backing surface and recompute
@@ -105,8 +124,25 @@ const DISABLE_RECORDING_UI_HIDING: bool = cfg!(debug_assertions);
 /// Uses the Windows compositor to omit a native window from screen capture.
 /// This is defense-in-depth for the CSS/native resize sequencing and also
 /// keeps the Kelios settings window out of recordings.
-#[cfg(target_os = "windows")]
 fn set_window_capture_excluded(win: &tauri::WebviewWindow, excluded: bool) -> bool {
+    set_window_capture_excluded_impl(win, excluded, false)
+}
+
+fn require_window_capture_excluded(win: &tauri::WebviewWindow) -> bool {
+    set_window_capture_excluded_impl(win, true, true)
+}
+
+fn capture_exclusion_enabled(label: &str, excluded: bool, required: bool) -> bool {
+    let engine_composited = label == "annotation-overlay";
+    excluded && (required || engine_composited || !DISABLE_RECORDING_UI_HIDING)
+}
+
+#[cfg(target_os = "windows")]
+fn set_window_capture_excluded_impl(
+    win: &tauri::WebviewWindow,
+    excluded: bool,
+    required: bool,
+) -> bool {
     use windows::Win32::{
         Foundation::HWND,
         UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE},
@@ -117,8 +153,7 @@ fn set_window_capture_excluded(win: &tauri::WebviewWindow, excluded: bool) -> bo
     let hwnd = HWND(tauri_hwnd.0.cast());
     // The annotation surface is rendered into the encoded frame by the
     // engine. Capturing its WebView as well would draw every stroke twice.
-    let must_exclude = win.label() == "annotation-overlay";
-    let affinity = if excluded && (must_exclude || !DISABLE_RECORDING_UI_HIDING) {
+    let affinity = if capture_exclusion_enabled(win.label(), excluded, required) {
         WDA_EXCLUDEFROMCAPTURE
     } else {
         WDA_NONE
@@ -132,7 +167,11 @@ fn set_window_capture_excluded(win: &tauri::WebviewWindow, excluded: bool) -> bo
 }
 
 #[cfg(target_os = "macos")]
-fn set_window_capture_excluded(win: &tauri::WebviewWindow, excluded: bool) -> bool {
+fn set_window_capture_excluded_impl(
+    win: &tauri::WebviewWindow,
+    excluded: bool,
+    required: bool,
+) -> bool {
     use objc2_app_kit::{NSWindow, NSWindowSharingType};
 
     let Ok(pointer) = win.ns_window() else {
@@ -144,9 +183,8 @@ fn set_window_capture_excluded(win: &tauri::WebviewWindow, excluded: bool) -> bo
     let window = unsafe { &*pointer.cast::<NSWindow>() };
     // The annotation surface is rendered into the encoded frame by the
     // engine. Capturing its WebView as well would draw every stroke twice.
-    let must_exclude = win.label() == "annotation-overlay";
     window.setSharingType(
-        if excluded && (must_exclude || !DISABLE_RECORDING_UI_HIDING) {
+        if capture_exclusion_enabled(win.label(), excluded, required) {
             NSWindowSharingType::None
         } else {
             NSWindowSharingType::ReadOnly
@@ -156,7 +194,11 @@ fn set_window_capture_excluded(win: &tauri::WebviewWindow, excluded: bool) -> bo
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-fn set_window_capture_excluded(_win: &tauri::WebviewWindow, _excluded: bool) -> bool {
+fn set_window_capture_excluded_impl(
+    _win: &tauri::WebviewWindow,
+    _excluded: bool,
+    _required: bool,
+) -> bool {
     false
 }
 
@@ -231,6 +273,20 @@ fn apply_bubble_dimensions(
     }
 }
 
+/// Changes only the bubble's bounds, preserving the exact desktop origin.
+/// Shape changes alter the preview's aspect ratio, but must not make a
+/// carefully positioned preview jump across the screen.
+fn apply_bubble_shape_dimensions(win: &tauri::WebviewWindow, dimensions: (f64, f64)) {
+    let position = win.outer_position().ok();
+    let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize {
+        width: dimensions.0,
+        height: dimensions.1,
+    }));
+    if let Some(position) = position {
+        let _ = win.set_position(tauri::Position::Physical(position));
+    }
+}
+
 /// Changes size without restarting camera capture, so it remains immediate
 /// during recording.
 #[tauri::command]
@@ -253,6 +309,7 @@ fn resize_camera_bubble(
     drop(bubble);
 
     apply_bubble_dimensions(&win, old_dimensions, new_dimensions);
+    record_camera_layout_change(&win, &state, &appearance);
     OpResult::ok(appearance)
 }
 
@@ -266,13 +323,13 @@ fn toggle_camera_shape(
         return OpResult::err("camera bubble window is unavailable");
     };
     let mut bubble = state.3.lock().unwrap();
-    let old_dimensions = bubble_window_dimensions(&bubble);
     bubble.circle = !bubble.circle;
     let new_dimensions = bubble_window_dimensions(&bubble);
     let appearance = bubble_appearance(&bubble);
     drop(bubble);
 
-    apply_bubble_dimensions(&win, old_dimensions, new_dimensions);
+    apply_bubble_shape_dimensions(&win, new_dimensions);
+    record_camera_layout_change(&win, &state, &appearance);
     OpResult::ok(appearance)
 }
 
@@ -321,4 +378,15 @@ fn set_bubble_controls_visible(app: &tauri::AppHandle, state: &State<AppState>, 
 fn hide_bubble_window(app: tauri::AppHandle) -> OpResult<()> {
     hide_bubble(&app);
     OpResult::ok(())
+}
+
+#[cfg(test)]
+mod camera_capture_exclusion_tests {
+    use super::*;
+
+    #[test]
+    fn required_camera_exclusion_cannot_be_disabled_by_debug_visibility() {
+        assert!(capture_exclusion_enabled("cam-bubble", true, true));
+        assert!(!capture_exclusion_enabled("cam-bubble", false, true));
+    }
 }

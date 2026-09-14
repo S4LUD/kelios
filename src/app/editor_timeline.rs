@@ -439,6 +439,8 @@ pub(super) fn TimelineView(
                         error,
                         can_undo,
                         can_redo,
+                        playing,
+                        playhead_seconds,
                         dragging_clip,
                         drag_snapshot: drag_snapshot.clone(),
                         drag_positions: drag_positions.clone(),
