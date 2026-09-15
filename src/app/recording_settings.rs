@@ -7,18 +7,10 @@ pub(super) fn RecordingSettings(
     capture_targets: Signal<Vec<CaptureTargetInfo>>,
     capture_target: Signal<String>,
     source_picker_open: Signal<bool>,
-    format: Signal<String>,
-    fps: Signal<String>,
-    separate_media: Signal<bool>,
-    live_preview: Signal<bool>,
     on_open_source_picker: EventHandler<()>,
 ) -> Element {
     let mut capture_target = capture_target;
     let mut source_picker_open = source_picker_open;
-    let mut format = format;
-    let mut fps = fps;
-    let mut separate_media = separate_media;
-    let mut live_preview = live_preview;
 
     rsx! {
         section {
@@ -26,7 +18,7 @@ pub(super) fn RecordingSettings(
             div {
                 class: "panel-heading",
                 h3 { "Recording" }
-                p { "Capture source, video format, frame rate, and zoom behavior" }
+                p { "Choose what to capture" }
             }
         div {
             class: "format-row capture-target-row",
@@ -115,110 +107,6 @@ pub(super) fn RecordingSettings(
                 }
             }
         }
-        div {
-            class: "format-row",
-            span { class: "format-label", "Output format" }
-            div {
-                class: "segmented",
-                button {
-                    class: if format.read().as_str() == "mp4" { "seg active" } else { "seg" },
-                    disabled: busy() || recording,
-                    onclick: move |_| format.set(String::from("mp4")),
-                    "MP4"
-                }
-                button {
-                    class: if format.read().as_str() == "mkv" { "seg active" } else { "seg" },
-                    disabled: busy() || recording,
-                    onclick: move |_| format.set(String::from("mkv")),
-                    "MKV"
-                }
-            }
         }
-         div {
-            class: "format-row",
-            span { class: "format-label", "Frame rate" }
-            div {
-                class: "segmented",
-                button {
-                    class: if fps.read().as_str() == "auto" { "seg active" } else { "seg" },
-                    disabled: busy() || recording,
-                    onclick: move |_| fps.set(String::from("auto")),
-                    "Auto"
-                }
-                button {
-                    class: if fps.read().as_str() == "24" { "seg active" } else { "seg" },
-                    disabled: busy() || recording,
-                    onclick: move |_| fps.set(String::from("24")),
-                    "24"
-                }
-                button {
-                    class: if fps.read().as_str() == "30" { "seg active" } else { "seg" },
-                    disabled: busy() || recording,
-                    onclick: move |_| fps.set(String::from("30")),
-                    "30"
-                }
-                button {
-                    class: if fps.read().as_str() == "60" { "seg active" } else { "seg" },
-                    disabled: busy() || recording,
-                    onclick: move |_| fps.set(String::from("60")),
-                    "60"
-                }
-            }
-        }
-        div {
-            class: "format-row separate-media-row",
-            div {
-                class: "setting-copy",
-                span { class: "format-label", "Save separate media tracks" }
-                span {
-                    class: "setting-note setting-note-wrap",
-                    "Recommended for editing. Off saves one combined video; On preserves screen, camera, microphone, and system audio as separate synchronized tracks."
-                }
-            }
-            div {
-                class: "segmented",
-                button {
-                    class: if *separate_media.read() { "seg active" } else { "seg" },
-                    disabled: busy() || recording,
-                    onclick: move |_| separate_media.set(true),
-                    "On"
-                }
-                button {
-                    class: if !*separate_media.read() { "seg active" } else { "seg" },
-                    disabled: busy() || recording,
-                    onclick: move |_| separate_media.set(false),
-                    "Off"
-                }
-            }
-        }
-        div {
-            class: "format-row",
-            div {
-                class: "setting-copy",
-                span { class: "format-label", "Live recording preview" }
-                span {
-                    class: "setting-note setting-note-wrap",
-                    "Show the draggable monitor while recording. Turning it off reduces preview rendering work but does not change the saved recording."
-                }
-            }
-            div {
-                class: "segmented",
-                button {
-                    class: if *live_preview.read() { "seg active" } else { "seg" },
-                    disabled: busy() || recording,
-                    onclick: move |_| live_preview.set(true),
-                    "On"
-                }
-                button {
-                    class: if !*live_preview.read() { "seg active" } else { "seg" },
-                    disabled: busy() || recording,
-                    onclick: move |_| live_preview.set(false),
-                    "Off"
-                }
-            }
-        }
-         }
-
-
     }
 }

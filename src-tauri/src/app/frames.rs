@@ -92,12 +92,26 @@ fn get_status(state: State<AppState>) -> StatusInfo {
             } else {
                 0.0
             };
+            let system_audio_muted = handle.system_audio_muted();
+            let system_audio_level = if handle.system_audio_enabled() && !system_audio_muted {
+                let gain = state.11.lock().unwrap().gain;
+                (kelios_engine::load_audio_level(&handle.system_level) * gain).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
             StatusInfo {
                 recording: true,
                 paused: handle.is_paused(),
                 mic_enabled: handle.microphone_enabled(),
                 mic_muted,
                 mic_level,
+                mic_device: handle.microphone_device().unwrap_or_default().to_owned(),
+                system_audio_enabled: handle.system_audio_enabled(),
+                system_audio_muted,
+                system_audio_level,
+                camera_available: handle.camera_available(),
+                camera_enabled: handle.camera_enabled(),
+                camera_background: state.15.lock().unwrap().camera_background.clone(),
                 live_preview: handle.live_preview_enabled(),
                 annotation_active: state.13.load(Ordering::Acquire),
                 annotations_visible: handle.annotations_visible(),
@@ -122,6 +136,13 @@ fn get_status(state: State<AppState>) -> StatusInfo {
             mic_enabled: false,
             mic_muted: false,
             mic_level: 0.0,
+            mic_device: String::new(),
+            system_audio_enabled: false,
+            system_audio_muted: false,
+            system_audio_level: 0.0,
+            camera_available: false,
+            camera_enabled: false,
+            camera_background: state.15.lock().unwrap().camera_background.clone(),
             live_preview: false,
             annotation_active: false,
             annotations_visible: false,

@@ -13,6 +13,14 @@ pub(super) fn auxiliary_window() -> Option<Element> {
         set_transparent_document_background();
         return Some(rsx! { RecordingControls {} });
     }
+    if window_hash_is("#camera-controls-menu") {
+        set_transparent_document_background();
+        return Some(rsx! { CameraControlsMenu {} });
+    }
+    if window_hash_is("#microphone-controls-menu") {
+        set_transparent_document_background();
+        return Some(rsx! { MicrophoneControlsMenu {} });
+    }
     if window_hash_is("#recording-preview") {
         set_transparent_document_background();
         return Some(rsx! { RecordingPreview {} });
@@ -113,151 +121,6 @@ pub(super) fn CountdownOverlay() -> Element {
     }
 }
 
-pub(super) fn RecordingControls() -> Element {
-    let mut status = use_signal(StatusInfo::default);
-    let mut control_busy = use_signal(|| false);
-
-    use_future(move || async move {
-        set_transparent_document_background();
-        loop {
-            let raw = invoke("get_status", JsValue::UNDEFINED).await;
-            if let Ok(info) = serde_wasm_bindgen::from_value::<StatusInfo>(raw) {
-                if info.recording && !status.read().recording {
-                    control_busy.set(false);
-                }
-                status.set(info);
-            }
-            // A short cadence makes the level-driven mic indicator feel
-            // continuous without coupling it to the 30 fps preview stream.
-            sleep_ms(80).await;
-        }
-    });
-
-    let toggle_pause = move |_| async move {
-        if control_busy() {
-            return;
-        }
-        control_busy.set(true);
-        let command = if status.read().paused {
-            "resume_recording"
-        } else {
-            "pause_recording"
-        };
-        let _ = invoke(command, JsValue::UNDEFINED).await;
-        control_busy.set(false);
-    };
-
-    let stop = move |_| async move {
-        if control_busy() {
-            return;
-        }
-        control_busy.set(true);
-        let _ = invoke("stop_recording", JsValue::UNDEFINED).await;
-        control_busy.set(false);
-    };
-
-    let toggle_mic = move |_| async move {
-        if control_busy() || !status.read().mic_enabled {
-            return;
-        }
-        control_busy.set(true);
-        let args = serde_wasm_bindgen::to_value(&RecordingMicMuteArgs {
-            muted: !status.read().mic_muted,
-        })
-        .unwrap();
-        let _ = invoke("set_recording_microphone_muted", args).await;
-        control_busy.set(false);
-    };
-
-    let current = status.read().clone();
-    let mic_is_active = current.mic_enabled && !current.mic_muted && current.mic_level > 0.002;
-    rsx! {
-        Stylesheets {}
-        div { class: "floating-recording-shell",
-            div {
-                class: "floating-recording-pill",
-                "data-tauri-drag-region": true,
-                onpointerenter: move |_| async move {
-                    set_cursor_suppressed(true).await;
-                },
-                onpointerleave: move |_| async move {
-                    set_cursor_suppressed(false).await;
-                },
-                div {
-                    class: "floating-recording-status",
-                    "data-tauri-drag-region": true,
-                    onmousedown: move |_| async move {
-                        let _ = invoke("start_recording_controls_drag", JsValue::UNDEFINED).await;
-                    },
-                    span { class: if current.paused { "recording-dot paused" } else { "recording-dot" } }
-                    span { class: "recording-time", "{fmt_duration(current.elapsed_ms)}" }
-                }
-                button {
-                    class: if current.mic_muted {
-                        "floating-control-button mic muted"
-                    } else if mic_is_active {
-                        "floating-control-button mic active"
-                    } else {
-                        "floating-control-button mic"
-                    },
-                    title: if !current.mic_enabled {
-                        "Microphone is off for this recording"
-                    } else if current.mic_muted {
-                        "Unmute microphone"
-                    } else {
-                        "Mute microphone"
-                    },
-                    aria_label: if current.mic_muted {
-                        "Unmute microphone"
-                    } else {
-                        "Mute microphone"
-                    },
-                    aria_pressed: current.mic_muted,
-                    disabled: control_busy() || !current.recording || !current.mic_enabled,
-                    onclick: toggle_mic,
-                    if current.mic_muted || !current.mic_enabled {
-                        MicOff { size: 17, stroke_width: 2 }
-                    } else {
-                        Mic { size: 17, stroke_width: 2 }
-                    }
-                }
-                button {
-                    class: if current.annotation_active {
-                        "floating-control-button annotate active"
-                    } else if current.annotations_visible {
-                        "floating-control-button annotate visible"
-                    } else {
-                        "floating-control-button annotate"
-                    },
-                    title: if current.annotation_active { "Finish drawing" } else { "Draw on screen" },
-                    aria_label: if current.annotation_active { "Finish drawing" } else { "Draw on screen" },
-                    aria_pressed: current.annotation_active,
-                    disabled: control_busy() || !current.recording,
-                    onclick: move |_| async move {
-                        if control_busy() { return; }
-                        control_busy.set(true);
-                        let _ = invoke("toggle_annotation_mode", JsValue::UNDEFINED).await;
-                        control_busy.set(false);
-                    },
-                    Pencil { size: 17, stroke_width: 2 }
-                }
-                button {
-                    class: "floating-control-button",
-                    disabled: control_busy() || !current.recording,
-                    onclick: toggle_pause,
-                    {if current.paused { "Resume" } else { "Pause" }}
-                }
-                button {
-                    class: "floating-control-button stop",
-                    disabled: control_busy() || !current.recording,
-                    onclick: stop,
-                    "Stop"
-                }
-            }
-        }
-    }
-}
-
 pub(super) fn RecordingPreview() -> Element {
     let mut live = use_signal(|| false);
 
@@ -324,6 +187,17 @@ pub(super) fn Bubble() -> Element {
     let mut live = use_signal(|| false);
     let mut circle = use_signal(|| true);
     let mut menu_open = use_signal(|| false);
+
+    use_future(move || async move {
+        loop {
+            if let Ok(appearance) = serde_wasm_bindgen::from_value::<BubbleAppearance>(
+                invoke("get_bubble_appearance", JsValue::UNDEFINED).await,
+            ) {
+                circle.set(appearance.circle);
+            }
+            sleep_ms(500).await;
+        }
+    });
 
     // Transparent window chrome: the tile floats bare on the screen.
     // Camera frames arrive via the backend preview while recording.

@@ -7,6 +7,7 @@ fn start_recording(
     system: Option<bool>,
     mic_device: Option<String>,
     system_device: Option<String>,
+    camera_device: Option<String>,
     mic_gain: Option<f32>,
     system_gain: Option<f32>,
     voice_processing: Option<String>,
@@ -20,6 +21,22 @@ fn start_recording(
     let mut guard = state.0.lock().unwrap();
     if guard.is_some() {
         return OpResult::err("already recording");
+    }
+    if let Some(requested_camera) = camera_device.filter(|value| !value.is_empty()) {
+        let generation = state.4.fetch_add(1, Ordering::AcqRel) + 1;
+        let _transition = state.5.lock().unwrap();
+        let device = match canonical_camera_id(normalized_device(Some(requested_camera))) {
+            Ok(device) => device,
+            Err(error) => return OpResult::err(error),
+        };
+        let result = start_preview_inner(&state, device, generation);
+        if !result.ok {
+            return OpResult {
+                ok: false,
+                data: None,
+                error: result.error,
+            };
+        }
     }
     // NOTE: the camera preview (if any) intentionally keeps running: the
     // floating bubble stays up during the recording and the engine never
@@ -48,10 +65,6 @@ fn start_recording(
         Some("60") => 60,
         Some(other) => return OpResult::err(format!("unknown fps: {other}")),
     };
-    let captures_full_display = matches!(
-        &capture_target,
-        kelios_engine::CaptureTarget::Display { .. } | kelios_engine::CaptureTarget::PrimaryDisplay
-    );
     let target_bounds = capture_target.desktop_bounds();
     let preview_target_bounds = (
         target_bounds.x,
@@ -61,13 +74,10 @@ fn start_recording(
     );
     let separate_media = separate_media.unwrap_or(true);
     let live_preview = live_preview.unwrap_or(false);
-    // Finalize the bubble's recording-time geometry before reading its
-    // position. Removing the idle controller resizes around the window's
-    // center, so sampling first would persist a stale camera location.
-    set_bubble_controls_visible(&app, &state, false);
-    let external_camera = if captures_full_display && !separate_media {
-        None
-    } else {
+    // Keep the contextual camera controls available. The entire native bubble
+    // remains capture-excluded while the engine records the shared camera feed.
+    set_bubble_controls_visible(&app, &state, true);
+    let external_camera = {
         let slot = state
             .1
             .lock()
@@ -113,6 +123,7 @@ fn start_recording(
             .map(|d| d.as_millis())
             .unwrap_or(0)
     );
+    let has_external_camera = external_camera.is_some();
     let out_dir = default_out_dir(&app);
     let config = EngineConfig {
         fps,
@@ -133,9 +144,8 @@ fn start_recording(
         audio_mic_device: mic_device.filter(|s| !s.is_empty()),
         audio_system_device: system_device.filter(|s| !s.is_empty()),
         voice_processing,
-        // Bubble mode: the floating bubble (captured naturally by the
-        // screen recorder) is the camera feature, so the engine bakes
-        // no PiP of its own.
+        // The camera feed is supplied as an external track/composition so its
+        // capture-excluded preview controls never appear in the recording.
         camera: None,
         external_camera,
         toggles: ToggleSource::Hotkeys,
@@ -144,10 +154,10 @@ fn start_recording(
     // the idle preview meter so the same endpoint is never opened twice.
     state.2.lock().unwrap().pause();
     state.11.lock().unwrap().pause();
-    if !captures_full_display || separate_media {
-        // Window capture composites the shared feed in combined mode.
-        // Separate-media mode always excludes the visible bubble because the
-        // engine writes that same feed to its own clean camera track.
+    // The engine always composites or records the shared camera feed itself.
+    // Excluding the whole bubble keeps its contextual controls accessible
+    // without ever leaking either the preview or controls into screen capture.
+    if has_external_camera {
         if let Some(bubble) = app.get_webview_window("cam-bubble") {
             require_window_capture_excluded(&bubble);
         }
@@ -156,6 +166,7 @@ fn start_recording(
         Ok(handle) => {
             let effective_fps = handle.fps;
             *guard = Some(handle);
+            *state.16.lock().unwrap() = Some(preview_target_bounds);
             show_annotation_overlay(&app, &state, preview_target_bounds);
             if live_preview {
                 show_recording_preview(&app, preview_target_bounds);
@@ -163,7 +174,7 @@ fn start_recording(
                 hide_recording_preview(&app);
             }
             show_recording_controls(&app);
-            minimize_main_for_recording(&app);
+            minimize_main_for_recording(&app, &state);
             // Exact monitor size is not yet exposed by the engine handle;
             // the spike binary is the M0 acceptance vehicle for sizing.
             OpResult::ok(StartInfo {
@@ -186,6 +197,7 @@ fn start_recording(
 
 #[tauri::command]
 fn stop_recording(app: tauri::AppHandle, state: State<AppState>) -> OpResult<DoneInfo> {
+    *state.16.lock().unwrap() = None;
     hide_recording_preview(&app);
     hide_annotation_overlay(&app, &state);
     let handle = state.0.lock().unwrap().take();
@@ -213,6 +225,11 @@ fn stop_recording(app: tauri::AppHandle, state: State<AppState>) -> OpResult<Don
     if let Some(controls) = app.get_webview_window("recording-controls") {
         let _ = controls.hide();
     }
+    for label in ["camera-controls-menu", "microphone-controls-menu"] {
+        if let Some(menu) = app.get_webview_window(label) {
+            let _ = menu.hide();
+        }
+    }
     restore_main_after_recording(&app);
     if let Some(info) = result.data.as_ref() {
         if !info.separate_media {
@@ -231,7 +248,7 @@ fn stop_recording(app: tauri::AppHandle, state: State<AppState>) -> OpResult<Don
         );
         state.12.lock().unwrap().reset(&editor_session.output_path);
         *state.10.lock().unwrap() = Some(editor_session);
-        notify_recording_complete(&app, info);
+        notify_recording_complete(&app, &state, info);
     }
     result
 }

@@ -10,6 +10,30 @@ fn start_recording_controls_drag(app: tauri::AppHandle) -> OpResult<()> {
 }
 
 #[tauri::command]
+async fn set_recording_microphone_device(
+    device: Option<String>,
+    app: tauri::AppHandle,
+) -> OpResult<()> {
+    match tauri::async_runtime::spawn_blocking(move || {
+        let state: State<AppState> = app.state();
+        let mut guard = state.0.lock().unwrap();
+        let Some(handle) = guard.as_mut() else {
+            return OpResult::err("not recording");
+        };
+        match handle.set_microphone_device(device.filter(|value| !value.is_empty())) {
+            Ok(true) => OpResult::ok(()),
+            Ok(false) => OpResult::err("microphone source is unavailable or already selected"),
+            Err(error) => OpResult::err(format!("could not switch microphone: {error:#}")),
+        }
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => OpResult::err(format!("microphone switch worker failed: {error}")),
+    }
+}
+
+#[tauri::command]
 fn show_countdown_overlay(
     value: u64,
     app: tauri::AppHandle,
@@ -100,6 +124,168 @@ fn set_recording_microphone_muted(muted: bool, state: State<AppState>) -> OpResu
         }
         None => OpResult::err("not recording"),
     }
+}
+
+#[tauri::command]
+fn set_recording_system_audio_muted(muted: bool, state: State<AppState>) -> OpResult<()> {
+    let mut guard = state.0.lock().unwrap();
+    let Some(handle) = guard.as_mut() else {
+        return OpResult::err("not recording");
+    };
+    if handle.set_system_audio_muted(muted) {
+        OpResult::ok(())
+    } else {
+        OpResult::err("system audio is not enabled for this recording")
+    }
+}
+
+#[tauri::command]
+async fn set_recording_camera_enabled(
+    enabled: bool,
+    app: tauri::AppHandle,
+) -> OpResult<()> {
+    match tauri::async_runtime::spawn_blocking(move || {
+        let state: State<AppState> = app.state();
+        if !enabled {
+            let mut guard = state.0.lock().unwrap();
+            let Some(handle) = guard.as_mut() else {
+                return OpResult::err("not recording");
+            };
+            if !handle.set_camera_enabled(false) {
+                return OpResult::err("camera is not active");
+            }
+            drop(guard);
+            hide_bubble(&app);
+            return OpResult::ok(());
+        }
+
+        let already_attached = state
+            .0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(EngineHandle::camera_available);
+        if !already_attached {
+            let requested = state.15.lock().unwrap().camera_device.clone();
+            let generation = state.4.fetch_add(1, Ordering::AcqRel) + 1;
+            let _transition = state.5.lock().unwrap();
+            let device = match canonical_camera_id(normalized_device(Some(requested))) {
+                Ok(device) => device,
+                Err(_) => {
+                    let _ = show_system_notification(
+                        &app,
+                        "Camera unavailable",
+                        "No camera detected.",
+                    );
+                    return OpResult::err("No camera detected.");
+                }
+            };
+            let started = start_preview_inner(&state, device, generation);
+            if !started.ok {
+                let message = started
+                    .error
+                    .unwrap_or_else(|| String::from("No camera detected."));
+                let _ = show_system_notification(&app, "Camera unavailable", &message);
+                return OpResult::err(message);
+            }
+            let Some(window) = app.get_webview_window("cam-bubble") else {
+                return OpResult::err("camera preview window is unavailable");
+            };
+            require_window_capture_excluded(&window);
+            let preferences = state.15.lock().unwrap().clone();
+            let bubble = state.3.lock().unwrap();
+            let (width, height) = bubble_window_dimensions(&bubble);
+            drop(bubble);
+            show_bubble(&app, &preferences.camera_corner, width, height);
+            let config = match runtime_camera_config(&app, &state) {
+                Some(config) => config,
+                None => return OpResult::err("camera preview could not be attached"),
+            };
+            let mut guard = state.0.lock().unwrap();
+            let Some(handle) = guard.as_mut() else {
+                return OpResult::err("recording ended while the camera was starting");
+            };
+            if let Err(error) = handle.attach_external_camera(config) {
+                return OpResult::err(format!("could not attach camera: {error:#}"));
+            }
+        } else {
+            let mut guard = state.0.lock().unwrap();
+            let Some(handle) = guard.as_mut() else {
+                return OpResult::err("not recording");
+            };
+            handle.set_camera_enabled(true);
+            if let Some(window) = app.get_webview_window("cam-bubble") {
+                require_window_capture_excluded(&window);
+                let _ = window.show();
+            }
+        }
+        OpResult::ok(())
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => OpResult::err(format!("camera worker failed: {error}")),
+    }
+}
+
+fn runtime_camera_config(
+    app: &tauri::AppHandle,
+    state: &State<AppState>,
+) -> Option<kelios_engine::ExternalCameraConfig> {
+    let slot = state.1.lock().unwrap().as_ref()?.slot.clone();
+    let target = state.16.lock().unwrap().unwrap_or_else(|| monitor_bounds_near(0, 0));
+    let bubble = state.3.lock().unwrap();
+    let (pip_width, _) = bubble_dimensions(bubble.size_index, bubble.circle);
+    let circle = bubble.circle;
+    drop(bubble);
+    let window = app.get_webview_window("cam-bubble")?;
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+    let position = window.outer_position().ok()?;
+    Some(kelios_engine::ExternalCameraConfig {
+        slot,
+        pip_width: (pip_width * scale).round().max(64.0) as u32,
+        placement: kelios_engine::CameraPlacement::Absolute {
+            x: position.x - target.0,
+            y: position.y - target.1,
+        },
+        circle,
+    })
+}
+
+#[tauri::command]
+fn set_recording_zoom(scale: f32, state: State<AppState>) -> OpResult<()> {
+    let guard = state.0.lock().unwrap();
+    match guard.as_ref() {
+        Some(handle) if handle.set_zoom(scale) => OpResult::ok(()),
+        Some(_) => OpResult::err("unsupported recording zoom level"),
+        None => OpResult::err("not recording"),
+    }
+}
+
+#[tauri::command]
+fn set_recording_live_preview(
+    enabled: bool,
+    app: tauri::AppHandle,
+    state: State<AppState>,
+) -> OpResult<()> {
+    {
+        let guard = state.0.lock().unwrap();
+        let Some(handle) = guard.as_ref() else {
+            return OpResult::err("not recording");
+        };
+        handle.set_live_preview_enabled(enabled);
+    }
+    if enabled {
+        let bounds = state
+            .16
+            .lock()
+            .unwrap()
+            .unwrap_or_else(|| monitor_bounds_near(0, 0));
+        show_recording_preview(&app, bounds);
+    } else {
+        hide_recording_preview(&app);
+    }
+    OpResult::ok(())
 }
 
 #[tauri::command]
@@ -214,6 +400,9 @@ async fn configure_system_meter(
 #[tauri::command]
 fn get_system_level(state: State<AppState>) -> f32 {
     if let Some(handle) = state.0.lock().unwrap().as_ref() {
+        if handle.system_audio_muted() {
+            return 0.0;
+        }
         let gain = state.11.lock().unwrap().gain;
         (kelios_engine::load_audio_level(&handle.system_level) * gain).clamp(0.0, 1.0)
     } else {

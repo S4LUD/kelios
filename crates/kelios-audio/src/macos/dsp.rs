@@ -156,6 +156,7 @@ pub struct Mixer {
     sys: VecDeque<StereoFrame>,
     mic: VecDeque<StereoFrame>,
     system_enabled: bool,
+    system_muted: bool,
     mic_enabled: bool,
     mic_muted: bool,
     system_gain: f32,
@@ -171,6 +172,7 @@ impl Mixer {
             sys: VecDeque::new(),
             mic: VecDeque::new(),
             system_enabled,
+            system_muted: false,
             mic_enabled,
             mic_muted: false,
             system_gain: 1.0,
@@ -190,6 +192,12 @@ impl Mixer {
     pub fn mic_muted(&self) -> bool {
         self.mic_muted
     }
+    pub fn set_system_muted(&mut self, muted: bool) {
+        self.system_muted = self.system_enabled && muted;
+    }
+    pub fn system_muted(&self) -> bool {
+        self.system_muted
+    }
     pub fn push_sys(&mut self, samples: &[StereoFrame]) {
         self.sys_received = self.sys_received.saturating_add(samples.len() as u64);
         push_capped_scaled(&mut self.sys, samples, self.system_gain);
@@ -206,10 +214,15 @@ impl Mixer {
         }
         let mut out = Vec::with_capacity(frames);
         for _ in 0..frames {
-            let sys = if self.system_enabled {
+            let captured_sys = if self.system_enabled {
                 self.sys.pop_front().unwrap_or([0.0; 2])
             } else {
                 [0.0; 2]
+            };
+            let sys = if self.system_muted {
+                [0.0; 2]
+            } else {
+                captured_sys
             };
             let captured_mic = if self.mic_enabled {
                 self.mic.pop_front().unwrap_or([0.0; 2])
@@ -244,10 +257,15 @@ impl Mixer {
         Some((
             (0..frames)
                 .map(|_| {
-                    if self.system_enabled {
+                    let captured = if self.system_enabled {
                         self.sys.pop_front().unwrap_or([0.0; 2])
                     } else {
                         [0.0; 2]
+                    };
+                    if self.system_muted {
+                        [0.0; 2]
+                    } else {
+                        captured
                     }
                 })
                 .collect(),
@@ -271,6 +289,9 @@ impl Mixer {
     }
     pub fn clear_queued(&mut self) {
         self.sys.clear();
+        self.mic.clear();
+    }
+    pub fn clear_mic_queued(&mut self) {
         self.mic.clear();
     }
 }

@@ -5,6 +5,7 @@ use kelios_project::CompositionRect;
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct CameraLayoutKeyframe {
     at_ticks: u64,
+    enabled: bool,
     mask: VisualMask,
     composition: CompositionRect,
 }
@@ -27,6 +28,7 @@ impl CameraLayoutTimeline {
             bounds,
             keyframes: vec![CameraLayoutKeyframe {
                 at_ticks: 0,
+                enabled: true,
                 mask,
                 composition,
             }],
@@ -52,6 +54,7 @@ impl CameraLayoutTimeline {
         );
         let next = CameraLayoutKeyframe {
             at_ticks,
+            enabled: self.keyframes.last().is_none_or(|state| state.enabled),
             mask: if circle {
                 VisualMask::Circle
             } else {
@@ -60,7 +63,9 @@ impl CameraLayoutTimeline {
             composition,
         };
         if self.keyframes.last().is_some_and(|previous| {
-            previous.mask == next.mask && previous.composition == composition
+            previous.enabled == next.enabled
+                && previous.mask == next.mask
+                && previous.composition == composition
         }) {
             return;
         }
@@ -70,6 +75,29 @@ impl CameraLayoutTimeline {
             .filter(|previous| previous.at_ticks == at_ticks)
         {
             *previous = next;
+        } else {
+            self.keyframes.push(next);
+        }
+    }
+
+    pub fn set_enabled(&mut self, at_ticks: u64, enabled: bool) {
+        let Some(previous) = self.keyframes.last().copied() else {
+            return;
+        };
+        if previous.enabled == enabled {
+            return;
+        }
+        let next = CameraLayoutKeyframe {
+            at_ticks,
+            enabled,
+            ..previous
+        };
+        if self
+            .keyframes
+            .last()
+            .is_some_and(|state| state.at_ticks == at_ticks)
+        {
+            *self.keyframes.last_mut().unwrap() = next;
         } else {
             self.keyframes.push(next);
         }
@@ -104,7 +132,7 @@ impl CameraLayoutTimeline {
                     .map(|next| next.at_ticks)
                     .unwrap_or(timeline_end)
                     .min(timeline_end);
-                (end > start).then(|| {
+                (state.enabled && end > start).then(|| {
                     let mut clip = base.clone();
                     clip.id = format!("{}-layout-{index}", base.id);
                     clip.timeline_start_ticks = start;
@@ -156,6 +184,38 @@ mod tests {
         assert_eq!(clips[0].visual.mask, VisualMask::Circle);
         assert_eq!(clips[1].visual.mask, VisualMask::None);
         assert_eq!(clips[0].duration_ticks + clips[1].duration_ticks, 2_000_000);
+        project.validate().unwrap();
+    }
+
+    #[test]
+    fn disabled_camera_creates_a_real_timeline_gap() {
+        let bounds = kelios_capture::CaptureRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let composition = CompositionRect {
+            x_milli: 800,
+            y_milli: 644,
+            width_milli: 125,
+            height_milli: 222,
+        };
+        let mut timeline =
+            CameraLayoutTimeline::new((1920, 1080), bounds, VisualMask::Circle, composition);
+        timeline.set_enabled(500_000, false);
+        timeline.set_enabled(1_250_000, true);
+        let mut project = ProjectManifest::new("visibility-test", 2.0, 30);
+        project.add_recording_track(TrackKind::Camera, "camera.mp4");
+
+        timeline.apply(&mut project);
+
+        let clips = &project.tracks[0].clips;
+        assert_eq!(clips.len(), 2);
+        assert_eq!(clips[0].timeline_start_ticks, 0);
+        assert_eq!(clips[0].duration_ticks, 500_000);
+        assert_eq!(clips[1].timeline_start_ticks, 1_250_000);
+        assert_eq!(clips[1].source_start_ticks, 1_250_000);
         project.validate().unwrap();
     }
 }

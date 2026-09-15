@@ -97,6 +97,8 @@ struct CamFeed {
     circle: bool,
 }
 
+type SharedCamFeed = Arc<Mutex<Option<CamFeed>>>;
+
 /// Where zoom-toggle events come from.
 #[derive(Debug, Clone, Default)]
 pub enum ToggleSource {
@@ -219,6 +221,7 @@ mod camera_composition;
 mod camera_timeline;
 mod control;
 mod recording_loop;
+mod runtime_camera;
 mod session;
 
 use annotations::*;

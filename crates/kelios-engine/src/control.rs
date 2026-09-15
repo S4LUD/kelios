@@ -70,6 +70,7 @@ impl ToggleControl {
 pub struct EngineHandle {
     pub stats: EngineStats,
     pub zoom: ZoomStatus,
+    pub(super) zoom_state: Arc<Mutex<ZoomState>>,
     /// Live level from the recorder's existing microphone stream.
     pub mic_level: SharedLevel,
     /// Live level from the recorder's existing system-audio stream.
@@ -78,7 +79,7 @@ pub struct EngineHandle {
     pub fps: u32,
     /// Downscaled, throttled copy of the exact frame sent to the encoder.
     pub preview: RecordingPreviewSlot,
-    pub(super) live_preview_enabled: bool,
+    pub(super) live_preview_enabled: Arc<AtomicBool>,
     pub(super) annotations: AnnotationRuntime,
     pub epoch: Instant,
     pub(super) clock: MediaClock,
@@ -88,6 +89,16 @@ pub struct EngineHandle {
     pub(super) pipeline_failure: Arc<Mutex<Option<String>>>,
     pub(super) audio_mixer: Option<Arc<Mutex<kelios_audio::Mixer>>>,
     pub(super) audio_mic_enabled: bool,
+    pub(super) audio_mic_device: Option<String>,
+    pub(super) voice_processing: kelios_audio::VoiceProcessing,
+    pub(super) mic_stop: Option<Arc<AtomicBool>>,
+    pub(super) mic_joins: Vec<JoinHandle<()>>,
+    pub(super) audio_system_enabled: bool,
+    pub(super) camera_enabled: Arc<AtomicBool>,
+    pub(super) camera_feed: SharedCamFeed,
+    pub(super) source_size: (u32, u32),
+    pub(super) capture_bounds: kelios_capture::CaptureRect,
+    pub(super) recording_format: OutputFormat,
     pub(super) camera_track: Option<JoinHandle<Result<Option<kelios_encode::RecordingOutput>>>>,
     pub(super) camera_mask: VisualMask,
     pub(super) camera_composition: Option<kelios_project::CompositionRect>,
@@ -111,7 +122,32 @@ impl EngineHandle {
     }
 
     pub fn live_preview_enabled(&self) -> bool {
-        self.live_preview_enabled
+        self.live_preview_enabled.load(Ordering::Acquire)
+    }
+
+    pub fn set_live_preview_enabled(&self, enabled: bool) {
+        self.live_preview_enabled.store(enabled, Ordering::Release);
+        if !enabled {
+            *self
+                .preview
+                .lock()
+                .unwrap_or_else(|value| value.into_inner()) = None;
+        }
+    }
+
+    pub fn set_zoom(&self, scale: f32) -> bool {
+        let preset = match scale {
+            value if (value - 1.0).abs() < 0.01 => "-",
+            value if (value - 1.5).abs() < 0.01 => "f6",
+            value if (value - 2.5).abs() < 0.01 => "f7",
+            value if (value - 4.0).abs() < 0.01 => "shift_f8",
+            _ => return false,
+        };
+        let now = self.clock.elapsed().as_millis() as f64;
+        self.zoom_state.lock().unwrap().set_target(scale, now);
+        self.zoom.active.store(scale > 1.0, Ordering::Release);
+        *self.zoom.preset_id.lock().unwrap() = String::from(preset);
+        true
     }
 
     pub fn set_cursor_suppressed(&self, suppressed: bool) {
@@ -176,17 +212,71 @@ impl EngineHandle {
         true
     }
 
-    pub fn update_external_camera_layout(
-        &mut self,
-        circle: bool,
-        pip_width: u32,
-        desktop_position: (i32, i32),
-    ) -> bool {
-        let Some(timeline) = self.camera_layout_timeline.as_mut() else {
+    pub fn microphone_device(&self) -> Option<&str> {
+        self.audio_mic_device.as_deref()
+    }
+
+    pub fn set_microphone_device(&mut self, device: Option<String>) -> Result<bool> {
+        if !self.audio_mic_enabled || self.audio_mic_device == device {
+            return Ok(false);
+        }
+        let Some(mixer) = self.audio_mixer.as_ref().cloned() else {
+            return Ok(false);
+        };
+        if let Some(stop) = self.mic_stop.take() {
+            stop.store(true, Ordering::Release);
+        }
+        for join in self.mic_joins.drain(..) {
+            let _ = join.join();
+        }
+        mixer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear_mic_queued();
+        let source_stop = Arc::new(AtomicBool::new(false));
+        self.mic_joins = kelios_audio::spawn_microphone_capture(
+            device.clone(),
+            mixer,
+            source_stop.clone(),
+            self.paused.clone(),
+            self.mic_level.clone(),
+            self.voice_processing,
+        );
+        self.mic_stop = Some(source_stop);
+        self.audio_mic_device = device;
+        Ok(true)
+    }
+
+    pub fn system_audio_enabled(&self) -> bool {
+        self.audio_system_enabled
+    }
+
+    pub fn system_audio_muted(&self) -> bool {
+        self.audio_system_enabled
+            && self
+                .audio_mixer
+                .as_ref()
+                .map(|mixer| {
+                    mixer
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .system_muted()
+                })
+                .unwrap_or(false)
+    }
+
+    pub fn set_system_audio_muted(&mut self, muted: bool) -> bool {
+        let Some(mixer) = self
+            .audio_mixer
+            .as_ref()
+            .filter(|_| self.audio_system_enabled)
+        else {
             return false;
         };
-        let at_ticks = self.clock.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
-        timeline.update(at_ticks, circle, pip_width, desktop_position);
+        mixer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .set_system_muted(muted);
         true
     }
 
@@ -210,11 +300,17 @@ impl EngineHandle {
     /// finalizes the MKV and remuxes.
     pub fn stop(mut self) -> Result<RecordingOutput> {
         self.stop.store(true, Ordering::Relaxed);
+        if let Some(stop) = self.mic_stop.take() {
+            stop.store(true, Ordering::Release);
+        }
         if let Some(toggles) = self.toggles.take() {
             toggles.stop();
         }
         let capture_error = self.capture.take().and_then(|capture| capture.stop().err());
         for join in self.joins.drain(..) {
+            let _ = join.join();
+        }
+        for join in self.mic_joins.drain(..) {
             let _ = join.join();
         }
         let pipeline_error = self

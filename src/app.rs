@@ -6,9 +6,9 @@ use kelios_project::{
     AssetKind, AudioWaveform, EditOperation, ProjectManifest, TimelineClip, TrackKind, VisualMask,
 };
 use lucide_dioxus::{
-    ArrowLeft, ArrowUpRight, AudioLines, BrushCleaning, Camera, Captions, ChevronDown, Circle,
-    CircleQuestionMark, Clapperboard, Ellipsis, FastForward, Highlighter, Image, Maximize2, Mic,
-    MicOff, Minus, Monitor, Pause, Pencil, Play, Plus, RectangleHorizontal, Redo2, Rewind,
+    ArrowLeft, ArrowUpRight, AudioLines, BrushCleaning, Camera, Captions, ChevronDown, ChevronUp,
+    Circle, CircleQuestionMark, Clapperboard, Ellipsis, FastForward, Highlighter, Image, Maximize2,
+    Mic, MicOff, Minus, Monitor, Pause, Pencil, Play, Plus, RectangleHorizontal, Redo2, Rewind,
     Scissors, Settings, Sparkles, Trash, Undo2, Video, Volume2, VolumeX, X,
 };
 use serde::{Deserialize, Serialize};
@@ -43,13 +43,17 @@ mod editor_video_slot;
 mod editor_window;
 mod formatting;
 mod models;
+mod preferences;
 mod preview_canvas;
 mod recorder_actions;
 mod recorder_overview;
 mod recorder_rail;
+mod recorder_screen;
+mod recording_controls;
 mod recording_settings;
 mod recording_toast;
 mod runtime;
+mod settings_screen;
 use audio_settings::AudioSettings;
 use camera_settings::CameraSettings;
 use editor_commands::*;
@@ -61,18 +65,20 @@ use editor_video_slot::EditorVideoSlot;
 use editor_window::EditorWindow;
 use formatting::*;
 use models::*;
+use preferences::{PreferenceSignals, PreferencesLoader};
 use preview_canvas::{
     CameraFrameArgs, CapturePreviewArgs, blit_capture_preview, blit_rgba_frame,
     capture_preview_canvas_id,
 };
-use recorder_actions::{
-    RecorderActionState, start_recording, stop_recording, toggle_recording_pause,
-};
+use recorder_actions::{RecorderActionState, start_recording};
 use recorder_overview::RecorderOverview;
 use recorder_rail::RecorderRail;
+use recorder_screen::RecorderScreen;
+use recording_controls::{CameraControlsMenu, MicrophoneControlsMenu, RecordingControls};
 use recording_settings::RecordingSettings;
 use recording_toast::RecordingToast;
 use runtime::{Stylesheets, next_animation_frame, set_cursor_suppressed, sleep_ms};
+use settings_screen::SettingsScreen;
 
 mod overlays;
 use overlays::auxiliary_window;
@@ -97,6 +103,7 @@ pub fn App() -> Element {
     let voice_processing = use_signal(|| String::from("standard"));
     let separate_media = use_signal(|| true);
     let live_preview = use_signal(|| false);
+    let countdown_seconds = use_signal(|| 3u64);
     let mut mic_devices = use_signal(Vec::<AudioDevice>::new);
     let mut sys_devices = use_signal(Vec::<AudioDevice>::new);
     // Empty string = Windows default endpoint.
@@ -109,8 +116,13 @@ pub fn App() -> Element {
     let camera_sel = use_signal(String::new);
     let camera_background = use_signal(|| String::from("none"));
     let camera_background_name = use_signal(String::new);
+    let camera_background_path = use_signal(String::new);
     let camera_background_busy = use_signal(|| false);
     let corner = use_signal(|| String::from("br"));
+    let camera_circle = use_signal(|| true);
+    let camera_size_index = use_signal(|| 1usize);
+    let notifications = use_signal(|| true);
+    let minimize_while_recording = use_signal(|| true);
     let mut mic_level = use_signal(|| 0.0f32);
     let mut meter_state = use_signal(String::new);
     let mut meter_failed = use_signal(|| false);
@@ -121,6 +133,29 @@ pub fn App() -> Element {
     let mut bubble_failed = use_signal(|| false);
     // Last saved recording path, for the toast actions.
     let mut saved_path = use_signal(String::new);
+    let preferences = PreferenceSignals {
+        format,
+        fps,
+        separate_media,
+        live_preview,
+        countdown_seconds,
+        mic,
+        mic_device,
+        mic_gain,
+        voice_processing,
+        system,
+        system_device,
+        system_gain,
+        camera: camera_sel,
+        camera_background,
+        camera_background_name,
+        camera_background_path,
+        camera_corner: corner,
+        camera_circle,
+        camera_size_index,
+        notifications,
+        minimize: minimize_while_recording,
+    };
 
     // Poll engine status twice a second.
     use_future(move || async move {
@@ -377,41 +412,11 @@ pub fn App() -> Element {
         }
     });
 
-    let recorder_actions = RecorderActionState {
-        busy,
-        error,
-        done,
-        format,
-        fps,
-        capture_target,
-        mic,
-        system,
-        mic_device,
-        system_device,
-        mic_gain,
-        system_gain,
-        voice_processing,
-        corner,
-        separate_media,
-        live_preview,
-        saved_path,
-        status,
-    };
-    let start = move |_| start_recording(recorder_actions);
-    let toggle_pause = move |_| toggle_recording_pause(recorder_actions);
-    let stop = move |_| stop_recording(recorder_actions);
     let recording = status.read().recording;
-    let paused = status.read().paused;
-    let recording_fps = status.read().fps;
-    let elapsed = fmt_duration(status.read().elapsed_ms);
-    let encoded = status.read().frames_encoded;
-    let dropped = status.read().frames_dropped;
-    let zoom_scale = status.read().zoom_scale;
-    let zoom_preset = status.read().zoom_preset.clone();
-    let zoom_active = status.read().zoom_active;
 
     rsx! {
         Stylesheets {}
+        PreferencesLoader { state: preferences, error }
         if workspace.read().starts_with("editor") {
             EditorWindow {
                 show_projects_initially: workspace.read().as_str() == "editor",
@@ -421,80 +426,13 @@ pub fn App() -> Element {
                     if serde_wasm_bindgen::from_value::<Ack>(raw).map(|response| response.ok).unwrap_or(false) {
                         workspace.set(String::from("recorder"));
                     }
-                }
+                },
+                on_settings: move |_| workspace.set(String::from("settings")),
             }
+        } else if workspace.read().as_str() == "settings" {
+            SettingsScreen { workspace, error, busy, recording, preferences, mic_devices, system_devices: sys_devices, camera_devices: cam_devices, camera_background_busy, mic_level, system_level }
         } else {
-          main {
-            class: "container recorder-workspace",
-            RecorderRail { workspace, error }
-            RecorderOverview {
-                recording,
-                paused,
-                recording_fps,
-                elapsed: elapsed.clone(),
-                encoded,
-                dropped,
-                zoom_scale,
-                zoom_preset: zoom_preset.clone(),
-                zoom_active,
-                platform,
-                busy,
-                capture_target,
-                on_start: start,
-                on_toggle_pause: toggle_pause,
-                on_stop: stop,
-            }
-            RecordingSettings {
-                recording,
-                busy,
-                capture_targets,
-                capture_target,
-                source_picker_open,
-                format,
-                fps,
-                separate_media,
-                live_preview,
-                on_open_source_picker: move |_| open_source_picker(),
-            }
-            AudioSettings {
-                recording,
-                busy,
-                mic,
-                mic_devices,
-                mic_device,
-                mic_level,
-                mic_gain,
-                voice_processing,
-                system,
-                sys_devices,
-                system_device,
-                system_level,
-                system_gain,
-            }
-            CameraSettings {
-                recording,
-                busy,
-                cam_devices,
-                camera_sel,
-                camera_background,
-                camera_background_name,
-                camera_background_busy,
-                corner,
-                error,
-            }
-            if !error.read().is_empty() {
-                p { class: "error", "{error}" }
-            }
-            if let Some(info) = done.read().as_ref() {
-                RecordingToast {
-                    info: info.clone(),
-                    done,
-                    saved_path,
-                    workspace,
-                    error,
-                }
-            }
-          }
+            RecorderScreen { workspace, status, platform, done, error, busy, capture_targets, capture_target, source_picker_open, saved_path, preferences, on_open_source_picker: move |_| open_source_picker() }
         }
     }
 }

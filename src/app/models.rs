@@ -12,6 +12,13 @@ pub(super) struct StatusInfo {
     #[serde(default)]
     pub(super) mic_level: f32,
     #[serde(default)]
+    pub(super) mic_device: String,
+    pub(super) camera_available: bool,
+    #[serde(default)]
+    pub(super) camera_enabled: bool,
+    #[serde(default)]
+    pub(super) camera_background: String,
+    #[serde(default)]
     pub(super) live_preview: bool,
     #[serde(default)]
     pub(super) annotation_active: bool,
@@ -39,6 +46,83 @@ pub(super) struct AnnotationSceneArgs {
 #[derive(Serialize)]
 pub(super) struct RecordingMicMuteArgs {
     pub(super) muted: bool,
+}
+
+#[derive(Serialize)]
+pub(super) struct RecordingToggleArgs {
+    pub(super) enabled: bool,
+}
+
+#[derive(Serialize)]
+pub(super) struct RecordingMenuArgs {
+    pub(super) menu: Option<String>,
+    pub(super) anchor_x: Option<f64>,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub(super) struct AppPreferences {
+    pub(super) format: String,
+    pub(super) fps: String,
+    pub(super) separate_media: bool,
+    pub(super) live_preview: bool,
+    pub(super) countdown_seconds: u64,
+    pub(super) microphone_enabled: bool,
+    pub(super) microphone_device: String,
+    pub(super) microphone_gain: u32,
+    pub(super) voice_processing: String,
+    pub(super) system_audio_enabled: bool,
+    pub(super) system_audio_device: String,
+    pub(super) system_audio_gain: u32,
+    pub(super) camera_device: String,
+    pub(super) camera_background: String,
+    pub(super) camera_background_name: String,
+    pub(super) camera_background_path: String,
+    pub(super) camera_corner: String,
+    pub(super) camera_circle: bool,
+    pub(super) camera_size_index: usize,
+    pub(super) notifications_enabled: bool,
+    pub(super) minimize_while_recording: bool,
+}
+
+impl Default for AppPreferences {
+    fn default() -> Self {
+        Self {
+            format: String::from("mp4"),
+            fps: String::from("auto"),
+            separate_media: true,
+            live_preview: false,
+            countdown_seconds: 3,
+            microphone_enabled: true,
+            microphone_device: String::new(),
+            microphone_gain: 100,
+            voice_processing: String::from("standard"),
+            system_audio_enabled: true,
+            system_audio_device: String::new(),
+            system_audio_gain: 100,
+            camera_device: String::new(),
+            camera_background: String::from("none"),
+            camera_background_name: String::new(),
+            camera_background_path: String::new(),
+            camera_corner: String::from("br"),
+            camera_circle: true,
+            camera_size_index: 1,
+            notifications_enabled: true,
+            minimize_while_recording: true,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct PreferencesResp {
+    pub(super) ok: bool,
+    pub(super) data: Option<AppPreferences>,
+    pub(super) error: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(super) struct PreferencesArgs {
+    pub(super) preferences: AppPreferences,
 }
 
 #[derive(Deserialize, Clone, PartialEq)]
@@ -116,6 +200,12 @@ pub(super) struct DeviceArgs {
 #[derive(Serialize)]
 pub(super) struct CameraBackgroundArgs {
     pub(super) kind: String,
+    pub(super) path: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(super) struct RecordingMenuSizeArgs {
+    pub(super) height: f64,
 }
 
 #[derive(Deserialize)]
@@ -123,6 +213,19 @@ pub(super) struct StringResp {
     pub(super) ok: bool,
     pub(super) data: Option<String>,
     pub(super) error: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct BackgroundChoiceResp {
+    pub(super) ok: bool,
+    pub(super) data: Option<BackgroundChoice>,
+    pub(super) error: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct BackgroundChoice {
+    pub(super) name: String,
+    pub(super) path: String,
 }
 
 #[derive(Serialize)]
@@ -142,15 +245,25 @@ pub(super) struct BubbleResizeArgs {
     pub(super) delta: i32,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BubbleAppearanceArgs {
+    pub(super) circle: bool,
+    pub(super) size_index: usize,
+}
+
 #[derive(Deserialize)]
 pub(super) struct BubbleAppearance {
     pub(super) circle: bool,
+    #[serde(default)]
+    pub(super) size_index: usize,
 }
 
 #[derive(Deserialize)]
 pub(super) struct BubbleAppearanceResp {
     pub(super) ok: bool,
     pub(super) data: Option<BubbleAppearance>,
+    pub(super) error: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -163,6 +276,7 @@ pub(super) struct StartArgs<'a> {
     pub(super) system: bool,
     pub(super) mic_device: Option<String>,
     pub(super) system_device: Option<String>,
+    pub(super) camera_device: Option<String>,
     pub(super) mic_gain: f32,
     pub(super) system_gain: f32,
     pub(super) voice_processing: &'a str,
@@ -174,12 +288,6 @@ pub(super) struct StartArgs<'a> {
 /// Mirrors the engine's `OpResult<T>` payload (errors ride in-band).
 #[derive(Deserialize)]
 pub(super) struct StartResp {
-    pub(super) ok: bool,
-    pub(super) error: Option<String>,
-}
-
-#[derive(Deserialize)]
-pub(super) struct StopResp {
     pub(super) ok: bool,
     pub(super) error: Option<String>,
 }

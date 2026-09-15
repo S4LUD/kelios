@@ -130,6 +130,19 @@ fn microphone_mute_writes_silence_and_drains_captured_audio() {
 }
 
 #[test]
+fn system_mute_writes_silence_and_drains_captured_audio() {
+    let mut mixer = Mixer::new(true, false);
+    mixer.push_sys(&[[0.4; 2]; 4]);
+    mixer.set_system_muted(true);
+    assert!(mixer.system_muted());
+    assert_eq!(mixer.pop_stems(4).unwrap().0, vec![[0.0; 2]; 4]);
+    assert_eq!(mixer.buffered().0, 0);
+    mixer.set_system_muted(false);
+    mixer.push_sys(&[[0.25; 2]; 2]);
+    assert_eq!(mixer.pop_mixed(2).unwrap(), vec![[0.25; 2]; 2]);
+}
+
+#[test]
 fn mixer_applies_input_gain_to_each_stem_and_clamps_samples() {
     let mut mixer = Mixer::new(true, true);
     mixer.set_input_gains(0.5, 2.0);

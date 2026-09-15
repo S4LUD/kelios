@@ -15,8 +15,6 @@ pub(super) fn RecorderOverview(
     busy: Signal<bool>,
     capture_target: Signal<String>,
     on_start: EventHandler<()>,
-    on_toggle_pause: EventHandler<()>,
-    on_stop: EventHandler<()>,
 ) -> Element {
     rsx! {
         if recording {
@@ -60,18 +58,6 @@ pub(super) fn RecorderOverview(
                     disabled: busy() || recording || capture_target.read().is_empty(),
                     onclick: move |_| on_start.call(()),
                     "Start recording"
-                }
-                button {
-                    class: if recording { "secondary" } else { "secondary hidden" },
-                    disabled: busy() || !recording,
-                    onclick: move |_| on_toggle_pause.call(()),
-                    {if paused { "Resume recording" } else { "Pause recording" }}
-                }
-                button {
-                    class: if recording { "danger" } else { "danger hidden" },
-                    disabled: busy() || !recording,
-                    onclick: move |_| on_stop.call(()),
-                    "Stop recording"
                 }
             }
         }

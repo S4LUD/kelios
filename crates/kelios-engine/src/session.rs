@@ -144,7 +144,6 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
     let control_join = std::thread::Builder::new()
         .name("kelios-zoom-ctl".into())
         .spawn(move || {
-            let mut manual_on = false;
             while !control_stop.load(Ordering::Relaxed) {
                 match toggle_rx.recv_timeout(Duration::from_millis(100)) {
                     Ok(event) => {
@@ -153,22 +152,24 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
                         let mut zoom = control_zoom.lock().unwrap();
                         // Pressing the active preset's combo zooms out;
                         // pressing a different preset retargets to it.
-                        let target = if manual_on && zoom.target_scale() == preset.scale {
-                            1.0
-                        } else {
-                            preset.scale
-                        };
-                        manual_on = target > 1.0;
+                        let target =
+                            if zoom.target_scale() > 1.0 && zoom.target_scale() == preset.scale {
+                                1.0
+                            } else {
+                                preset.scale
+                            };
                         zoom.set_target(target, now as f64);
-                        control_status.active.store(manual_on, Ordering::Relaxed);
-                        *control_status.preset_id.lock().unwrap() = if manual_on {
+                        control_status.active.store(target > 1.0, Ordering::Relaxed);
+                        *control_status.preset_id.lock().unwrap() = if target > 1.0 {
                             preset.id.to_string()
                         } else {
                             String::from("-")
                         };
                         info!(
                             "zoom toggle: preset={} scale={:.2} on={} (t={now}ms)",
-                            preset.id, preset.scale, manual_on
+                            preset.id,
+                            preset.scale,
+                            target > 1.0
                         );
                     }
                     Err(RecvTimeoutError::Timeout) => {}
@@ -194,6 +195,8 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
     let system_level = kelios_audio::shared_level();
     let mut audio_tracks = Vec::new();
     let mut recording_mixer = None;
+    let mut mic_stop = None;
+    let mut mic_joins = Vec::new();
     let audio_pcm: Option<PathBuf> = if config.audio_mic || config.audio_system {
         let mut audio_mixer = kelios_audio::Mixer::new(config.audio_system, config.audio_mic);
         audio_mixer.set_input_gains(config.audio_system_gain, config.audio_mic_gain);
@@ -202,9 +205,9 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
         extra_joins.extend(kelios_audio::spawn_audio_capture(
             kelios_audio::AudioSources {
                 system: config.audio_system,
-                mic: config.audio_mic,
+                mic: false,
                 system_device: config.audio_system_device.clone(),
-                mic_device: config.audio_mic_device.clone(),
+                mic_device: None,
                 voice_processing: config.voice_processing,
             },
             mixer.clone(),
@@ -213,6 +216,18 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
             mic_level.clone(),
             system_level.clone(),
         ));
+        if config.audio_mic {
+            let source_stop = Arc::new(AtomicBool::new(false));
+            mic_joins = kelios_audio::spawn_microphone_capture(
+                config.audio_mic_device.clone(),
+                mixer.clone(),
+                source_stop.clone(),
+                paused.clone(),
+                mic_level.clone(),
+                config.voice_processing,
+            );
+            mic_stop = Some(source_stop);
+        }
         if config.separate_media {
             let system_path = recording_out_dir.join("system-audio.wav");
             let mic_path = recording_out_dir.join("microphone.wav");
@@ -359,17 +374,18 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
     let transform_status_scale = zoom_status.scale.clone();
     let transform_cursor = capture.cursor.clone();
     let transform_clicks = capture.clicks.clone();
-    let transform_cam = if config.separate_media {
-        None
-    } else {
-        cam_feed.clone()
-    };
+    let camera_feed = Arc::new(Mutex::new(cam_feed.clone()));
+    let transform_camera_feed = camera_feed.clone();
+    let camera_enabled = Arc::new(AtomicBool::new(cam_feed.is_some()));
+    let transform_camera_enabled = camera_enabled.clone();
+    let composite_camera = !config.separate_media;
     let transform_stop = stop.clone();
     let transform_clock = clock.clone();
     let transform_paused = paused.clone();
     let pipeline_failure = Arc::new(Mutex::new(None));
     let transform_failure = pipeline_failure.clone();
-    let transform_preview = config.live_preview.then(|| recording_preview.clone());
+    let live_preview_enabled = Arc::new(AtomicBool::new(config.live_preview));
+    let transform_preview = Some((recording_preview.clone(), live_preview_enabled.clone()));
     let transform_annotations = annotations.scene.clone();
     let transform_annotation_view_box = annotations.view_box.clone();
     let burn_annotations = !config.separate_media;
@@ -391,7 +407,9 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
                 transform_status_scale,
                 transform_cursor,
                 transform_clicks,
-                transform_cam,
+                transform_camera_feed,
+                transform_camera_enabled,
+                composite_camera,
                 transform_follow,
                 source,
                 fps,
@@ -414,11 +432,12 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
     Ok(EngineHandle {
         stats: engine_stats,
         zoom: zoom_status,
+        zoom_state,
         mic_level,
         system_level,
         fps,
         preview: recording_preview,
-        live_preview_enabled: config.live_preview,
+        live_preview_enabled,
         annotations,
         epoch,
         clock,
@@ -428,6 +447,16 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
         pipeline_failure,
         audio_mixer: recording_mixer,
         audio_mic_enabled: config.audio_mic,
+        audio_mic_device: config.audio_mic_device,
+        voice_processing: config.voice_processing,
+        mic_stop,
+        mic_joins,
+        audio_system_enabled: config.audio_system,
+        camera_enabled,
+        camera_feed,
+        source_size: source,
+        capture_bounds,
+        recording_format: config.format,
         camera_track,
         camera_mask,
         camera_composition,

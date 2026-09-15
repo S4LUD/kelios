@@ -36,68 +36,80 @@ pub fn spawn_audio_capture(
         );
     }
     if sources.mic {
-        let device = sources.mic_device.clone();
-        let voice_processing = sources.voice_processing;
-        if voice_processing == VoiceProcessing::Off {
-            let (mixer, stop, paused) = (mixer.clone(), stop.clone(), paused.clone());
-            joins.push(
-                std::thread::Builder::new()
-                    .name("kelios-audio-mic".into())
-                    .spawn(move || {
-                        capture_with_retry(
-                            Direction::Capture,
-                            false,
-                            device,
-                            mixer,
-                            stop,
-                            paused,
-                            Some(mic_level),
-                            None,
-                        );
-                    })
-                    .expect("failed to spawn mic thread"),
-            );
-        } else {
-            let (voice_tx, voice_rx) = bounded::<Vec<StereoFrame>>(VOICE_QUEUE_CAPACITY);
-            let capture_mixer = mixer.clone();
-            let processing_mixer = mixer.clone();
-            let capture_stop = stop.clone();
-            let capture_paused = paused.clone();
-            joins.push(
-                std::thread::Builder::new()
-                    .name("kelios-audio-mic".into())
-                    .spawn(move || {
-                        capture_with_retry(
-                            Direction::Capture,
-                            false,
-                            device,
-                            capture_mixer,
-                            capture_stop,
-                            capture_paused,
-                            None,
-                            Some(voice_tx),
-                        );
-                    })
-                    .expect("failed to spawn mic thread"),
-            );
-            joins.push(
-                std::thread::Builder::new()
-                    .name("kelios-voice-processing".into())
-                    .spawn(move || {
-                        run_voice_processing(
-                            voice_rx,
-                            processing_mixer,
-                            stop,
-                            paused,
-                            mic_level,
-                            voice_processing,
-                        );
-                    })
-                    .expect("failed to spawn voice-processing thread"),
-            );
-        }
+        joins.extend(spawn_microphone_capture(
+            sources.mic_device,
+            mixer,
+            stop,
+            paused,
+            mic_level,
+            sources.voice_processing,
+        ));
     }
     joins
+}
+
+pub fn spawn_microphone_capture(
+    device: Option<String>,
+    mixer: Arc<Mutex<Mixer>>,
+    stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    mic_level: SharedLevel,
+    voice_processing: VoiceProcessing,
+) -> Vec<JoinHandle<()>> {
+    if voice_processing == VoiceProcessing::Off {
+        return vec![
+            std::thread::Builder::new()
+                .name("kelios-audio-mic".into())
+                .spawn(move || {
+                    capture_with_retry(
+                        Direction::Capture,
+                        false,
+                        device,
+                        mixer,
+                        stop,
+                        paused,
+                        Some(mic_level),
+                        None,
+                    );
+                })
+                .expect("failed to spawn mic thread"),
+        ];
+    }
+    let (voice_tx, voice_rx) = bounded::<Vec<StereoFrame>>(VOICE_QUEUE_CAPACITY);
+    let capture_mixer = mixer.clone();
+    let processing_mixer = mixer.clone();
+    let capture_stop = stop.clone();
+    let capture_paused = paused.clone();
+    vec![
+        std::thread::Builder::new()
+            .name("kelios-audio-mic".into())
+            .spawn(move || {
+                capture_with_retry(
+                    Direction::Capture,
+                    false,
+                    device,
+                    capture_mixer,
+                    capture_stop,
+                    capture_paused,
+                    None,
+                    Some(voice_tx),
+                );
+            })
+            .expect("failed to spawn mic thread"),
+        std::thread::Builder::new()
+            .name("kelios-voice-processing".into())
+            .spawn(move || {
+                run_voice_processing(
+                    voice_rx,
+                    processing_mixer,
+                    stop,
+                    paused,
+                    mic_level,
+                    voice_processing,
+                );
+            })
+            .expect("failed to spawn voice-processing thread"),
+    ]
 }
 
 /// Keeps a requested source alive across endpoint invalidation, default-device

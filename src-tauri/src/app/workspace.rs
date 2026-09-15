@@ -16,7 +16,10 @@ fn configure_main_workspace(app: &tauri::AppHandle, _editor: bool) -> Result<(),
     Ok(())
 }
 
-fn notify_recording_complete(app: &tauri::AppHandle, info: &DoneInfo) {
+fn notify_recording_complete(app: &tauri::AppHandle, state: &State<AppState>, info: &DoneInfo) {
+    if !state.15.lock().unwrap().notifications_enabled {
+        return;
+    }
     let saved_name = std::path::Path::new(&info.output_path)
         .file_name()
         .and_then(|name| name.to_str())
@@ -85,11 +88,11 @@ fn show_system_notification(app: &tauri::AppHandle, title: &str, body: &str) -> 
 /// Keep the settings window out of the user's way and out of Alt+Tab/taskbar
 /// while a recording is active. The dedicated capture-excluded controls remain
 /// available, so the session can always be paused or stopped.
-fn minimize_main_for_recording(app: &tauri::AppHandle) {
+fn minimize_main_for_recording(app: &tauri::AppHandle, state: &State<AppState>) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    if DISABLE_RECORDING_UI_HIDING {
+    if DISABLE_RECORDING_UI_HIDING || !state.15.lock().unwrap().minimize_while_recording {
         let _ = window.set_skip_taskbar(false);
         let _ = window.show();
         return;
@@ -111,9 +114,15 @@ fn restore_main_after_recording(app: &tauri::AppHandle) {
 }
 
 fn show_recording_controls(app: &tauri::AppHandle) {
+    for label in ["camera-controls-menu", "microphone-controls-menu"] {
+        if let Some(menu) = app.get_webview_window(label) {
+            let _ = menu.hide();
+        }
+    }
     let Some(window) = app.get_webview_window("recording-controls") else {
         return;
     };
+    let _ = window.set_size(tauri::LogicalSize::new(470.0, 64.0));
     let monitor = app
         .get_webview_window("main")
         .and_then(|main| main.current_monitor().ok().flatten())

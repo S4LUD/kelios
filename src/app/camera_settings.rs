@@ -8,8 +8,10 @@ pub(super) fn CameraSettings(
     camera_sel: Signal<String>,
     camera_background: Signal<String>,
     camera_background_name: Signal<String>,
+    camera_background_path: Signal<String>,
     camera_background_busy: Signal<bool>,
     corner: Signal<String>,
+    show_corner: bool,
     error: Signal<String>,
 ) -> Element {
     let mut camera_sel = camera_sel;
@@ -21,6 +23,7 @@ pub(super) fn CameraSettings(
             camera_background_busy.set(true);
             let args = serde_wasm_bindgen::to_value(&CameraBackgroundArgs {
                 kind: kind.to_owned(),
+                path: None,
             })
             .unwrap();
             match serde_wasm_bindgen::from_value::<StringResp>(
@@ -42,23 +45,25 @@ pub(super) fn CameraSettings(
         to_owned![
             camera_background,
             camera_background_name,
+            camera_background_path,
             camera_background_busy,
             error
         ];
         async move {
             camera_background_busy.set(true);
-            match serde_wasm_bindgen::from_value::<StringResp>(
+            match serde_wasm_bindgen::from_value::<BackgroundChoiceResp>(
                 invoke("choose_camera_background", JsValue::UNDEFINED).await,
             ) {
-                Ok(StringResp {
+                Ok(BackgroundChoiceResp {
                     ok: true,
-                    data: Some(name),
+                    data: Some(choice),
                     ..
-                }) if !name.is_empty() => {
+                }) if !choice.path.is_empty() => {
                     camera_background.set(String::from("image"));
-                    camera_background_name.set(name);
+                    camera_background_name.set(choice.name);
+                    camera_background_path.set(choice.path);
                 }
-                Ok(StringResp { ok: true, .. }) => {}
+                Ok(BackgroundChoiceResp { ok: true, .. }) => {}
                 Ok(response) => error.set(
                     response
                         .error
@@ -76,7 +81,7 @@ pub(super) fn CameraSettings(
             div {
                 class: "panel-heading",
                 h3 { "Camera" }
-                p { "Preview source, background, and placement" }
+                p { if show_corner { "Default source, background, and placement" } else { "Source and background for the next session" } }
             }
          div {
             class: "format-row",
@@ -143,43 +148,20 @@ pub(super) fn CameraSettings(
                 }
             }
         }
-         div {
-            class: "format-row",
-            span { class: "format-label", "Camera corner" }
+         if show_corner {
             div {
-                class: "segmented",
-                button {
-                    class: if corner.read().as_str() == "auto" { "seg active" } else { "seg" },
-                    disabled: busy() || recording,
-                    onclick: move |_| corner.set(String::from("auto")),
-                    "Auto"
-                }
-                button {
-                    class: if corner.read().as_str() == "tl" { "seg active" } else { "seg" },
-                    disabled: busy() || recording,
-                    onclick: move |_| corner.set(String::from("tl")),
-                    "TL"
-                }
-                button {
-                    class: if corner.read().as_str() == "tr" { "seg active" } else { "seg" },
-                    disabled: busy() || recording,
-                    onclick: move |_| corner.set(String::from("tr")),
-                    "TR"
-                }
-                button {
-                    class: if corner.read().as_str() == "bl" { "seg active" } else { "seg" },
-                    disabled: busy() || recording,
-                    onclick: move |_| corner.set(String::from("bl")),
-                    "BL"
-                }
-                button {
-                    class: if corner.read().as_str() == "br" { "seg active" } else { "seg" },
-                    disabled: busy() || recording,
-                    onclick: move |_| corner.set(String::from("br")),
-                    "BR"
+                class: "format-row",
+                span { class: "format-label", "Camera corner" }
+                div {
+                    class: "segmented",
+                    button { class: if corner.read().as_str() == "auto" { "seg active" } else { "seg" }, disabled: busy() || recording, onclick: move |_| corner.set(String::from("auto")), "Auto" }
+                    button { class: if corner.read().as_str() == "tl" { "seg active" } else { "seg" }, disabled: busy() || recording, onclick: move |_| corner.set(String::from("tl")), "TL" }
+                    button { class: if corner.read().as_str() == "tr" { "seg active" } else { "seg" }, disabled: busy() || recording, onclick: move |_| corner.set(String::from("tr")), "TR" }
+                    button { class: if corner.read().as_str() == "bl" { "seg active" } else { "seg" }, disabled: busy() || recording, onclick: move |_| corner.set(String::from("bl")), "BL" }
+                    button { class: if corner.read().as_str() == "br" { "seg active" } else { "seg" }, disabled: busy() || recording, onclick: move |_| corner.set(String::from("br")), "BR" }
                 }
             }
-        }
+         }
          }
 
 

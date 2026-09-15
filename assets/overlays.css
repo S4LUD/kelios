@@ -62,11 +62,13 @@ body:has(.countdown-backdrop) { overflow: hidden; }
 }
 
 .floating-recording-shell {
+    position: relative;
     display: grid;
     width: 100vw;
     height: 100vh;
     padding: 6px;
-    place-items: center;
+    align-items: end;
+    justify-items: center;
 }
 
 .floating-recording-pill {
@@ -130,15 +132,38 @@ button.floating-control-button.mic {
     min-width: 38px;
     padding: 0;
     flex: 0 0 38px;
-    place-items: center;
+    place-items: end center;
 }
 
 button.floating-control-button.mic svg { transition: color 80ms linear; }
 button.floating-control-button.mic.active svg { color: var(--accent-light); }
 button.floating-control-button.mic.muted { color: #ffdfe3; background: rgba(255, 104, 121, 0.12); }
+button.floating-control-button.icon { display: grid; width: 38px; min-width: 38px; padding: 0; flex: 0 0 38px; place-items: center; }
+button.floating-control-button.system.active svg,
+button.floating-control-button.more.active svg { color: var(--accent-light); }
+button.floating-control-button.system.muted { color: #ffdfe3; background: rgba(255, 104, 121, 0.12); }
 button.floating-control-button.annotate { display: grid; width: 38px; min-width: 38px; padding: 0; flex: 0 0 38px; place-items: center; }
 button.floating-control-button.annotate.active,
 button.floating-control-button.annotate.visible { color: var(--accent-light); }
+.floating-split-control { display: flex; height: 38px; flex: 0 0 auto; align-items: stretch; overflow: hidden; background: #2b2c32; border: 1px solid var(--line); border-radius: 10px; }
+.floating-split-control button.floating-control-button { background: transparent; border: 0; border-radius: 0; }
+button.floating-menu-chevron { display: grid; width: 22px; min-width: 22px; min-height: 36px; padding: 0; place-items: center; color: var(--text-soft); background: transparent; border: 0; border-radius: 0; box-shadow: none; }
+button.floating-menu-chevron:hover,
+button.floating-menu-chevron.active { color: var(--text); background: rgba(255, 255, 255, 0.08); transform: none; }
+button.floating-control-button.camera.active svg { color: var(--accent-light); }
+button.floating-control-button.camera.muted { color: var(--text-soft); }
+
+.floating-recording-menu-shell { width: 100vw; height: auto; }
+.floating-recording-menu { display: flex; width: 100%; height: auto; padding: 7px; flex-direction: column; gap: 5px; color: var(--text); background: rgba(22, 23, 27, 0.98); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 13px; box-shadow: none; }
+html:has(.floating-recording-menu-shell),
+body:has(.floating-recording-menu-shell) { min-height: 0; overflow: hidden; background: transparent; }
+.floating-menu-title { padding: 5px 7px 2px; color: var(--text-soft); font-size: var(--type-supporting); }
+.floating-selection-menu { padding: 4px; gap: 1px; }
+.floating-selection-menu .floating-menu-title { padding: 2px 6px 3px; font-size: var(--type-metadata); line-height: 1.15; }
+.floating-source-list { display: flex; min-height: 0; max-height: 168px; flex-direction: column; gap: 1px; overflow-x: hidden; overflow-y: auto; }
+button.floating-source { display: block; width: 100%; min-height: 24px; padding: 0 7px; overflow: hidden; color: var(--text-soft); background: transparent; border: 0; border-radius: 6px; box-shadow: none; font-size: var(--type-metadata); line-height: 1; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+button.floating-source:hover,
+button.floating-source.active { color: var(--text); background: rgba(255, 255, 255, 0.09); transform: none; }
 
 /* Capture-excluded input surface. Only vector strokes are composited into the
    encoder; this toolbar never appears in saved media. */
@@ -209,7 +234,7 @@ button.toast-btn-primary:hover { color: #081014; background: #c0edf7; border-col
 .bubble-preview:active { cursor: grabbing; }
 .bubble-circle { border-radius: 50%; }
 .bubble-rectangle { border-radius: 16px; }
-.bubble-canvas { display: block; box-sizing: border-box; width: 100%; height: 100%; object-fit: cover; background: transparent; border: 2px solid rgba(255, 255, 255, 0.5); }
+.bubble-canvas { display: block; box-sizing: border-box; width: 100%; height: 100%; object-fit: cover; background: transparent; border: 0; }
 .bubble-circle .bubble-canvas { border-radius: 50%; }
 .bubble-rectangle .bubble-canvas { border-radius: 16px; }
 

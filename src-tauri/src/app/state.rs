@@ -27,6 +27,10 @@ struct AppState(
     AtomicBool,
     /// Background editor export and its shared progress/cancellation state.
     Mutex<Option<EditorExportTask>>,
+    /// Validated user defaults mirrored from the atomic preferences file.
+    Mutex<AppPreferences>,
+    /// Desktop bounds of the active capture target for runtime preview placement.
+    Mutex<Option<(i32, i32, u32, u32)>>,
 );
 
 const MAX_EDITOR_HISTORY: usize = 100;
@@ -336,6 +340,13 @@ struct StatusInfo {
     mic_enabled: bool,
     mic_muted: bool,
     mic_level: f32,
+    mic_device: String,
+    system_audio_enabled: bool,
+    system_audio_muted: bool,
+    system_audio_level: f32,
+    camera_available: bool,
+    camera_enabled: bool,
+    camera_background: String,
     live_preview: bool,
     annotation_active: bool,
     annotations_visible: bool,

@@ -9,7 +9,10 @@ pub(super) fn RecorderRail(workspace: Signal<String>, error: Signal<String>) -> 
         aside { class: "editor-rail recorder-rail",
             div { class: "editor-brand", img { src: asset!("/assets/kelios.svg"), alt: "Kelios" } }
             nav { class: "editor-rail-nav", aria_label: "Kelios workspace",
-                button { class: "editor-rail-tab active", aria_current: "page",
+                button {
+                    class: if workspace.read().as_str() == "recorder" { "editor-rail-tab active" } else { "editor-rail-tab" },
+                    aria_current: if workspace.read().as_str() == "recorder" { "page" } else { "false" },
+                    onclick: move |_| workspace.set(String::from("recorder")),
                     span { class: "editor-rail-icon", Video { size: 22, stroke_width: 2 } }
                     small { "Record" }
                 }
@@ -30,7 +33,10 @@ pub(super) fn RecorderRail(workspace: Signal<String>, error: Signal<String>) -> 
             }
             div { class: "editor-rail-spacer" }
             nav { class: "editor-rail-nav editor-rail-nav-bottom", aria_label: "Settings and help",
-                div { class: "editor-rail-tab editor-rail-placeholder", aria_disabled: "true",
+                button {
+                    class: if workspace.read().as_str() == "settings" { "editor-rail-tab active" } else { "editor-rail-tab" },
+                    aria_current: if workspace.read().as_str() == "settings" { "page" } else { "false" },
+                    onclick: move |_| workspace.set(String::from("settings")),
                     span { class: "editor-rail-icon", Settings { size: 21, stroke_width: 2 } }
                     small { "Settings" }
                 }

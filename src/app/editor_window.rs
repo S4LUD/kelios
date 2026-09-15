@@ -33,6 +33,7 @@ pub(super) fn AlertModal(title: String, message: String, on_close: EventHandler<
 #[component]
 pub(super) fn EditorWindow(
     on_recorder: EventHandler<()>,
+    on_settings: EventHandler<()>,
     show_projects_initially: bool,
 ) -> Element {
     let mut session = use_signal(|| None::<EditorSessionInfo>);
@@ -144,7 +145,7 @@ pub(super) fn EditorWindow(
                 }
                 div { class: "editor-rail-spacer" }
                 nav { class: "editor-rail-nav editor-rail-nav-bottom", aria_label: "Settings and help",
-                    div { class: "editor-rail-tab editor-rail-placeholder", aria_disabled: "true",
+                    button { class: "editor-rail-tab", onclick: move |_| on_settings.call(()),
                         span { class: "editor-rail-icon", Settings { size: 21, stroke_width: 2 } }
                         small { "Settings" }
                     }

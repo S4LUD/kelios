@@ -144,6 +144,7 @@ pub(super) fn EditorExportControl(project_path: String) -> Element {
                                 let destination = current.destination.clone().unwrap_or_default();
                                 move |_| {
                                     let destination = destination.clone();
+                                    show_completion.set(false);
                                     async move {
                                         if let Ok(args) = serde_wasm_bindgen::to_value(&PathArgs { path: destination }) {
                                             let _ = invoke("reveal_recording", args).await;

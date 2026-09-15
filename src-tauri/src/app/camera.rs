@@ -179,29 +179,58 @@ fn retire_preview(mut preview: CamPreview) {
 }
 
 #[tauri::command]
-fn set_camera_background(kind: String, state: State<AppState>) -> OpResult<String> {
-    let effect = match kind.as_str() {
-        "none" => kelios_cam::BackgroundEffect::None,
-        "blur" => kelios_cam::BackgroundEffect::Blur,
-        "color" => kelios_cam::BackgroundEffect::Color([77, 66, 145]),
-        other => return OpResult::err(format!("unknown camera background: {other}")),
-    };
-    *state.6.write().unwrap() = effect;
-    OpResult::ok(kind)
+async fn set_camera_background(
+    kind: String,
+    path: Option<String>,
+    app: tauri::AppHandle,
+) -> OpResult<String> {
+    match tauri::async_runtime::spawn_blocking(move || {
+        let selected_path = path.filter(|value| !value.is_empty());
+        let effect = match kind.as_str() {
+            "none" => kelios_cam::BackgroundEffect::None,
+            "blur" => kelios_cam::BackgroundEffect::Blur,
+            "color" => kelios_cam::BackgroundEffect::Color([77, 66, 145]),
+            "image" => {
+                let Some(path) = selected_path.as_deref() else {
+                    return OpResult::err("camera background image is unavailable");
+                };
+                match kelios_cam::load_background_image(std::path::Path::new(path)) {
+                    Ok(image) => kelios_cam::BackgroundEffect::Image(image),
+                    Err(error) => {
+                        return OpResult::err(format!("could not load background: {error:#}"));
+                    }
+                }
+            }
+            other => return OpResult::err(format!("unknown camera background: {other}")),
+        };
+        let state: State<AppState> = app.state();
+        *state.6.write().unwrap() = effect;
+        let mut preferences = state.15.lock().unwrap();
+        preferences.camera_background.clone_from(&kind);
+        if let Some(path) = selected_path {
+            preferences.camera_background_path = path;
+        }
+        OpResult::ok(kind)
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => OpResult::err(format!("camera background worker failed: {error}")),
+    }
 }
 
 /// Opens a native, filtered file picker and decodes the image away from the
 /// UI thread. The previous effect stays active if the user cancels or loading
 /// fails.
 #[tauri::command]
-async fn choose_camera_background(app: tauri::AppHandle) -> OpResult<String> {
+async fn choose_camera_background(app: tauri::AppHandle) -> OpResult<BackgroundChoice> {
     match tauri::async_runtime::spawn_blocking(move || {
         let Some(path) = rfd::FileDialog::new()
             .set_title("Choose camera background")
             .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
             .pick_file()
         else {
-            return OpResult::ok(String::new());
+            return OpResult::ok(BackgroundChoice::default());
         };
         let image = match kelios_cam::load_background_image(&path) {
             Ok(image) => image,
@@ -209,18 +238,33 @@ async fn choose_camera_background(app: tauri::AppHandle) -> OpResult<String> {
         };
         let state: State<AppState> = app.state();
         *state.6.write().unwrap() = kelios_cam::BackgroundEffect::Image(image);
-        OpResult::ok(
-            path.file_name()
+        let mut preferences = state.15.lock().unwrap();
+        preferences.camera_background = String::from("image");
+        preferences.camera_background_name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        preferences.camera_background_path = path.to_string_lossy().into_owned();
+        OpResult::ok(BackgroundChoice {
+            name: path.file_name()
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned(),
-        )
+            path: path.to_string_lossy().into_owned(),
+        })
     })
     .await
     {
         Ok(result) => result,
         Err(err) => OpResult::err(format!("background picker failed: {err}")),
     }
+}
+
+#[derive(Default, Serialize)]
+struct BackgroundChoice {
+    name: String,
+    path: String,
 }
 
 fn stop_preview_inner(state: &State<AppState>) {

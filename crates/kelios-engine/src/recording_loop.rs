@@ -52,11 +52,13 @@ pub(super) fn run_transform(
     status_scale: Arc<Mutex<f32>>,
     cursor: Arc<Mutex<CursorSample>>,
     clicks: kelios_capture::ClickQueue,
-    cam: Option<CamFeed>,
+    cam: SharedCamFeed,
+    camera_enabled: Arc<AtomicBool>,
+    composite_camera: bool,
     follow: FollowParams,
     source: (u32, u32),
     source_fps: u32,
-    preview: Option<RecordingPreviewSlot>,
+    preview: Option<(RecordingPreviewSlot, Arc<AtomicBool>)>,
     annotations: SharedAnnotationScene,
     annotation_view_box: SharedAnnotationViewBox,
     burn_annotations: bool,
@@ -154,68 +156,74 @@ pub(super) fn run_transform(
         };
         // Webcam PiP under the cursor overlay: latest frame only, placed
         // per the configured corner (`Auto` avoids the zoom focus).
-        if let Some(feed) = cam.as_ref() {
-            let raw = feed.slot.lock().unwrap().clone();
-            if let Some(raw) = raw {
-                if let Some(requested_width) = feed.pip_width {
-                    let max_width = (source.0 * 2 / 5).max(64);
-                    let width = requested_width.clamp(64, max_width);
-                    let height = if feed.circle {
-                        width
+        if composite_camera && camera_enabled.load(Ordering::Acquire) {
+            let current_feed = cam
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            if let Some(feed) = current_feed.as_ref() {
+                let raw = feed.slot.lock().unwrap().clone();
+                if let Some(raw) = raw {
+                    if let Some(requested_width) = feed.pip_width {
+                        let max_width = (source.0 * 2 / 5).max(64);
+                        let width = requested_width.clamp(64, max_width);
+                        let height = if feed.circle {
+                            width
+                        } else {
+                            (width * 9 / 16).max(36)
+                        };
+                        let stale = prepared_cam.as_ref().is_none_or(|frame| {
+                            frame.sequence != raw.sequence
+                                || frame.width != width
+                                || frame.height != height
+                        });
+                        if stale {
+                            prepared_cam = kelios_cam::resize_bgra_frame(&raw, width, height);
+                        }
                     } else {
-                        (width * 9 / 16).max(36)
-                    };
-                    let stale = prepared_cam.as_ref().is_none_or(|frame| {
-                        frame.sequence != raw.sequence
-                            || frame.width != width
-                            || frame.height != height
-                    });
-                    if stale {
-                        prepared_cam = kelios_cam::resize_bgra_frame(&raw, width, height);
+                        prepared_cam = Some(raw);
                     }
-                } else {
-                    prepared_cam = Some(raw);
                 }
-            }
-            if let Some(cf) = prepared_cam.as_ref() {
-                let (px, py) = match feed.placement {
-                    CameraPlacement::Corner(corner) => {
-                        pip_current = kelios_focus::resolve_pip_corner(
-                            src_w,
-                            src_h,
-                            focus,
-                            cf.width as f32,
-                            cf.height as f32,
-                            24.0,
-                            corner,
-                            pip_current,
-                        );
-                        kelios_focus::pip_position(
-                            src_w,
-                            src_h,
-                            cf.width as f32,
-                            cf.height as f32,
-                            24.0,
-                            pip_current,
-                        )
-                    }
-                    CameraPlacement::Absolute { x, y } => (
-                        x.clamp(0, source.0.saturating_sub(cf.width) as i32) as f32,
-                        y.clamp(0, source.1.saturating_sub(cf.height) as i32) as f32,
-                    ),
-                };
-                transform::overlay_pip(
-                    &mut out,
-                    source.0,
-                    source.1,
-                    &cf.data,
-                    px as u32,
-                    py as u32,
-                    cf.width,
-                    cf.height,
-                    if feed.circle { cf.width / 2 } else { 16 },
-                    3,
-                );
+                if let Some(cf) = prepared_cam.as_ref() {
+                    let (px, py) = match feed.placement {
+                        CameraPlacement::Corner(corner) => {
+                            pip_current = kelios_focus::resolve_pip_corner(
+                                src_w,
+                                src_h,
+                                focus,
+                                cf.width as f32,
+                                cf.height as f32,
+                                24.0,
+                                corner,
+                                pip_current,
+                            );
+                            kelios_focus::pip_position(
+                                src_w,
+                                src_h,
+                                cf.width as f32,
+                                cf.height as f32,
+                                24.0,
+                                pip_current,
+                            )
+                        }
+                        CameraPlacement::Absolute { x, y } => (
+                            x.clamp(0, source.0.saturating_sub(cf.width) as i32) as f32,
+                            y.clamp(0, source.1.saturating_sub(cf.height) as i32) as f32,
+                        ),
+                    };
+                    transform::overlay_pip(
+                        &mut out,
+                        source.0,
+                        source.1,
+                        &cf.data,
+                        px as u32,
+                        py as u32,
+                        cf.width,
+                        cf.height,
+                        if feed.circle { cf.width / 2 } else { 16 },
+                        3,
+                    );
+                }
             }
         }
         // Annotations live in source-relative coordinates, so they remain
@@ -271,8 +279,10 @@ pub(super) fn run_transform(
         // Monitoring is deliberately capped independently from recording.
         // This keeps binary IPC and canvas uploads bounded while displaying
         // the exact composited frame that is about to enter the encoder.
-        if let Some(preview) = preview.as_ref() {
-            if preview_sequence == 0 || now.saturating_sub(last_preview_ms) >= 83 {
+        if let Some((preview, enabled)) = preview.as_ref() {
+            if enabled.load(Ordering::Acquire)
+                && (preview_sequence == 0 || now.saturating_sub(last_preview_ms) >= 83)
+            {
                 preview_sequence = preview_sequence.wrapping_add(1);
                 let annotated_preview;
                 let preview_source = if burn_annotations {

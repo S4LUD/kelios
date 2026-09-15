@@ -24,7 +24,7 @@ mod capture;
 mod devices;
 mod dsp;
 
-pub use capture::spawn_audio_capture;
+pub use capture::{spawn_audio_capture, spawn_microphone_capture};
 use devices::push_capped_scaled;
 pub use devices::{
     AudioDevice, AudioSources, MicMeterHandle, list_devices, sample_input_level, spawn_mic_meter,

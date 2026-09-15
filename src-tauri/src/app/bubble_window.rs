@@ -310,6 +310,9 @@ fn resize_camera_bubble(
 
     apply_bubble_dimensions(&win, old_dimensions, new_dimensions);
     record_camera_layout_change(&win, &state, &appearance);
+    let mut preferences = state.15.lock().unwrap();
+    preferences.camera_size_index = appearance.size_index;
+    let _ = write_preferences(&app, &preferences);
     OpResult::ok(appearance)
 }
 
@@ -330,6 +333,41 @@ fn toggle_camera_shape(
 
     apply_bubble_shape_dimensions(&win, new_dimensions);
     record_camera_layout_change(&win, &state, &appearance);
+    let mut preferences = state.15.lock().unwrap();
+    preferences.camera_circle = appearance.circle;
+    let _ = write_preferences(&app, &preferences);
+    OpResult::ok(appearance)
+}
+
+#[tauri::command]
+fn get_bubble_appearance(state: State<AppState>) -> BubbleAppearance {
+    bubble_appearance(&state.3.lock().unwrap())
+}
+
+#[tauri::command]
+fn set_camera_bubble_appearance(
+    circle: bool,
+    size_index: usize,
+    app: tauri::AppHandle,
+    state: State<AppState>,
+) -> OpResult<BubbleAppearance> {
+    let Some(window) = app.get_webview_window("cam-bubble") else {
+        return OpResult::err("camera bubble window is unavailable");
+    };
+    let mut bubble = state.3.lock().unwrap();
+    let old_dimensions = bubble_window_dimensions(&bubble);
+    let shape_changed = bubble.circle != circle;
+    bubble.circle = circle;
+    bubble.size_index = size_index.min(CIRCLE_SIZES.len() - 1);
+    let new_dimensions = bubble_window_dimensions(&bubble);
+    let appearance = bubble_appearance(&bubble);
+    drop(bubble);
+    if shape_changed {
+        apply_bubble_shape_dimensions(&window, new_dimensions);
+    } else {
+        apply_bubble_dimensions(&window, old_dimensions, new_dimensions);
+    }
+    record_camera_layout_change(&window, &state, &appearance);
     OpResult::ok(appearance)
 }
 
@@ -344,6 +382,12 @@ fn set_bubble_controls_visible(app: &tauri::AppHandle, state: &State<AppState>, 
     // Exclude first. When recording starts, exclusion is lifted only after
     // the controller has been hidden, resized away, and repainted.
     set_window_capture_excluded(&win, true);
+    let script = if visible {
+        "document.documentElement.classList.remove('bubble-recording')"
+    } else {
+        "document.documentElement.classList.add('bubble-recording')"
+    };
+    let _ = win.eval(script);
     let mut bubble = state.3.lock().unwrap();
     if bubble.controls_visible == visible {
         return;
@@ -353,15 +397,9 @@ fn set_bubble_controls_visible(app: &tauri::AppHandle, state: &State<AppState>, 
     let new_dimensions = bubble_window_dimensions(&bubble);
     drop(bubble);
 
-    let script = if visible {
-        "document.documentElement.classList.remove('bubble-recording')"
-    } else {
-        "document.documentElement.classList.add('bubble-recording')"
-    };
     if !visible && was_visible {
         let _ = win.hide();
     }
-    let _ = win.eval(script);
     apply_bubble_dimensions(&win, old_dimensions, new_dimensions);
     if !visible && was_visible {
         // Give WebView one paint while hidden. Capture starts only after this

@@ -50,12 +50,14 @@ impl<T: Serialize> OpResult<T> {
 
 include!("app/platform.rs");
 include!("app/state.rs");
+include!("app/settings.rs");
 include!("app/recording.rs");
 include!("app/editor_loading.rs");
 include!("app/project_recovery.rs");
 include!("app/editor_mutation.rs");
 include!("app/editor_export.rs");
 include!("app/workspace.rs");
+include!("app/controls_menu.rs");
 include!("app/controls.rs");
 include!("app/annotation_window.rs");
 include!("app/camera.rs");
@@ -134,15 +136,24 @@ pub fn run() {
             pause_recording,
             resume_recording,
             set_recording_microphone_muted,
+            set_recording_system_audio_muted,
+            set_recording_microphone_device,
+            set_recording_camera_enabled,
+            set_recording_live_preview,
+            set_recording_zoom,
             toggle_annotation_mode,
             close_annotation_mode,
             set_annotation_scene,
             set_recording_cursor_suppressed,
             start_recording_controls_drag,
+            set_recording_controls_menu,
+            resize_recording_controls_menu,
             show_countdown_overlay,
             hide_countdown_overlay,
             skip_countdown,
             get_countdown_state,
+            get_preferences,
+            save_preferences,
             take_completed_recording,
             list_editor_recordings,
             open_editor_recording,
@@ -176,6 +187,8 @@ pub fn run() {
             show_bubble_window,
             resize_camera_bubble,
             toggle_camera_shape,
+            get_bubble_appearance,
+            set_camera_bubble_appearance,
             hide_bubble_window,
             open_recording,
             reveal_recording

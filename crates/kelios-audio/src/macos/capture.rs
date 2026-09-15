@@ -35,6 +35,19 @@ pub fn spawn_audio_capture(
     joins
 }
 
+pub fn spawn_microphone_capture(
+    device: Option<String>,
+    mixer: Arc<Mutex<Mixer>>,
+    stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    mic_level: SharedLevel,
+    voice_processing: VoiceProcessing,
+) -> Vec<JoinHandle<()>> {
+    spawn_mic_thread(device, mixer, stop, paused, mic_level, voice_processing)
+        .into_iter()
+        .collect()
+}
+
 fn selected_input(device_id: Option<&str>) -> Result<cpal::Device> {
     let host = cpal::default_host();
     if let Some(id) = device_id.filter(|id| !id.is_empty())
