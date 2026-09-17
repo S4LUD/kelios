@@ -2,28 +2,13 @@
     display: grid;
     width: 100%;
     height: 100vh;
-    padding: 16px;
-    grid-template-columns: 80px minmax(0, 1fr);
+    padding: 62px 16px 16px;
+    grid-template-columns: minmax(0, 1fr);
     gap: 16px;
     overflow: hidden;
-    background: #08090a;
+    background: radial-gradient(circle at 18% 14%, rgba(74,105,190,.18), transparent 30%), radial-gradient(circle at 84% 26%, rgba(117,69,92,.15), transparent 35%), linear-gradient(145deg, #171a24 0%, #1d1d26 48%, #151822 100%);
 }
 
-.editor-rail { display: flex; min-height: 0; padding: 14px 8px; align-items: center; flex-direction: column; gap: 30px; background: transparent; border: 0; border-radius: 0; }
-.editor-brand { display: grid; width: 44px; height: 44px; padding: 7px; place-items: center; background: #181a1f; border: 1px solid rgba(255, 255, 255, 0.09); border-radius: 12px; }
-.editor-brand img { display: block; width: 100%; height: 100%; object-fit: contain; }
-.editor-rail-nav { display: flex; width: 100%; flex-direction: column; gap: 12px; }
-button.editor-rail-tab { display: flex; width: 100%; min-height: 68px; padding: 7px 2px; align-items: center; flex-direction: column; justify-content: center; gap: 7px; color: #6f737a; background: transparent; border: 0; border-radius: 10px; box-shadow: none; }
-.editor-rail-icon { display: grid; width: 28px; height: 28px; place-items: center; }
-.editor-rail-icon svg { display: block; }
-button.editor-rail-tab small { font-size: var(--type-body); font-weight: 540; line-height: 1; }
-button.editor-rail-tab:hover { color: #c9ccd1; background: rgba(255, 255, 255, 0.035); filter: none; transform: none; }
-button.editor-rail-tab.active { color: #f4f5f6; background: transparent; }
-button.editor-rail-tab.active .editor-rail-icon { color: #a8e5f4; }
-.editor-rail-spacer { flex: 1; }
-.editor-rail-nav-bottom { flex: none; gap: 4px; }
-.editor-rail-placeholder { display: flex; width: 100%; min-height: 58px; padding: 6px 2px; align-items: center; flex-direction: column; justify-content: center; gap: 5px; color: #5f6269; border-radius: 10px; cursor: default; }
-.editor-rail-placeholder small { font-size: var(--type-body); font-weight: 540; line-height: 1; }
 .editor-main { display: flex; min-width: 0; min-height: 0; flex-direction: column; gap: 16px; }
 .editor-window-header {
     display: flex;
@@ -54,7 +39,13 @@ button.editor-project-menu-item:hover { background: rgba(255, 255, 255, 0.06); f
 button.editor-project-menu-item b { width: 100%; overflow: hidden; font-size: var(--type-title); font-weight: 560; text-overflow: ellipsis; white-space: nowrap; }
 button.editor-project-menu-item small { color: var(--text-faint); font-size: var(--type-metadata); }
 .editor-project-menu-empty { padding: 18px 12px; color: var(--text-faint); font-size: var(--type-supporting); text-align: center; }
-.editor-export-control { display: flex; min-width: 0; margin-left: auto; align-items: center; gap: 8px; }
+.editor-export-control { display: flex; min-width: 0; align-items: center; gap: 8px; }
+.editor-header-actions { display: flex; margin-left: auto; flex: 0 0 auto; gap: 5px; }
+.editor-header-actions button { display: grid; width: 36px; min-width: 36px; height: 36px; min-height: 36px; padding: 0; place-items: center; color: var(--text-soft); background: var(--surface-soft); border: 0; border-radius: 9px; box-shadow: none; }
+.editor-header-actions button:hover { color: var(--text); background: var(--surface-raised); filter: none; transform: none; }
+.editor-header-actions button:focus-visible { outline: 0; box-shadow: inset 0 0 0 2px rgba(82,121,232,.48); }
+.editor-header-actions button.editor-recorder-action { display: flex; width: auto; min-width: 104px; padding: 0 13px; align-items: center; justify-content: center; gap: 7px; color: var(--text); font-size: var(--type-body); font-weight: 600; }
+.editor-header-actions button.editor-icon-action { flex: 0 0 36px; }
 .editor-export-control button { width: auto; min-width: 82px; min-height: 36px; padding: 0 14px; flex: 0 0 auto; border-radius: 9px; box-shadow: none; }
 .editor-export-start { color: #081014; background: var(--accent-light); }
 .editor-export-progress { width: min(180px, 18vw); height: 5px; overflow: hidden; background: rgba(255, 255, 255, 0.09); border-radius: 999px; }
@@ -130,6 +121,9 @@ button.app-alert-modal-backdrop:hover { background: rgba(4, 5, 7, 0.72); filter:
 .editor-empty h2 { color: var(--text); font-size: 20px; font-weight: 620; }
 .editor-empty p { font-size: var(--type-supporting); }
 .editor-empty-action { width: max-content; margin: 16px auto 0; min-height: 40px; padding: 0 18px; color: #0b0c0d; background: #a8e5f4; border-radius: 9px; box-shadow: none; font-size: var(--type-body); }
+.editor-no-project { display: grid; min-height: 0; flex: 1; place-content: center; justify-items: center; gap: 8px; color: var(--text-soft); text-align: center; }
+.editor-no-project h2 { color: var(--text); font-size: 18px; }
+.editor-no-project button { width: auto; min-height: 40px; margin-top: 10px; padding: 0 18px; flex: none; }
 .editor-workspace {
     display: flex;
     min-height: 0;
@@ -383,13 +377,39 @@ button.editor-toggle.active { color: #ffd4d9; background: rgba(255, 104, 121, 0.
 .editor-control input[type="range"] { width: 100%; height: 4px; margin: 0; accent-color: var(--accent); cursor: pointer; }
 .editor-control input[type="range"]:disabled { opacity: 0.4; cursor: default; }
 
+/* Active editor alignment with the frameless application theme. */
+.editor-window:not(.editor-library-view) { width: calc(100% - 12px); height: calc(100vh - 12px); margin: 6px; padding: 70px 16px 16px; border-radius: 22px; }
+:root[data-window-maximized="true"] .editor-window:not(.editor-library-view) { width: 100%; height: 100vh; margin: 0; border-radius: 0; }
+:root[data-theme="light"] .editor-window:not(.editor-library-view) { --text: #202844; --text-soft: #737d9f; --text-faint: #8a93ad; --surface: rgba(255,255,255,.5); --surface-raised: rgba(255,255,255,.72); --surface-soft: rgba(52,64,101,.07); --line: rgba(73,87,130,.11); --line-strong: rgba(73,87,130,.17); --accent: #5279e8; --accent-light: #6a8ff1; --danger: #cf5264; color: var(--text); background: radial-gradient(circle at 18% 14%, rgba(116,158,255,.14), transparent 30%), radial-gradient(circle at 84% 26%, rgba(255,191,189,.14), transparent 35%), linear-gradient(145deg, #edf3ff 0%, #f8f4fa 48%, #e9edfb 100%); }
+:root[data-theme="light"] .editor-window:not(.editor-library-view) button.editor-project-back { background: rgba(255,255,255,.5); border-color: var(--line); }
+:root[data-theme="light"] .editor-window:not(.editor-library-view) button.editor-project-back:hover,
+:root[data-theme="light"] .editor-window:not(.editor-library-view) button.editor-project-switcher:hover,
+:root[data-theme="light"] .editor-window:not(.editor-library-view) button.editor-transport-button:hover,
+:root[data-theme="light"] .editor-window:not(.editor-library-view) button.timeline-tool-button:hover,
+:root[data-theme="light"] .editor-window:not(.editor-library-view) .clip-inspector-close:hover { background: rgba(52,64,101,.08); }
+:root[data-theme="light"] .editor-window:not(.editor-library-view) .editor-project-name-input:focus { background: rgba(255,255,255,.7); border-color: rgba(82,121,232,.4); }
+:root[data-theme="light"] .editor-window:not(.editor-library-view) .editor-project-menu { background: rgba(248,249,253,.98); border-color: var(--line); box-shadow: 0 18px 48px rgba(22,28,48,.2); }
+:root[data-theme="light"] .editor-window:not(.editor-library-view) button.editor-project-menu-item:hover { background: rgba(82,121,232,.09); }
+:root[data-theme="light"] .editor-window:not(.editor-library-view) .editor-timeline,
+:root[data-theme="light"] .editor-window:not(.editor-library-view) .timeline-ruler-label,
+:root[data-theme="light"] .editor-window:not(.editor-library-view) .timeline-ruler-add-spacer,
+:root[data-theme="light"] .editor-window:not(.editor-library-view) .timeline-track-label,
+:root[data-theme="light"] .editor-window:not(.editor-library-view) button.timeline-add-button { background: rgba(255,255,255,.5); }
+:root[data-theme="light"] .editor-window:not(.editor-library-view) .timeline-ruler { background-image: linear-gradient(to right, rgba(73,87,130,.18) 0 1px, transparent 1px); }
+:root[data-theme="light"] .editor-window:not(.editor-library-view) .timeline-zoom-control { background: rgba(52,64,101,.07); }
+:root[data-theme="light"] .editor-window:not(.editor-library-view) button.timeline-add-button svg { background: rgba(52,64,101,.08); }
+:root[data-theme="light"] .editor-window:not(.editor-library-view) .clip-inspector { background: rgba(255,255,255,.5); border-color: var(--line); }
+:root[data-theme="light"] .editor-window:not(.editor-library-view) .editor-button-grid button,
+:root[data-theme="light"] .editor-window:not(.editor-library-view) button.editor-toggle { color: var(--text-soft); background: rgba(255,255,255,.55); border-color: var(--line); }
+:root[data-theme="light"] .editor-window:not(.editor-library-view) .editor-export-modal,
+:root[data-theme="light"] .editor-window:not(.editor-library-view) .app-alert-modal { background: #f6f7fb; box-shadow: 0 24px 72px rgba(22,28,48,.24); }
+
 @media (max-width: 980px) {
     .recorder-workspace.container { padding: 8px 8px 8px 88px; }
     .recorder-workspace .recorder-rail { top: 8px; bottom: 8px; left: 8px; width: 64px; }
     .recorder-workspace .hero,
     .recorder-workspace .hero.live { grid-template-columns: minmax(0, 1fr) auto; }
-    .editor-window { padding: 8px; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; }
-    .editor-rail { padding-inline: 4px; }
+    .editor-window { padding: 70px 8px 8px; grid-template-columns: minmax(0, 1fr); gap: 8px; }
     .editor-workspace { overflow-y: auto; }
     .editor-upper-workspace { min-height: 720px; flex: none; grid-template-columns: 1fr; }
     .editor-preview { min-height: 340px; }

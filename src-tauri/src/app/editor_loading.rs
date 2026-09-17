@@ -447,8 +447,5 @@ fn open_editor_recording(
     let editor_session = make_editor_session(output_path, project);
     state.12.lock().unwrap().reset(&editor_session.output_path);
     *state.10.lock().unwrap() = Some(editor_session);
-    match configure_main_workspace(&app, true) {
-        Ok(()) => OpResult::ok(()),
-        Err(error) => OpResult::err(error),
-    }
+    OpResult::ok(())
 }

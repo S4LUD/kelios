@@ -9,6 +9,21 @@ pub(super) fn RecordingToast(
     error: Signal<String>,
 ) -> Element {
     let mut done = done;
+    let dismiss_path = info.output_path.clone();
+
+    use_future(move || {
+        let dismiss_path = dismiss_path.clone();
+        async move {
+            sleep_ms(6_000).await;
+            if done
+                .read()
+                .as_ref()
+                .is_some_and(|current| current.output_path == dismiss_path)
+            {
+                done.set(None);
+            }
+        }
+    });
 
     let open_file = move |_| {
         to_owned![saved_path, error];

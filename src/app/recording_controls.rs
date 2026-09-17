@@ -33,7 +33,7 @@ pub(super) fn RecordingControls() -> Element {
                     MenuChevron { label: "Choose microphone", active: menu_open.read().as_str() == "microphone", disabled: busy() || !current.recording || !current.mic_enabled, onclick: move |event: MouseEvent| toggle_menu(menu_open, "microphone", event.data().client_coordinates().x) }
                 }
                 div { class: "floating-split-control",
-                    IconControl { label: if current.camera_enabled { "Turn camera off" } else { "Turn camera on" }, class: if current.camera_enabled { "camera active" } else { "camera muted" }, disabled: busy() || !current.recording, onclick: move |_| toggle_camera(status, busy), Camera { size: 17, stroke_width: 2 } }
+                    IconControl { label: if current.camera_enabled { "Turn camera off" } else { "Turn camera on" }, class: if current.camera_enabled { "camera active" } else { "camera muted" }, disabled: busy() || !current.recording, onclick: move |_| toggle_camera(status, busy), if current.camera_enabled { Camera { size: 17, stroke_width: 2 } } else { CameraOff { size: 17, stroke_width: 2 } } }
                     MenuChevron { label: "Camera background", active: menu_open.read().as_str() == "camera", disabled: busy() || !current.recording, onclick: move |event: MouseEvent| toggle_menu(menu_open, "camera", event.data().client_coordinates().x) }
                 }
                 IconControl { label: if current.annotation_active { "Finish drawing" } else { "Draw on screen" }, class: if current.annotation_active { "annotate active" } else if current.annotations_visible { "annotate visible" } else { "annotate" }, disabled: busy() || !current.recording, onclick: move |_| run_simple("toggle_annotation_mode", busy), Pencil { size: 17, stroke_width: 2 } }
@@ -45,7 +45,7 @@ pub(super) fn RecordingControls() -> Element {
 }
 
 pub(super) fn CameraControlsMenu() -> Element {
-    let mut status = use_signal(StatusInfo::default);
+    let status = use_signal(StatusInfo::default);
     let busy = use_signal(|| false);
     use_future(move || poll_recording_status(status));
     use_future(move || fit_recording_menu_to_content());
@@ -74,7 +74,7 @@ pub(super) fn CameraControlsMenu() -> Element {
 }
 
 pub(super) fn MicrophoneControlsMenu() -> Element {
-    let mut status = use_signal(StatusInfo::default);
+    let status = use_signal(StatusInfo::default);
     let mut devices = use_signal(Vec::<AudioDevice>::new);
     let busy = use_signal(|| false);
     use_future(move || poll_recording_status(status));
@@ -232,11 +232,7 @@ async fn set_microphone_source(device: Option<String>, mut busy: Signal<bool>) {
     busy.set(false);
 }
 
-async fn toggle_menu(
-    mut menu_open: Signal<String>,
-    requested: &'static str,
-    anchor_x: f64,
-) {
+async fn toggle_menu(mut menu_open: Signal<String>, requested: &'static str, anchor_x: f64) {
     let next = (menu_open.read().as_str() != requested).then(|| String::from(requested));
     let args = serde_wasm_bindgen::to_value(&RecordingMenuArgs {
         anchor_x: next.as_ref().map(|_| anchor_x),

@@ -1,6 +1,14 @@
 use super::*;
 
 pub(super) fn auxiliary_window() -> Option<Element> {
+    if window_hash_is("#source-picker") {
+        set_transparent_document_background();
+        return Some(rsx! { SourcePicker {} });
+    }
+    if window_hash_is("#projects") {
+        set_transparent_document_background();
+        return Some(rsx! { ProjectPicker {} });
+    }
     if is_bubble_window() {
         set_transparent_document_background();
         return Some(rsx! { Bubble {} });

@@ -14,7 +14,7 @@ pub(super) fn CameraSettings(
     show_corner: bool,
     error: Signal<String>,
 ) -> Element {
-    let mut camera_sel = camera_sel;
+    let camera_sel = camera_sel;
     let mut corner = corner;
 
     let set_background = move |kind: &'static str| {
@@ -86,27 +86,11 @@ pub(super) fn CameraSettings(
          div {
             class: "format-row",
             span { class: "format-label", "Camera" }
-            div {
-                class: "picker-wrap",
-                select {
-                    class: "picker",
-                    disabled: busy() || recording,
-                    onchange: move |e| camera_sel.set(e.value()),
-                    option { value: "", selected: camera_sel.read().is_empty(), "Off" }
-                    option {
-                        value: "__default__",
-                        selected: *camera_sel.read() == "__default__",
-                        "System default"
-                    }
-                    for d in cam_devices.read().iter() {
-                        option {
-                            value: "{d.id}",
-                            selected: *camera_sel.read() == d.id,
-                            "{d.name}"
-                        }
-                    }
-                }
-                ChevronDown { class: "picker-chevron", size: 14, stroke_width: 2 }
+            SettingsSelect {
+                aria_label: "Camera source",
+                options: camera_device_options(&cam_devices.read()),
+                selected: camera_sel,
+                disabled: busy() || recording
             }
         }
          div {
@@ -144,7 +128,7 @@ pub(super) fn CameraSettings(
                     class: if camera_background.read().as_str() == "image" { "seg active" } else { "seg" },
                     disabled: busy() || recording || camera_background_busy(),
                     onclick: choose_background,
-                    "Image…"
+                    "Custom image"
                 }
             }
         }
@@ -166,4 +150,17 @@ pub(super) fn CameraSettings(
 
 
     }
+}
+
+fn camera_device_options(devices: &[CameraDevice]) -> Vec<(String, String)> {
+    let mut options = vec![
+        (String::new(), String::from("Off")),
+        (String::from("__default__"), String::from("System default")),
+    ];
+    options.extend(
+        devices
+            .iter()
+            .map(|device| (device.id.clone(), device.name.clone())),
+    );
+    options
 }

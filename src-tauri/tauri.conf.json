@@ -16,12 +16,15 @@
       {
         "label": "main",
         "title": "kelios",
-        "width": 1200,
-        "height": 760,
+        "width": 500,
+        "height": 570,
+        "decorations": false,
+        "transparent": true,
         "resizable": false,
-        "maximizable": true,
+        "maximizable": false,
+        "shadow": false,
         "center": true,
-        "backgroundColor": "#0d0e10"
+        "backgroundColor": "#00000000"
       },
       {
         "label": "cam-bubble",

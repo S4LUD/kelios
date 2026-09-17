@@ -31,7 +31,34 @@ struct AppState(
     Mutex<AppPreferences>,
     /// Desktop bounds of the active capture target for runtime preview placement.
     Mutex<Option<(i32, i32, u32, u32)>>,
+    /// Selection request shared by the recorder and transient source picker.
+    Mutex<SourcePickerState>,
+    /// Selection request shared by the recorder and transient project library.
+    Mutex<ProjectPickerState>,
+    /// Native bounds and resize policy across Recorder and Editor workspaces.
+    Mutex<WorkspaceWindowState>,
 );
+
+#[derive(Default)]
+struct SourcePickerState {
+    request_id: u64,
+    kind: String,
+    selected_id: String,
+    outcome: Option<Option<String>>,
+}
+
+#[derive(Default)]
+struct ProjectPickerState {
+    request_id: u64,
+    outcome: Option<Option<String>>,
+}
+
+#[derive(Default)]
+struct WorkspaceWindowState {
+    editor_active: bool,
+    recorder_size: Option<tauri::PhysicalSize<u32>>,
+    recorder_position: Option<tauri::PhysicalPosition<i32>>,
+}
 
 const MAX_EDITOR_HISTORY: usize = 100;
 

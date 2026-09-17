@@ -1,6 +1,7 @@
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 struct AppPreferences {
+    theme: String,
     format: String,
     fps: String,
     separate_media: bool,
@@ -27,16 +28,17 @@ struct AppPreferences {
 impl Default for AppPreferences {
     fn default() -> Self {
         Self {
+            theme: String::from("system"),
             format: String::from("mp4"),
             fps: String::from("auto"),
             separate_media: true,
             live_preview: false,
             countdown_seconds: 3,
-            microphone_enabled: true,
+            microphone_enabled: false,
             microphone_device: String::new(),
             microphone_gain: 100,
             voice_processing: String::from("standard"),
-            system_audio_enabled: true,
+            system_audio_enabled: false,
             system_audio_device: String::new(),
             system_audio_gain: 100,
             camera_device: String::new(),
@@ -70,6 +72,9 @@ fn read_preferences(app: &tauri::AppHandle) -> AppPreferences {
 }
 
 fn validate_preferences(mut preferences: AppPreferences) -> Result<AppPreferences, String> {
+    if !matches!(preferences.theme.as_str(), "system" | "light" | "dark") {
+        return Err(String::from("invalid appearance theme"));
+    }
     if !matches!(preferences.format.as_str(), "mp4" | "mkv") {
         return Err(String::from("invalid default output format"));
     }

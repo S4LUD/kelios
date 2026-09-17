@@ -17,11 +17,11 @@ pub(super) fn AudioSettings(
     system_gain: Signal<u32>,
 ) -> Element {
     let mut mic = mic;
-    let mut mic_device = mic_device;
+    let mic_device = mic_device;
     let mut mic_gain = mic_gain;
     let mut voice_processing = voice_processing;
     let mut system = system;
-    let mut system_device = system_device;
+    let system_device = system_device;
     let mut system_gain = system_gain;
 
     rsx! {
@@ -54,22 +54,11 @@ pub(super) fn AudioSettings(
          div {
             class: "format-row",
             span { class: "format-label", "Mic source" }
-            div {
-                class: "picker-wrap",
-                select {
-                    class: "picker",
-                    disabled: busy() || recording,
-                    onchange: move |e| mic_device.set(e.value()),
-                    option { value: "", selected: mic_device.read().is_empty(), "System default" }
-                    for d in mic_devices.read().iter() {
-                        option {
-                            value: "{d.id}",
-                            selected: *mic_device.read() == d.id,
-                            "{d.name}"
-                        }
-                    }
-                }
-                ChevronDown { class: "picker-chevron", size: 14, stroke_width: 2 }
+            SettingsSelect {
+                aria_label: "Microphone source",
+                options: audio_device_options(&mic_devices.read()),
+                selected: mic_device,
+                disabled: busy() || recording
             }
         }
          div {
@@ -170,22 +159,11 @@ pub(super) fn AudioSettings(
          div {
             class: "format-row",
             span { class: "format-label", "System audio source" }
-            div {
-                class: "picker-wrap",
-                select {
-                    class: "picker",
-                    disabled: busy() || recording,
-                    onchange: move |e| system_device.set(e.value()),
-                    option { value: "", selected: system_device.read().is_empty(), "System default" }
-                    for d in sys_devices.read().iter() {
-                        option {
-                            value: "{d.id}",
-                            selected: *system_device.read() == d.id,
-                            "{d.name}"
-                        }
-                    }
-                }
-                ChevronDown { class: "picker-chevron", size: 14, stroke_width: 2 }
+            SettingsSelect {
+                aria_label: "System audio source",
+                options: audio_device_options(&sys_devices.read()),
+                selected: system_device,
+                disabled: busy() || recording
             }
         }
          div {
@@ -234,4 +212,14 @@ pub(super) fn AudioSettings(
 
 
     }
+}
+
+fn audio_device_options(devices: &[AudioDevice]) -> Vec<(String, String)> {
+    let mut options = vec![(String::new(), String::from("System default"))];
+    options.extend(
+        devices
+            .iter()
+            .map(|device| (device.id.clone(), device.name.clone())),
+    );
+    options
 }

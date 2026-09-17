@@ -6,14 +6,81 @@ fn set_main_workspace(editor: bool, app: tauri::AppHandle) -> OpResult<()> {
     }
 }
 
-fn configure_main_workspace(app: &tauri::AppHandle, _editor: bool) -> Result<(), String> {
-    // Record and Editor share the same fixed-size native window. Its normal
-    // dimensions and maximize policy are configured once in tauri.conf.json.
-    // Reapplying native styles during a workspace switch can make Windows
-    // clear the maximized flag while retaining maximized bounds.
-    app.get_webview_window("main")
+fn configure_main_workspace(app: &tauri::AppHandle, editor: bool) -> Result<(), String> {
+    let window = app
+        .get_webview_window("main")
         .ok_or_else(|| String::from("main window is unavailable"))?;
+    let maximized = window.is_maximized().unwrap_or(false);
+    let state: State<AppState> = app.state();
+    let mut workspace = state.19.lock().unwrap();
+
+    if editor == workspace.editor_active {
+        return Ok(());
+    }
+    if editor {
+        if !maximized {
+            workspace.recorder_size = window.inner_size().ok();
+            workspace.recorder_position = window.outer_position().ok();
+        }
+        workspace.editor_active = true;
+        drop(workspace);
+        window
+            .set_maximizable(true)
+            .map_err(|error| format!("could not enable editor maximizing: {error}"))?;
+        window
+            .set_resizable(true)
+            .map_err(|error| format!("could not enable editor resizing: {error}"))?;
+        let _ = window.set_min_size(Some(tauri::LogicalSize::new(760.0, 520.0)));
+        if !maximized {
+            let (width, height) = editor_workspace_size(&window);
+            window
+                .set_size(tauri::LogicalSize::new(width, height))
+                .map_err(|error| format!("could not size the editor: {error}"))?;
+            let _ = window.center();
+        }
+        return Ok(());
+    }
+
+    let recorder_size = workspace.recorder_size.take();
+    let recorder_position = workspace.recorder_position.take();
+    workspace.editor_active = false;
+    drop(workspace);
+    if maximized {
+        window
+            .unmaximize()
+            .map_err(|error| format!("could not restore the recorder window: {error}"))?;
+    }
+    let _ = window.set_min_size(None::<tauri::LogicalSize<f64>>);
+    if let Some(size) = recorder_size {
+        window
+            .set_size(size)
+            .map_err(|error| format!("could not restore the recorder size: {error}"))?;
+    }
+    if let Some(position) = recorder_position {
+        let _ = window.set_position(position);
+    }
+    window
+        .set_resizable(false)
+        .map_err(|error| format!("could not restore recorder sizing: {error}"))?;
+    window
+        .set_maximizable(false)
+        .map_err(|error| format!("could not disable recorder maximizing: {error}"))?;
     Ok(())
+}
+
+fn editor_workspace_size(window: &tauri::WebviewWindow) -> (f64, f64) {
+    let Ok(scale) = window.scale_factor() else {
+        return (1280.0, 800.0);
+    };
+    let Ok(Some(monitor)) = window.current_monitor() else {
+        return (1280.0, 800.0);
+    };
+    let available_width = monitor.size().width as f64 / scale - 64.0;
+    let available_height = monitor.size().height as f64 / scale - 64.0;
+    (
+        1280.0_f64.min(available_width.max(760.0)),
+        800.0_f64.min(available_height.max(520.0)),
+    )
 }
 
 fn notify_recording_complete(app: &tauri::AppHandle, state: &State<AppState>, info: &DoneInfo) {

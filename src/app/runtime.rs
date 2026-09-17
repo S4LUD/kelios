@@ -14,6 +14,10 @@ static EDITOR_CSS: Asset = asset!(
     "/assets/editor.css",
     AssetOptions::css().with_static_head(true)
 );
+static PROJECT_PICKER_CSS: Asset = asset!(
+    "/assets/project_picker.css",
+    AssetOptions::css().with_static_head(true)
+);
 static OVERLAYS_CSS: Asset = asset!(
     "/assets/overlays.css",
     AssetOptions::css().with_static_head(true)
@@ -23,12 +27,86 @@ static OVERLAYS_CSS: Asset = asset!(
 /// workspace and auxiliary Tauri windows.
 #[component]
 pub(super) fn Stylesheets() -> Element {
+    use_hook(install_theme_runtime);
     rsx! {
         link { rel: "stylesheet", href: BASE_CSS }
         link { rel: "stylesheet", href: RECORDER_CSS }
         link { rel: "stylesheet", href: EDITOR_CSS }
+        link { rel: "stylesheet", href: PROJECT_PICKER_CSS }
         link { rel: "stylesheet", href: OVERLAYS_CSS }
     }
+}
+
+const THEME_STORAGE_KEY: &str = "kelios-theme";
+
+pub(super) fn stored_theme_preference_override() -> Option<String> {
+    web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .and_then(|storage| storage.get_item(THEME_STORAGE_KEY).ok().flatten())
+        .filter(|theme| matches!(theme.as_str(), "system" | "light" | "dark"))
+}
+
+pub(super) fn stored_theme_preference() -> String {
+    stored_theme_preference_override().unwrap_or_else(|| String::from("system"))
+}
+
+pub(super) fn apply_theme_preference(preference: &str, persist: bool) {
+    let preference = match preference {
+        "light" | "dark" => preference,
+        _ => "system",
+    };
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let dark = preference == "dark"
+        || (preference == "system"
+            && window
+                .match_media("(prefers-color-scheme: dark)")
+                .ok()
+                .flatten()
+                .is_some_and(|query| query.matches()));
+    if let Some(root) = window
+        .document()
+        .and_then(|document| document.document_element())
+    {
+        let _ = root.set_attribute("data-theme", if dark { "dark" } else { "light" });
+        let _ = root.set_attribute("data-theme-preference", preference);
+    }
+    if persist {
+        if let Ok(Some(storage)) = window.local_storage() {
+            let _ = storage.set_item(THEME_STORAGE_KEY, preference);
+        }
+    }
+}
+
+fn install_theme_runtime() {
+    apply_theme_preference(&stored_theme_preference(), false);
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+
+    let storage_listener = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+        apply_theme_preference(&stored_theme_preference(), false);
+    });
+    let _ = window
+        .add_event_listener_with_callback("storage", storage_listener.as_ref().unchecked_ref());
+    storage_listener.forget();
+
+    let Some(query) = window
+        .match_media("(prefers-color-scheme: dark)")
+        .ok()
+        .flatten()
+    else {
+        return;
+    };
+    let system_listener = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+        if stored_theme_preference() == "system" {
+            apply_theme_preference("system", false);
+        }
+    });
+    let _ =
+        query.add_event_listener_with_callback("change", system_listener.as_ref().unchecked_ref());
+    system_listener.forget();
 }
 
 /// wasm-compatible sleep.

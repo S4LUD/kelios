@@ -6,107 +6,48 @@ pub(super) fn RecordingSettings(
     busy: Signal<bool>,
     capture_targets: Signal<Vec<CaptureTargetInfo>>,
     capture_target: Signal<String>,
-    source_picker_open: Signal<bool>,
-    on_open_source_picker: EventHandler<()>,
+    workspace: Signal<String>,
+    on_open_source_picker: EventHandler<String>,
+    on_open_projects: EventHandler<()>,
 ) -> Element {
-    let mut capture_target = capture_target;
-    let mut source_picker_open = source_picker_open;
+    let mut settings_workspace = workspace;
 
     rsx! {
-        section {
-            class: "settings-panel",
-            div {
-                class: "panel-heading",
-                h3 { "Recording" }
-                p { "Choose what to capture" }
+        section { class: "recorder-target-bar",
+            button {
+                class: "recorder-target-trigger",
+                disabled: busy() || recording,
+                onclick: move |_| {
+                    let kind = capture_targets.read().iter()
+                        .find(|target| target.id == *capture_target.read())
+                        .map(|target| target.kind.clone())
+                        .unwrap_or_else(|| String::from("display"));
+                    on_open_source_picker.call(kind);
+                },
+                Monitor { size: 22, stroke_width: 2 }
+                span {
+                    {capture_targets.read().iter()
+                        .find(|target| target.id == *capture_target.read())
+                        .map(|target| target.name.clone())
+                        .unwrap_or_else(|| String::from("Choose a source"))}
+                }
+                ChevronDown { size: 17, stroke_width: 2 }
             }
-        div {
-            class: "format-row capture-target-row",
-            div {
-                class: "setting-copy",
-                span { class: "format-label", "Capture target" }
-                span { class: "setting-note", "Display or application window" }
-            }
-            div {
-                class: "capture-target-controls",
+            div { class: "recorder-destination-actions",
                 button {
-                    class: "source-picker-trigger",
+                    aria_label: "Open projects",
+                    title: "Projects",
                     disabled: busy() || recording,
-                    onclick: move |_| on_open_source_picker.call(()),
-                    span { class: "source-picker-trigger-copy",
-                        b {
-                            {capture_targets.read().iter()
-                                .find(|target| target.id == *capture_target.read())
-                                .map(|target| target.name.clone())
-                                .unwrap_or_else(|| String::from("Choose a source"))}
-                        }
-                        small { "Click to see displays and windows" }
-                    }
-                    ChevronDown {
-                        class: "source-picker-chevron",
-                        size: 16,
-                        stroke_width: 2
-                    }
+                    onclick: move |_| on_open_projects.call(()),
+                    Clapperboard { size: 22, stroke_width: 2 }
+                }
+                button {
+                    aria_label: "Open settings",
+                    title: "Open settings",
+                    onclick: move |_| settings_workspace.set(String::from("settings")),
+                    Settings { size: 22, stroke_width: 2 }
                 }
             }
-        }
-         if source_picker_open() {
-            div {
-                class: "source-picker-backdrop",
-                onclick: move |_| source_picker_open.set(false),
-                div {
-                    class: "source-picker-dialog",
-                    onclick: move |event| event.stop_propagation(),
-                    div { class: "source-picker-header",
-                        div {
-                            h3 { "Choose what to record" }
-                            p { "Select a display or an application window" }
-                        }
-                        button {
-                            class: "source-picker-close",
-                            aria_label: "Close source picker",
-                            onclick: move |_| source_picker_open.set(false),
-                            X { class: "source-picker-close-icon", size: 16, stroke_width: 2 }
-                        }
-                    }
-                    div { class: "source-picker-grid",
-                        for target in capture_targets.read().iter() {
-                            button {
-                                key: "{target.id}",
-                                class: if target.id == *capture_target.read() {
-                                    "source-card selected"
-                                } else {
-                                    "source-card"
-                                },
-                                onclick: {
-                                    let id = target.id.clone();
-                                    move |_| {
-                                        capture_target.set(id.clone());
-                                        source_picker_open.set(false);
-                                    }
-                                },
-                                div { class: "source-card-preview",
-                                    canvas {
-                                        id: capture_preview_canvas_id(&target.id),
-                                        width: "320",
-                                        height: "180"
-                                    }
-                                    span { class: "source-card-loading", "Loading preview…" }
-                                }
-                                span { class: "source-card-name", "{target.name}" }
-                                span { class: "source-card-meta",
-                                    {if target.kind == "display" {
-                                        format!("Display · {}×{}", target.width, target.height)
-                                    } else {
-                                        String::from("Application window")
-                                    }}
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
         }
     }
 }

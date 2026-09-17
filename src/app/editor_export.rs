@@ -5,7 +5,7 @@ fn set_editor_export_interaction_locked(locked: bool) {
         return;
     };
     let Ok(elements) = document.query_selector_all(
-        ".editor-rail, .editor-project-navigation, .editor-main > :not(.editor-window-header)",
+        ".editor-project-navigation, .editor-main > :not(.editor-window-header)",
     ) else {
         return;
     };

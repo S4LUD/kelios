@@ -6,84 +6,56 @@ pub(super) fn RecorderOverview(
     paused: bool,
     recording_fps: u32,
     elapsed: String,
-    encoded: u64,
-    dropped: u64,
-    zoom_scale: f32,
-    zoom_preset: String,
-    zoom_active: bool,
-    platform: Signal<String>,
     busy: Signal<bool>,
     capture_target: Signal<String>,
     on_start: EventHandler<()>,
+    on_wip: EventHandler<String>,
 ) -> Element {
     rsx! {
-        if recording {
-            header {
-                class: "header recorder-status-bar",
-                span {
-                    class: "badge live",
-                    {if paused {
-                        String::from("PAUSED")
-                    } else {
-                        format!("REC · {recording_fps} FPS")
-                    }}
-                }
+        section { class: if recording { "recorder-hero live" } else { "recorder-hero" },
+            button {
+                class: "recorder-start-orb",
+                aria_label: "Start recording",
+                disabled: busy() || recording || capture_target.read().is_empty(),
+                onclick: move |_| on_start.call(()),
+                span { class: "recorder-orb-ring", span { class: "recorder-orb-core" } }
             }
-        }
-         section {
-            class: if recording { "hero live" } else { "hero" },
-            div {
-                class: "hero-text",
-                if paused {
-                    h2 { "Recording paused" }
-                } else if recording {
-                    h2 { "Recording in progress" }
-                } else {
-                    h2 { "Ready to record" }
-                }
-                p { class: "hero-sub",
-                    {if paused {
-                        format!("Paused at {elapsed}")
-                    } else if recording {
-                        format!("Capturing your screen · {elapsed} elapsed")
-                    } else {
-                        String::from("Capture your screen, audio, camera, and cursor-focused zoom.")
-                    }}
-                }
+            h1 {
+                {if paused { "Recording paused" } else if recording { "Recording in progress" } else { "Start recording" }}
             }
-            div {
-                class: "actions",
+            if !recording {
                 button {
-                    class: if recording { "primary hidden" } else { "primary" },
-                    disabled: busy() || recording || capture_target.read().is_empty(),
-                    onclick: move |_| on_start.call(()),
-                    "Start recording"
+                    class: "recorder-shortcut-wip",
+                    title: "Recording hotkey is currently WIP",
+                    onclick: move |_| on_wip.call(String::from("The F6 recording hotkey is currently WIP.")),
+                    "F6"
                 }
             }
-        }
-         p { class: "hint",
-            span { class: "hint-title", "Keyboard shortcuts" }
-            if platform.read().as_str() == "macos" {
-                "During recording: "
-                b { "F6" } " → 1.5×, " b { "F7" } " → 2.5×, " b { "⇧F8" } " → 4×. "
-                "Hold fn if your Mac uses the function keys for system controls. Press the active shortcut again to reset zoom. Auto uses your display refresh rate."
-            } else {
-                "During recording: "
-                b { "F6" } " → 1.5×, " b { "F7" } " → 2.5×, " b { "Shift+F8" } " → 4×. "
-                "Press the active shortcut again to reset zoom. Auto uses your display refresh rate."
+            if paused {
+                p { "Paused at {elapsed}" }
+            } else if recording {
+                p { "{recording_fps} FPS · {elapsed}" }
+            } else if capture_target.read().is_empty() {
+                p { "Choose a display or window below" }
             }
         }
-         div {
-            class: "stats",
-            div { class: "stat s-sky", span { class: "label", "Elapsed" } span { class: "value", "{elapsed}" } }
-            div { class: "stat s-grape", span { class: "label", "Frames" } span { class: "value", "{encoded}" } }
-            div { class: "stat s-peach", span { class: "label", "Dropped" }
-                span { class: if dropped == 0 { "value good" } else { "value bad" }, "{dropped}" } }
-            div { class: "stat s-sunny", span { class: "label", "Zoom" }
-                span { class: if zoom_active { "value zoom" } else { "value" },
-                    "{zoom_scale:.2}× {zoom_preset}" } }
+    }
+}
+
+#[component]
+pub(super) fn RecorderStats(
+    elapsed: String,
+    encoded: u64,
+    dropped: u64,
+    zoom_scale: f32,
+    zoom_active: bool,
+) -> Element {
+    rsx! {
+        div { class: "recorder-stats",
+            div { span { class: "value", "{elapsed}" } span { class: "label", "Elapsed" } }
+            div { span { class: "value", "{encoded}" } span { class: "label", "Frames" } }
+            div { span { class: if dropped == 0 { "value" } else { "value warning" }, "{dropped}" } span { class: "label", "Dropped" } }
+            div { span { class: if zoom_active { "value active" } else { "value" }, "{zoom_scale:.2}×" } span { class: "label", "Zoom" } }
         }
-
-
     }
 }

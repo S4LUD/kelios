@@ -62,6 +62,7 @@ pub(super) struct RecordingMenuArgs {
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub(super) struct AppPreferences {
+    pub(super) theme: String,
     pub(super) format: String,
     pub(super) fps: String,
     pub(super) separate_media: bool,
@@ -88,12 +89,13 @@ pub(super) struct AppPreferences {
 impl Default for AppPreferences {
     fn default() -> Self {
         Self {
+            theme: String::from("system"),
             format: String::from("mp4"),
             fps: String::from("auto"),
             separate_media: true,
             live_preview: false,
             countdown_seconds: 3,
-            microphone_enabled: true,
+            microphone_enabled: false,
             microphone_device: String::new(),
             microphone_gain: 100,
             voice_processing: String::from("standard"),
@@ -211,8 +213,44 @@ pub(super) struct RecordingMenuSizeArgs {
 #[derive(Deserialize)]
 pub(super) struct StringResp {
     pub(super) ok: bool,
-    pub(super) data: Option<String>,
     pub(super) error: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+pub(super) struct SourcePickerContext {
+    #[serde(default)]
+    pub(super) request_id: u64,
+    #[serde(default)]
+    pub(super) kind: String,
+    #[serde(default)]
+    pub(super) selected_id: String,
+}
+
+#[derive(Deserialize, Default)]
+pub(super) struct SourcePickerPoll {
+    pub(super) completed: bool,
+    #[serde(default)]
+    pub(super) selected_id: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SourcePickerOpenArgs {
+    pub(super) kind: String,
+    pub(super) selected_id: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SourcePickerCompleteArgs {
+    pub(super) kind: String,
+    pub(super) selected_id: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SourcePickerShowArgs {
+    pub(super) request_id: u64,
 }
 
 #[derive(Deserialize)]

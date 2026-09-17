@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct PreferenceSignals {
+    pub(super) theme: Signal<String>,
     pub(super) format: Signal<String>,
     pub(super) fps: Signal<String>,
     pub(super) separate_media: Signal<bool>,
@@ -27,6 +28,11 @@ pub(super) struct PreferenceSignals {
 
 impl PreferenceSignals {
     fn apply(mut self, preferences: AppPreferences) {
+        // Theme changes apply immediately, independently of the explicit
+        // save action used by the remaining recording preferences.
+        let theme = stored_theme_preference_override().unwrap_or(preferences.theme);
+        apply_theme_preference(&theme, true);
+        self.theme.set(theme);
         self.format.set(preferences.format);
         self.fps.set(preferences.fps);
         self.separate_media.set(preferences.separate_media);
@@ -55,6 +61,7 @@ impl PreferenceSignals {
 
     fn snapshot(self) -> AppPreferences {
         AppPreferences {
+            theme: self.theme.read().clone(),
             format: self.format.read().clone(),
             fps: self.fps.read().clone(),
             separate_media: *self.separate_media.read(),
@@ -126,18 +133,28 @@ pub(super) async fn persist_preferences(
 ) {
     message.set(String::new());
     error.set(String::new());
+    let theme = state.theme.read().clone();
     let args = serde_wasm_bindgen::to_value(&PreferencesArgs {
         preferences: state.snapshot(),
     })
     .unwrap();
     match serde_wasm_bindgen::from_value::<PreferencesResp>(invoke("save_preferences", args).await)
     {
-        Ok(PreferencesResp { ok: true, .. }) => message.set(String::from("Settings saved")),
-        Ok(response) => error.set(
-            response
-                .error
-                .unwrap_or_else(|| String::from("Could not save settings.")),
-        ),
-        Err(_) => error.set(String::from("Unexpected settings response.")),
+        Ok(PreferencesResp { ok: true, .. }) => {
+            apply_theme_preference(&theme, true);
+            message.set(String::from("Settings saved"));
+        }
+        Ok(response) => {
+            apply_theme_preference(&stored_theme_preference(), false);
+            error.set(
+                response
+                    .error
+                    .unwrap_or_else(|| String::from("Could not save settings.")),
+            );
+        }
+        Err(_) => {
+            apply_theme_preference(&stored_theme_preference(), false);
+            error.set(String::from("Unexpected settings response."));
+        }
     }
 }

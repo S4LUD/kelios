@@ -1,4 +1,4 @@
-use super::preferences::{PreferenceSignals, load_preferences, persist_preferences};
+use super::preferences::{PreferenceSignals, persist_preferences};
 use super::*;
 
 #[component]
@@ -15,18 +15,44 @@ pub(super) fn SettingsScreen(
     mic_level: Signal<f32>,
     system_level: Signal<f32>,
 ) -> Element {
+    let mut workspace = workspace;
     let saved = use_signal(String::new);
+    let theme = preferences.theme;
     let mut countdown = preferences.countdown_seconds;
     let notifications = preferences.notifications;
     let minimize = preferences.minimize;
     let camera_circle = preferences.camera_circle;
     let camera_size = preferences.camera_size_index;
-    use_future(move || load_preferences(preferences, error));
+    use_effect(move || apply_theme_preference(&theme.read(), true));
 
     rsx! {
-        main { class: "container recorder-workspace settings-workspace",
-            RecorderRail { workspace, error }
-            div { class: "settings-screen-header",
+        main { class: "settings-page",
+            header { class: "settings-screen-header",
+                div { class: "settings-back-area",
+                    button {
+                        aria_label: "Back to recorder",
+                        title: "Back to recorder",
+                        onclick: move |_| async move {
+                            let args = serde_wasm_bindgen::to_value(&WorkspaceArgs { editor: false })
+                                .unwrap();
+                            let raw = invoke("set_main_workspace", args).await;
+                            match serde_wasm_bindgen::from_value::<Ack>(raw) {
+                                Ok(response) if response.ok => {
+                                    error.set(String::new());
+                                    workspace.set(String::from("recorder"));
+                                }
+                                Ok(response) => error.set(
+                                    response.error.unwrap_or_else(|| {
+                                        String::from("Could not return to the recorder.")
+                                    }),
+                                ),
+                                Err(_) => error.set(String::from("Unexpected workspace response.")),
+                            }
+                        },
+                        ArrowLeft { size: 18, stroke_width: 2 }
+                    }
+                    h1 { "Settings" }
+                }
                 div { class: "settings-save-area",
                     if !saved.read().is_empty() {
                         span { class: "settings-saved", "{saved}" }
@@ -38,7 +64,12 @@ pub(super) fn SettingsScreen(
                     }
                 }
             }
-            section { class: "settings-panel",
+            div { class: "settings-page-content",
+              section { class: "settings-panel",
+                div { class: "panel-heading", h3 { "Appearance" } p { "Choose how Kelios looks across its windows" } }
+                ChoiceRow { label: "Theme", values: vec![("system", "System"), ("light", "Light"), ("dark", "Dark")], selected: preferences.theme, disabled: busy() || recording }
+              }
+              section { class: "settings-panel",
                 div { class: "panel-heading", h3 { "Recording defaults" } p { "Output and monitoring defaults for new sessions" } }
                 ChoiceRow { label: "Output format", values: vec![("mp4", "MP4"), ("mkv", "MKV")], selected: preferences.format, disabled: busy() || recording }
                 ChoiceRow { label: "Frame rate", values: vec![("auto", "Auto"), ("24", "24"), ("30", "30"), ("60", "60")], selected: preferences.fps, disabled: busy() || recording }
@@ -76,7 +107,8 @@ pub(super) fn SettingsScreen(
                 ToggleRow { label: "Recording-complete notification", note: "Show a native system notification after saving.", value: notifications, disabled: busy() || recording }
                 ToggleRow { label: "Minimize while recording", note: "Hide the main Kelios window and taskbar entry during capture.", value: minimize, disabled: busy() || recording }
             }
-            if !error.read().is_empty() { p { class: "error", "{error}" } }
+              if !error.read().is_empty() { p { class: "error", "{error}" } }
+            }
         }
     }
 }

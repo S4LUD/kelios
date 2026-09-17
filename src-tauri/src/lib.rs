@@ -57,6 +57,9 @@ include!("app/project_recovery.rs");
 include!("app/editor_mutation.rs");
 include!("app/editor_export.rs");
 include!("app/workspace.rs");
+include!("app/window_chrome.rs");
+include!("app/source_picker.rs");
+include!("app/project_picker.rs");
 include!("app/controls_menu.rs");
 include!("app/controls.rs");
 include!("app/annotation_window.rs");
@@ -79,7 +82,9 @@ pub fn run() {
                 eprintln!("could not register Kelios notification identity: {err}");
             }
             if let Some(main) = app.get_webview_window("main") {
+                remove_native_window_border(&main);
                 set_window_capture_excluded(&main, true);
+                sync_main_window_frame(&main);
             }
             if let Some(bubble) = app.get_webview_window("cam-bubble") {
                 // Idle bubble includes UI controls; recording startup lifts
@@ -103,6 +108,11 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Resized(_)) {
+                if let Some(main) = window.app_handle().get_webview_window("main") {
+                    sync_main_window_frame(&main);
+                }
+            }
             // Finalize the recording on window close so the MP4 is remuxed.
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { .. } = event {
@@ -119,6 +129,34 @@ pub fn run() {
                         export.cancel.store(true, Ordering::Release);
                     }
                     stop_preview_inner(&state);
+                }
+            }
+            if window.label() == "source-picker" {
+                if let tauri::WindowEvent::Destroyed = event {
+                    let state: State<AppState> = window.app_handle().state();
+                    let mut picker = state.17.lock().unwrap();
+                    if picker.outcome.is_none() {
+                        picker.outcome = Some(None);
+                    }
+                    drop(picker);
+                    if let Some(main) = window.app_handle().get_webview_window("main") {
+                        let _ = main.set_enabled(true);
+                        let _ = main.set_focus();
+                    }
+                }
+            }
+            if window.label() == "project-picker" {
+                if let tauri::WindowEvent::Destroyed = event {
+                    let state: State<AppState> = window.app_handle().state();
+                    let mut picker = state.18.lock().unwrap();
+                    if picker.outcome.is_none() {
+                        picker.outcome = Some(None);
+                    }
+                    drop(picker);
+                    if let Some(main) = window.app_handle().get_webview_window("main") {
+                        let _ = main.set_enabled(true);
+                        let _ = main.set_focus();
+                    }
                 }
             }
             // The hidden bubble window outlives the main window and would
@@ -168,10 +206,23 @@ pub fn run() {
             get_editor_export_status,
             cancel_editor_export,
             set_main_workspace,
+            minimize_main_window,
+            toggle_main_window_maximized,
+            close_main_window,
             get_status,
             get_platform,
             list_audio_devices,
             list_capture_targets,
+            open_source_picker_window,
+            show_source_picker_window,
+            get_source_picker_context,
+            complete_source_picker,
+            take_source_picker_result,
+            open_project_picker_window,
+            get_project_picker_request_id,
+            show_project_picker_window,
+            complete_project_picker,
+            take_project_picker_result,
             get_capture_target_preview,
             list_cameras,
             configure_mic_meter,

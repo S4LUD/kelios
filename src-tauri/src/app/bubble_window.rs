@@ -132,9 +132,8 @@ fn require_window_capture_excluded(win: &tauri::WebviewWindow) -> bool {
     set_window_capture_excluded_impl(win, true, true)
 }
 
-fn capture_exclusion_enabled(label: &str, excluded: bool, required: bool) -> bool {
-    let engine_composited = label == "annotation-overlay";
-    excluded && (required || engine_composited || !DISABLE_RECORDING_UI_HIDING)
+fn capture_exclusion_enabled(_label: &str, excluded: bool, _required: bool) -> bool {
+    excluded && !DISABLE_RECORDING_UI_HIDING
 }
 
 #[cfg(target_os = "windows")]
@@ -151,8 +150,6 @@ fn set_window_capture_excluded_impl(
         return false;
     };
     let hwnd = HWND(tauri_hwnd.0.cast());
-    // The annotation surface is rendered into the encoded frame by the
-    // engine. Capturing its WebView as well would draw every stroke twice.
     let affinity = if capture_exclusion_enabled(win.label(), excluded, required) {
         WDA_EXCLUDEFROMCAPTURE
     } else {
@@ -181,8 +178,6 @@ fn set_window_capture_excluded_impl(
         return false;
     }
     let window = unsafe { &*pointer.cast::<NSWindow>() };
-    // The annotation surface is rendered into the encoded frame by the
-    // engine. Capturing its WebView as well would draw every stroke twice.
     window.setSharingType(
         if capture_exclusion_enabled(win.label(), excluded, required) {
             NSWindowSharingType::None

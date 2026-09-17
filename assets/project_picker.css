@@ -1,0 +1,79 @@
+html:has(.project-picker-window),
+body:has(.project-picker-window) { min-height: 0; overflow: hidden; color-scheme: light; background: transparent; }
+
+.project-picker-window {
+    --project-text: #202844;
+    --project-soft: #737d9f;
+    --project-faint: #8a93ad;
+    --project-line: rgba(73,87,130,.12);
+    --project-card: rgba(255,255,255,.5);
+    --project-card-hover: rgba(255,255,255,.74);
+    position: relative;
+    display: grid;
+    width: 100%;
+    height: 100vh;
+    margin: 0;
+    overflow: hidden;
+    color: var(--project-text);
+    background: radial-gradient(circle at 12% 8%, rgba(116,158,255,.17), transparent 31%), radial-gradient(circle at 88% 20%, rgba(255,191,189,.18), transparent 34%), linear-gradient(145deg, #edf3ff 0%, #f8f4fa 48%, #e9edfb 100%);
+    border-radius: 22px;
+    outline: 0;
+    box-shadow: none;
+    grid-template-rows: auto minmax(0, 1fr);
+}
+
+.project-picker-header { display: flex; min-height: 76px; padding: 14px 18px 10px 24px; align-items: center; justify-content: space-between; }
+.project-picker-title { display: flex; min-width: 0; align-items: center; gap: 12px; }
+.project-picker-title .kelios-logo { width: 36px; height: 36px; flex: 0 0 36px; }
+.project-picker-title h1 { font-size: 20px; letter-spacing: -.025em; line-height: 1.15; }
+.project-picker-header > button { display: grid; width: 38px; min-width: 38px; max-width: 38px; height: 38px; min-height: 38px; padding: 0; flex: 0 0 38px; place-items: center; color: var(--project-soft); background: transparent; border-radius: 10px; box-shadow: none; }
+.project-picker-header > button:hover { color: var(--project-text); background: rgba(57,71,118,.09); filter: none; transform: none; }
+.project-picker-content { min-height: 0; padding: 20px 24px 24px; overflow-y: auto; scrollbar-color: rgba(68,78,111,.34) transparent; }
+.project-picker-grid { display: grid; align-content: start; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 16px; }
+.project-picker-card { position: relative; min-width: 0; overflow: hidden; background: var(--project-card); border-radius: 14px; box-shadow: 0 8px 22px rgba(22,28,48,.1); transition: background-color 150ms ease, box-shadow 150ms ease; }
+.project-picker-card:hover,
+.project-picker-card:focus-within { background: var(--project-card-hover); box-shadow: 0 12px 28px rgba(22,28,48,.16); }
+button.project-picker-open { display: flex; width: 100%; min-width: 0; min-height: 0; padding: 0; align-items: stretch; flex-direction: column; color: var(--project-text); text-align: left; background: transparent; border: 0; border-radius: 0; box-shadow: none; }
+button.project-picker-open:hover { background: transparent; filter: none; transform: none; }
+.project-picker-thumbnail { display: grid; width: 100%; aspect-ratio: 16 / 9; place-items: center; overflow: hidden; color: var(--project-faint); background: rgba(36,43,67,.09); }
+.project-picker-thumbnail img { display: block; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+.project-picker-copy { display: flex; min-width: 0; padding: 11px 13px 13px; flex-direction: column; gap: 4px; }
+.project-picker-copy b { overflow: hidden; font-size: 13px; font-weight: 620; text-overflow: ellipsis; white-space: nowrap; }
+.project-picker-copy small { overflow: hidden; color: var(--project-soft); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+button.project-picker-delete { position: absolute; z-index: 2; top: 9px; right: 9px; display: grid; width: 34px; min-width: 34px; height: 34px; min-height: 34px; padding: 0; place-items: center; color: #fff; background: rgba(36,43,67,.76); border-radius: 9px; box-shadow: 0 5px 14px rgba(22,28,48,.15); opacity: 0; backdrop-filter: blur(8px); transition: opacity 150ms ease, background-color 150ms ease; }
+.project-picker-card:hover button.project-picker-delete,
+.project-picker-card:focus-within button.project-picker-delete { opacity: 1; }
+button.project-picker-delete:hover { background: #cf5264; filter: none; transform: none; }
+.project-picker-empty { display: grid; min-height: 100%; place-content: center; justify-items: center; gap: 8px; color: var(--project-soft); text-align: center; }
+.project-picker-empty h2 { color: var(--project-text); font-size: 18px; }
+.project-picker-empty p { font-size: 12px; }
+.project-picker-error { position: absolute; right: 24px; bottom: 22px; left: 24px; z-index: 20; padding: 10px 12px; color: #963747; background: rgba(255,238,241,.96); border-radius: 10px; box-shadow: 0 8px 24px rgba(22,28,48,.14); }
+.project-picker-modal-layer { position: absolute; z-index: 100; inset: 0; display: grid; padding: 24px; place-items: center; }
+button.project-picker-modal-backdrop { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; padding: 0; background: rgba(31,39,66,.22); border: 0; border-radius: 22px; box-shadow: none; backdrop-filter: blur(5px); }
+button.project-picker-modal-backdrop:hover { background: rgba(31,39,66,.22); filter: none; transform: none; }
+.project-picker-modal { position: relative; z-index: 1; display: flex; width: min(400px, 100%); padding: 22px; flex-direction: column; gap: 10px; color: var(--project-text); background: linear-gradient(145deg, rgba(239,245,255,.99), rgba(250,245,249,.99)); border: 0; border-radius: 16px; box-shadow: 0 14px 36px rgba(28,36,64,.2), 0 3px 10px rgba(28,36,64,.08); animation: project-modal-in 160ms cubic-bezier(.2,.8,.2,1); }
+.project-picker-modal h2 { font-size: 17px; font-weight: 650; }
+.project-picker-modal p { color: var(--project-soft); line-height: 1.5; }
+.project-picker-modal-actions { display: flex; margin-top: 9px; justify-content: flex-end; gap: 7px; }
+.project-picker-modal-actions button { width: auto; min-width: 96px; min-height: 36px; padding: 0 14px; flex: 0 0 auto; border: 0; border-radius: 9px; box-shadow: none; font-size: 12px; font-weight: 620; }
+.project-picker-modal-actions button.secondary { color: #596482; background: rgba(255,255,255,.58); }
+.project-picker-modal-actions button.secondary:hover { color: #27304d; background: rgba(255,255,255,.86); filter: none; transform: none; }
+.project-picker-modal-actions button.danger { color: #fff; background: #cf5264; }
+.project-picker-modal-actions button.danger:hover { background: #d85f70; filter: none; transform: none; }
+.project-picker-modal-actions button:focus-visible { outline: 0; box-shadow: inset 0 0 0 2px rgba(82,121,232,.48); }
+@keyframes project-modal-in { from { opacity: 0; transform: translateY(8px) scale(.985); } }
+
+:root[data-theme="dark"] body:has(.project-picker-window) { color-scheme: dark; }
+:root[data-theme="dark"] .project-picker-window { --project-text: #f0f2f8; --project-soft: #abb2c5; --project-faint: #858da3; --project-line: rgba(255,255,255,.09); --project-card: rgba(255,255,255,.06); --project-card-hover: rgba(255,255,255,.1); background: radial-gradient(circle at 18% 14%, rgba(74,105,190,.18), transparent 30%), radial-gradient(circle at 84% 26%, rgba(117,69,92,.15), transparent 35%), linear-gradient(145deg, #171a24 0%, #1d1d26 48%, #151822 100%); box-shadow: none; }
+:root[data-theme="dark"] .project-picker-header > button:hover { background: rgba(255,255,255,.08); }
+:root[data-theme="dark"] .project-picker-card { box-shadow: 0 9px 24px rgba(0,0,0,.2); }
+:root[data-theme="dark"] .project-picker-thumbnail { background: rgba(0,0,0,.24); }
+:root[data-theme="dark"] button.project-picker-modal-backdrop,
+:root[data-theme="dark"] button.project-picker-modal-backdrop:hover { background: rgba(4,6,12,.4); }
+:root[data-theme="dark"] .project-picker-modal { background: linear-gradient(145deg, rgba(27,31,43,.99), rgba(35,31,40,.99)); box-shadow: 0 16px 40px rgba(0,0,0,.32); }
+:root[data-theme="dark"] .project-picker-modal-actions button.secondary { color: var(--project-text); background: rgba(255,255,255,.07); }
+:root[data-theme="dark"] .project-picker-modal-actions button.secondary:hover { color: #fff; background: rgba(255,255,255,.12); }
+
+@media (hover: none) { button.project-picker-delete { opacity: 1; } }
+@media (max-width: 760px) { .project-picker-grid { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); } }
+@media (prefers-reduced-motion: reduce) { .project-picker-modal { animation: none; } }
