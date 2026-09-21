@@ -13,6 +13,7 @@ pub enum CursorKind {
     #[default]
     Arrow,
     Hand,
+    Grabbing,
     IBeam,
     Hidden,
 }

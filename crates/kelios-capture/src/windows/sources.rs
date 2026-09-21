@@ -85,17 +85,17 @@ unsafe extern "system" fn enum_monitor(
         cbSize: std::mem::size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
-    if unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
-        if let Some(bounds) = rect_from_win32(info.rcMonitor) {
-            let primary = info.dwFlags & MONITORINFOF_PRIMARY != 0;
-            sources.push(CaptureSource {
-                id: format!("display:{}", monitor.0 as isize),
-                name: String::new(),
-                kind: CaptureSourceKind::Display,
-                bounds,
-                primary,
-            });
-        }
+    if unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool()
+        && let Some(bounds) = rect_from_win32(info.rcMonitor)
+    {
+        let primary = info.dwFlags & MONITORINFOF_PRIMARY != 0;
+        sources.push(CaptureSource {
+            id: format!("display:{}", monitor.0 as isize),
+            name: String::new(),
+            kind: CaptureSourceKind::Display,
+            bounds,
+            primary,
+        });
     }
     true.into()
 }

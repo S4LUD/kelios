@@ -19,6 +19,8 @@ pub enum CursorKind {
     Arrow,
     /// Link / clickable hover.
     Hand,
+    /// Pointer moving while a mouse button remains held.
+    Grabbing,
     /// Text field / typing.
     IBeam,
     /// Cursor hidden by the OS (e.g. while typing) — draw nothing.
@@ -68,8 +70,10 @@ impl Default for CursorSample {
 /// screen itself can show, so cursor motion in the recording is smooth.
 pub fn primary_refresh_hz() -> Option<u32> {
     unsafe {
-        let mut dm = DEVMODEW::default();
-        dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+        let mut dm = DEVMODEW {
+            dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
         if EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut dm).as_bool() {
             let hz = dm.dmDisplayFrequency;
             if hz > 0 {
@@ -304,8 +308,10 @@ pub fn target_refresh_hz(target: &CaptureTarget) -> Option<u32> {
     if !unsafe { GetMonitorInfoW(monitor, &mut info.monitorInfo) }.as_bool() {
         return None;
     }
-    let mut mode = DEVMODEW::default();
-    mode.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+    let mut mode = DEVMODEW {
+        dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
     if unsafe {
         EnumDisplaySettingsW(
             PCWSTR(info.szDevice.as_ptr()),

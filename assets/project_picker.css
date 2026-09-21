@@ -77,3 +77,22 @@ button.project-picker-modal-backdrop:hover { background: rgba(31,39,66,.22); fil
 @media (hover: none) { button.project-picker-delete { opacity: 1; } }
 @media (max-width: 760px) { .project-picker-grid { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); } }
 @media (prefers-reduced-motion: reduce) { .project-picker-modal { animation: none; } }
+
+/* Projects as a first-class workspace in the main Kelios window. */
+body:has(.projects-workspace) .app-titlebar { top: 0; right: 0; left: 0; height: 58px; padding: 0 18px 0 28px; color: #27304d; background: transparent; border: 0; border-radius: 0; }
+body:has(.projects-workspace) .app-titlebar-brand { gap: 0; }
+body:has(.projects-workspace) .app-titlebar-brand .kelios-logo { width: 36px; height: 36px; }
+body:has(.projects-workspace) .app-titlebar-brand span { display: none; }
+body:has(.projects-workspace) .app-window-actions button:hover { background: rgba(57,71,118,.09); }
+body:has(.projects-workspace) .app-window-actions button.close:hover { color: #e5484d; background: rgba(229,72,77,.1); }
+.project-picker-window.projects-workspace { width: 100%; height: 100vh; margin: 0; padding-top: 122px; border-radius: 0; grid-template-rows: auto minmax(0,1fr); }
+.projects-workspace-header { display: flex; min-height: 64px; padding: 12px 24px; align-items: center; justify-content: space-between; gap: 16px; }
+.projects-workspace-header h1 { min-width: 0; font-size: 21px; letter-spacing: -.025em; line-height: 1.15; }
+.projects-workspace-header > button { display: grid; width: 38px; min-width: 38px; max-width: 38px; height: 38px; min-height: 38px; max-height: 38px; padding: 0; flex: 0 0 38px; place-items: center; color: var(--project-soft); background: rgba(255,255,255,.42); border: 0; border-radius: 10px; box-shadow: 0 6px 16px rgba(22,28,48,.08); }
+.projects-workspace-header > button:hover { color: var(--project-text); background: rgba(255,255,255,.7); filter: none; transform: none; }
+:root[data-theme="dark"] body:has(.projects-workspace) .app-titlebar { color: #eef1fa; }
+:root[data-theme="dark"] body:has(.projects-workspace) .app-window-actions button:hover { background: rgba(255,255,255,.08); }
+:root[data-theme="dark"] .projects-workspace-header > button { background: rgba(255,255,255,.07); box-shadow: none; }
+:root[data-theme="dark"] .projects-workspace-header > button:hover { background: rgba(255,255,255,.11); }
+:root[data-window-maximized="true"] body:has(.projects-workspace) .app-titlebar { top: 0; right: 0; left: 0; border-radius: 0; }
+:root[data-window-maximized="true"] .project-picker-window.projects-workspace { width: 100%; height: 100vh; margin: 0; border-radius: 0; }

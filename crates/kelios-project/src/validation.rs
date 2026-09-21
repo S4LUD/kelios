@@ -29,13 +29,12 @@ impl ProjectManifest {
                     asset.relative_path.clone(),
                 ));
             }
-            if let Some(waveform) = &asset.waveform {
-                if asset.kind != AssetKind::Audio
+            if let Some(waveform) = &asset.waveform
+                && (asset.kind != AssetKind::Audio
                     || waveform.points_per_second == 0
-                    || waveform.peaks.len() > MAX_WAVEFORM_POINTS
-                {
-                    return Err(ProjectValidationError::InvalidWaveform(asset.id.clone()));
-                }
+                    || waveform.peaks.len() > MAX_WAVEFORM_POINTS)
+            {
+                return Err(ProjectValidationError::InvalidWaveform(asset.id.clone()));
             }
         }
 

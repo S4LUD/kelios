@@ -21,7 +21,6 @@ use std::{
 };
 
 use kelios_engine::{EngineConfig, ToggleSource, start};
-use kelios_focus;
 
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()

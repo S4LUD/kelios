@@ -67,9 +67,10 @@ pub(super) fn spawn_cursor_thread(
             // changes update `kind` alone and preserve the movement clock.
             let mut last_pos: Option<(i32, i32)> = None;
             let (mut prev_lb, mut prev_rb) = (false, false);
+            let mut dragging = false;
             let own_process_id = unsafe { GetCurrentProcessId() };
             while !stop.load(Ordering::Relaxed) {
-                let kind = if suppressed.load(Ordering::Acquire) {
+                let base_kind = if suppressed.load(Ordering::Acquire) {
                     CursorKind::Hidden
                 } else {
                     cursor_kind(arrow, hand, beam)
@@ -79,6 +80,19 @@ pub(super) fn spawn_cursor_thread(
                 let rb = unsafe { GetAsyncKeyState(VK_RBUTTON.0 as i32) } < 0;
                 unsafe {
                     if GetCursorPos(&mut point).is_ok() {
+                        let moved = last_pos.is_some_and(|last| last != (point.x, point.y));
+                        if !lb && !rb {
+                            dragging = false;
+                        } else if moved {
+                            dragging = true;
+                        }
+                        let kind = if base_kind == CursorKind::Hidden {
+                            CursorKind::Hidden
+                        } else if dragging {
+                            CursorKind::Grabbing
+                        } else {
+                            base_kind
+                        };
                         let bounds = match &target {
                             CaptureTarget::Window { handle, bounds } => {
                                 let hwnd = HWND(*handle as *mut std::ffi::c_void);
@@ -149,8 +163,10 @@ fn point_is_owned_by_process(point: POINT, process_id: u32) -> bool {
 /// Hidden (OS suppresses it, e.g. while typing) maps to `Hidden` so the
 /// overlay draws nothing; anything unrecognized maps to `Arrow`.
 fn cursor_kind(arrow: Option<HCURSOR>, hand: Option<HCURSOR>, beam: Option<HCURSOR>) -> CursorKind {
-    let mut info = CURSORINFO::default();
-    info.cbSize = std::mem::size_of::<CURSORINFO>() as u32;
+    let mut info = CURSORINFO {
+        cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+        ..Default::default()
+    };
     if unsafe { GetCursorInfo(&mut info) }.is_err() {
         return CursorKind::Arrow;
     }

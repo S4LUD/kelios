@@ -68,7 +68,7 @@ pub fn load_background_image(path: impl AsRef<Path>) -> Result<BackgroundImage> 
         anyhow::bail!("background image is empty");
     }
     let mut pixels = decoded.into_raw();
-    for px in pixels.chunks_exact_mut(4) {
+    for px in pixels.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
     Ok(BackgroundImage {
@@ -235,7 +235,7 @@ fn run_compositor(
             BackgroundEffect::Blur => box_blur(&frame.data, frame.width, frame.height, 9),
             BackgroundEffect::Color(rgb) => {
                 let mut pixels = vec![0u8; frame.data.len()];
-                for px in pixels.chunks_exact_mut(4) {
+                for px in pixels.as_chunks_mut::<4>().0 {
                     px.copy_from_slice(&[rgb[2], rgb[1], rgb[0], 255]);
                 }
                 pixels
@@ -420,7 +420,7 @@ mod tests {
 
     #[test]
     fn blur_preserves_constant_pixels() {
-        let pixels = vec![20, 40, 80, 255].repeat(25);
+        let pixels = [20, 40, 80, 255].repeat(25);
         assert_eq!(box_blur(&pixels, 5, 5, 2), pixels);
     }
 }

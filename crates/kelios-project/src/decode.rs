@@ -62,7 +62,7 @@ pub fn decode_manifest(
         let mut manifest: ProjectManifest = serde_json::from_value(value)?;
         // Versions 2 through 5 use serde defaults for newer non-destructive
         // clip, track, and camera-mask controls, so migration needs no rewrite.
-        if matches!(manifest.schema_version, 2 | 3 | 4 | 5) {
+        if matches!(manifest.schema_version, 2..=5) {
             manifest.schema_version = CURRENT_SCHEMA_VERSION;
         }
         manifest.validate()?;

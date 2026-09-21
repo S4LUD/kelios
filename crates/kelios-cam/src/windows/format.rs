@@ -246,7 +246,7 @@ fn native_pixel(
         }
         NativeFormat::Yuy2 => {
             let pair = sy * row + (x / 2) * 4;
-            let yy = bytes[pair + if x % 2 == 0 { 0 } else { 2 }] as i32;
+            let yy = bytes[pair + if x.is_multiple_of(2) { 0 } else { 2 }] as i32;
             let u = bytes[pair + 1] as i32 - 128;
             let v = bytes[pair + 3] as i32 - 128;
             let (r, g, b) = yuv_to_rgb(yy, u, v);

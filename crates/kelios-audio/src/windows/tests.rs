@@ -195,6 +195,105 @@ fn rnnoise_buffers_complete_ten_millisecond_frames() {
 }
 
 #[test]
+fn rnnoise_flushes_a_partial_final_frame_without_extending_time() {
+    let mut processor = VoiceProcessor::new(VoiceProcessing::Standard);
+    let partial = vec![[0.02; 2]; 137];
+    assert!(processor.process(&partial).is_empty());
+    let output = processor.finish();
+    assert_eq!(output.len(), partial.len());
+    assert!(output.iter().flatten().all(|sample| sample.is_finite()));
+}
+
+#[test]
+fn overloaded_voice_queue_discards_the_oldest_chunk_and_reports_it() {
+    let health = VoiceProcessingHealth::default();
+    let (sender, receiver) = bounded(2);
+    let queue = VoiceQueue::new(sender, receiver.clone(), health.clone());
+    assert!(queue.send_latest(vec![[1.0; 2]; 10]));
+    assert!(queue.send_latest(vec![[2.0; 2]; 20]));
+    assert!(queue.send_latest(vec![[3.0; 2]; 30]));
+    assert_eq!(receiver.recv().unwrap(), vec![[2.0; 2]; 20]);
+    assert_eq!(receiver.recv().unwrap(), vec![[3.0; 2]; 30]);
+    assert!(health.take_warning().is_some());
+    assert!(health.take_warning().is_none());
+    assert_eq!(health.overload_generation(), 1);
+}
+
+#[test]
+fn cleanup_worker_drains_and_flushes_when_capture_disconnects() {
+    let (sender, receiver) = bounded(VOICE_QUEUE_CAPACITY);
+    let mixer = Arc::new(Mutex::new(Mixer::new(false, true)));
+    let level = shared_level();
+    sender.send(vec![[0.02; 2]; 137]).unwrap();
+    drop(sender);
+
+    run_voice_processing(
+        receiver,
+        mixer.clone(),
+        Arc::new(AtomicBool::new(true)),
+        Arc::new(AtomicBool::new(false)),
+        level,
+        VoiceProcessing::Standard,
+        VoiceProcessingHealth::default(),
+    );
+
+    assert_eq!(mixer.lock().unwrap().received().1, 137);
+}
+
+#[test]
+fn rnnoise_stream_preserves_duration_across_irregular_chunks() {
+    let mut processor = VoiceProcessor::new(VoiceProcessing::Standard);
+    let total = MIX_RATE as usize * 3 + 137;
+    let input = (0..total)
+        .map(|index| {
+            let sample =
+                (index as f32 * 180.0 * 2.0 * std::f32::consts::PI / MIX_RATE as f32).sin() * 0.12;
+            [sample, sample]
+        })
+        .collect::<Vec<_>>();
+    let mut output = Vec::with_capacity(total);
+    let mut offset = 0;
+    for chunk_size in [97usize, 521, 233, 1_009].into_iter().cycle() {
+        if offset >= input.len() {
+            break;
+        }
+        let end = (offset + chunk_size).min(input.len());
+        output.extend(processor.process(&input[offset..end]));
+        offset = end;
+    }
+    output.extend(processor.finish());
+
+    assert_eq!(output.len(), input.len());
+    assert!(output.iter().flatten().all(|sample| sample.is_finite()));
+    assert!(output.iter().flatten().all(|sample| sample.abs() <= 0.98));
+}
+
+#[test]
+fn rnnoise_reduces_a_deterministic_stationary_noise_fixture() {
+    let mut seed = 0x9e37_79b9u32;
+    let input = (0..MIX_RATE as usize * 2)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let normalized = ((seed >> 8) as f32 / 0x00ff_ffff as f32) * 2.0 - 1.0;
+            [normalized * 0.035; 2]
+        })
+        .collect::<Vec<_>>();
+    let input_rms =
+        (input.iter().map(|frame| frame[0] * frame[0]).sum::<f32>() / input.len() as f32).sqrt();
+    let mut processor = VoiceProcessor::new(VoiceProcessing::Standard);
+    let output = processor.process(&input);
+    let settled = &output[nnnoiseless::DenoiseState::FRAME_SIZE..];
+    let output_rms = (settled.iter().map(|frame| frame[0] * frame[0]).sum::<f32>()
+        / settled.len() as f32)
+        .sqrt();
+
+    assert!(
+        output_rms < input_rms * 0.8,
+        "stationary noise was not sufficiently reduced ({input_rms} -> {output_rms})"
+    );
+}
+
+#[test]
 fn studio_chain_produces_bounded_finite_audio() {
     let mut processor = VoiceProcessor::new(VoiceProcessing::Studio);
     let frame = (0..nnnoiseless::DenoiseState::FRAME_SIZE)

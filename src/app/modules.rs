@@ -1,0 +1,124 @@
+// Reusable application chrome and settings controls.
+#[path = "components/audio_settings.rs"]
+mod audio_settings;
+#[path = "components/brand_logo.rs"]
+mod brand_logo;
+#[path = "components/camera_settings.rs"]
+mod camera_settings;
+#[path = "components/recording_toast.rs"]
+mod recording_toast;
+#[path = "components/settings_select.rs"]
+mod settings_select;
+#[path = "components/window_chrome.rs"]
+mod window_chrome;
+#[path = "components/workspace_switcher.rs"]
+mod workspace_switcher;
+
+// Annotation feature.
+#[path = "features/annotations/annotation_overlay.rs"]
+mod annotation_overlay;
+#[path = "features/annotations/annotation_toolbar.rs"]
+mod annotation_toolbar;
+
+// Editor feature.
+#[path = "features/editor/editor_annotations.rs"]
+mod editor_annotations;
+#[path = "features/editor/editor_camera_playback.rs"]
+mod editor_camera_playback;
+#[path = "features/editor/editor_commands.rs"]
+mod editor_commands;
+#[path = "features/editor/editor_export.rs"]
+mod editor_export;
+#[path = "features/editor/editor_playback.rs"]
+mod editor_playback;
+#[path = "features/editor/editor_preview.rs"]
+mod editor_preview;
+#[path = "features/editor/editor_timeline.rs"]
+mod editor_timeline;
+#[path = "features/editor/editor_timeline_support.rs"]
+mod editor_timeline_support;
+#[path = "features/editor/editor_timeline_tracks.rs"]
+mod editor_timeline_tracks;
+#[path = "features/editor/editor_video_slot.rs"]
+mod editor_video_slot;
+#[path = "features/editor/preview_canvas.rs"]
+mod preview_canvas;
+
+// Recorder feature.
+#[path = "features/recorder/recorder_actions.rs"]
+mod recorder_actions;
+#[path = "features/recorder/recorder_modes.rs"]
+mod recorder_modes;
+#[path = "features/recorder/recorder_overview.rs"]
+mod recorder_overview;
+#[path = "features/recorder/recording_controls.rs"]
+mod recording_controls;
+#[path = "features/recorder/recording_settings.rs"]
+mod recording_settings;
+
+// Full-window application screens.
+#[path = "screens/editor_window.rs"]
+mod editor_window;
+#[path = "screens/overlays.rs"]
+mod overlays;
+#[path = "screens/project_picker.rs"]
+mod project_picker;
+#[path = "screens/projects_screen.rs"]
+mod projects_screen;
+#[path = "screens/recorder_screen.rs"]
+mod recorder_screen;
+#[path = "screens/settings_screen.rs"]
+mod settings_screen;
+#[path = "screens/source_picker.rs"]
+mod source_picker;
+
+// Shared state and data-transfer models.
+#[path = "state/models.rs"]
+mod models;
+#[path = "state/preferences.rs"]
+mod preferences;
+
+// Side-effect-free formatting and browser runtime helpers.
+#[path = "utils/formatting.rs"]
+mod formatting;
+#[path = "utils/runtime.rs"]
+mod runtime;
+
+use audio_settings::AudioSettings;
+use brand_logo::KeliosLogo;
+use camera_settings::CameraSettings;
+use editor_commands::*;
+use editor_export::EditorExportControl;
+use editor_playback::*;
+use editor_preview::EditorPreview;
+use editor_timeline::TimelineView;
+use editor_video_slot::EditorVideoSlot;
+use editor_window::EditorWindow;
+use formatting::*;
+use models::*;
+use overlays::auxiliary_window;
+use preferences::{PreferenceSignals, PreferencesLoader};
+use preview_canvas::{
+    CameraFrameArgs, CapturePreviewArgs, blit_capture_preview, blit_rgba_frame,
+    capture_preview_canvas_id,
+};
+use project_picker::ProjectPicker;
+use projects_screen::ProjectsScreen;
+use recorder_actions::{RecorderActionState, start_recording};
+use recorder_modes::RecorderModeBar;
+use recorder_overview::{RecorderOverview, RecorderStats};
+use recorder_screen::{RecorderAlert, RecorderScreen};
+use recording_controls::{CameraControlsMenu, MicrophoneControlsMenu, RecordingControls};
+use recording_settings::RecordingSettings;
+use recording_toast::RecordingToast;
+use runtime::{
+    Stylesheets, apply_theme_preference, next_animation_frame, prefers_reduced_motion,
+    set_cursor_suppressed, sleep_ms, stored_theme_preference, stored_theme_preference_override,
+};
+use settings_screen::SettingsScreen;
+use settings_select::SettingsSelect;
+use source_picker::SourcePicker;
+use window_chrome::WindowChrome;
+use workspace_switcher::{
+    WorkspaceSwitcher, WorkspaceTransition, transition_workspace_content,
+};

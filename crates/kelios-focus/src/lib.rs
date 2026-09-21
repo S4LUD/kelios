@@ -170,18 +170,29 @@ pub fn pip_position(
 /// corner's center is closer to the focus by more than 12% of the screen
 /// diagonal — the hysteresis stops the PiP hopping when the focus crosses
 /// the middle. `Auto` as `current` (first frame) starts bottom-right.
-pub fn resolve_pip_corner(
-    source_w: f32,
-    source_h: f32,
-    focus: Vec2,
-    pw: f32,
-    ph: f32,
-    margin: f32,
-    corner: PipCorner,
-    current: PipCorner,
-) -> PipCorner {
-    if corner != PipCorner::Auto {
-        return corner;
+#[derive(Debug, Clone, Copy)]
+pub struct PipResolveInput {
+    pub source_size: Vec2,
+    pub focus: Vec2,
+    pub pip_size: Vec2,
+    pub margin: f32,
+    pub requested: PipCorner,
+    pub current: PipCorner,
+}
+
+pub fn resolve_pip_corner(input: PipResolveInput) -> PipCorner {
+    let PipResolveInput {
+        source_size,
+        focus,
+        pip_size,
+        margin,
+        requested,
+        current,
+    } = input;
+    let (source_w, source_h) = (source_size.x, source_size.y);
+    let (pw, ph) = (pip_size.x, pip_size.y);
+    if requested != PipCorner::Auto {
+        return requested;
     }
     let base = if current == PipCorner::Auto {
         PipCorner::BottomRight

@@ -3,6 +3,16 @@ use kelios_project::{AssetKind, ProjectManifest, TrackKind};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 
+pub(super) struct ExportGraphContext<'a> {
+    pub project: &'a ProjectManifest,
+    pub assets: &'a HashMap<String, PathBuf>,
+    pub size: (u32, u32),
+    pub fps: f64,
+    pub generated_assets: &'a Path,
+    pub cancel: &'a AtomicBool,
+    pub progress_milli: &'a AtomicU64,
+}
+
 fn input_for(
     asset_id: &str,
     assets: &HashMap<String, PathBuf>,
@@ -22,15 +32,17 @@ fn input_for(
 }
 
 pub(super) fn build_export_graph(
-    project: &ProjectManifest,
-    assets: &HashMap<String, PathBuf>,
-    width: u32,
-    height: u32,
-    fps: f64,
-    generated_assets: &Path,
-    cancel: &AtomicBool,
-    progress_milli: &AtomicU64,
+    context: ExportGraphContext<'_>,
 ) -> Result<(Vec<PathBuf>, String, String, Option<String>)> {
+    let ExportGraphContext {
+        project,
+        assets,
+        size: (width, height),
+        fps,
+        generated_assets,
+        cancel,
+        progress_milli,
+    } = context;
     let mut inputs = Vec::new();
     let mut indices = HashMap::<String, usize>::new();
     let screen = project
@@ -125,9 +137,11 @@ pub(super) fn build_export_graph(
         }
         let x = u64::from(width) * u64::from(rect.x_milli) / 1_000;
         let y = u64::from(height) * u64::from(rect.y_milli) / 1_000;
-        let circle_mask = is_circle
-            .then_some(",format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lte(pow(X-W/2,2)+pow(Y-H/2,2),pow(min(W,H)/2,2)),255,0)' ")
-            .unwrap_or_default();
+        let circle_mask = if is_circle {
+            ",format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lte(pow(X-W/2,2)+pow(Y-H/2,2),pow(min(W,H)/2,2)),255,0)' "
+        } else {
+            ""
+        };
         let opacity = f64::from(clip.visual.opacity_milli) / 1_000.0;
         graph.push(format!("[{input}:v:0]trim=start={start:.6}:duration={duration:.6},setpts=PTS-STARTPTS+{timeline:.6}/TB,scale={camera_width}:{camera_height}:force_original_aspect_ratio=increase,crop={camera_width}:{camera_height}{circle_mask},colorchannelmixer=aa={opacity:.4}[{camera}]"));
         graph.push(format!("[{video_label}][{camera}]overlay={x}:{y}:enable='between(t,{timeline:.6},{:.6})':eof_action=pass[{next}]", timeline + duration));
@@ -226,16 +240,15 @@ mod tests {
             (String::from("asset-camera"), PathBuf::from("camera.mp4")),
         ]);
         let temporary = std::env::temp_dir().join("kelios-camera-graph-test");
-        let (_, graph, _, _) = build_export_graph(
-            &project,
-            &assets,
-            320,
-            180,
-            30.0,
-            &temporary,
-            &AtomicBool::new(false),
-            &AtomicU64::new(0),
-        )
+        let (_, graph, _, _) = build_export_graph(ExportGraphContext {
+            project: &project,
+            assets: &assets,
+            size: (320, 180),
+            fps: 30.0,
+            generated_assets: &temporary,
+            cancel: &AtomicBool::new(false),
+            progress_milli: &AtomicU64::new(0),
+        })
         .unwrap();
 
         assert!(graph.contains("force_original_aspect_ratio=increase,crop=78:78"));

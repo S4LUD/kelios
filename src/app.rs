@@ -7,9 +7,10 @@ use kelios_project::{
 };
 use lucide_dioxus::{
     AppWindow, ArrowLeft, ArrowUpRight, AudioLines, BrushCleaning, Camera, CameraOff, Captions,
-    ChevronDown, ChevronUp, Circle, Clapperboard, Ellipsis, FastForward, Highlighter, Image,
+    Check, ChevronDown, ChevronUp, Circle, Clapperboard, Ellipsis, FastForward, Highlighter, Image,
     Maximize2, Mic, MicOff, Minus, Monitor, Pause, Pencil, Play, Plus, RectangleHorizontal, Redo2,
-    Rewind, Scan, Scissors, Settings, Sparkles, Square, Trash, Undo2, Video, Volume2, VolumeX, X,
+    RefreshCw, Rewind, Scan, Scissors, Settings, Sparkles, Square, Trash, Undo2, Volume2, VolumeX,
+    X,
 };
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -26,92 +27,27 @@ extern "C" {
     fn convert_file_src(path: &str) -> String;
 }
 
-mod annotation_overlay;
-mod annotation_toolbar;
-mod audio_settings;
-mod brand_logo;
-mod camera_settings;
-mod editor_annotations;
-mod editor_camera_playback;
-mod editor_commands;
-mod editor_export;
-mod editor_playback;
-mod editor_preview;
-mod editor_timeline;
-mod editor_timeline_support;
-mod editor_timeline_tracks;
-mod editor_video_slot;
-mod editor_window;
-mod formatting;
-mod models;
-mod preferences;
-mod preview_canvas;
-mod project_picker;
-mod recorder_actions;
-mod recorder_modes;
-mod recorder_overview;
-mod recorder_screen;
-mod recording_controls;
-mod recording_settings;
-mod recording_toast;
-mod runtime;
-mod settings_screen;
-mod settings_select;
-mod source_picker;
-mod window_chrome;
-use audio_settings::AudioSettings;
-use brand_logo::KeliosLogo;
-use camera_settings::CameraSettings;
-use editor_commands::*;
-use editor_export::EditorExportControl;
-use editor_playback::*;
-use editor_preview::EditorPreview;
-use editor_timeline::TimelineView;
-use editor_video_slot::EditorVideoSlot;
-use editor_window::EditorWindow;
-use formatting::*;
-use models::*;
-use preferences::{PreferenceSignals, PreferencesLoader};
-use preview_canvas::{
-    CameraFrameArgs, CapturePreviewArgs, blit_capture_preview, blit_rgba_frame,
-    capture_preview_canvas_id,
-};
-use project_picker::{ProjectPicker, open_project_picker};
-use recorder_actions::{RecorderActionState, start_recording};
-use recorder_modes::RecorderModeBar;
-use recorder_overview::{RecorderOverview, RecorderStats};
-use recorder_screen::RecorderScreen;
-use recording_controls::{CameraControlsMenu, MicrophoneControlsMenu, RecordingControls};
-use recording_settings::RecordingSettings;
-use recording_toast::RecordingToast;
-use runtime::{
-    Stylesheets, apply_theme_preference, next_animation_frame, set_cursor_suppressed, sleep_ms,
-    stored_theme_preference, stored_theme_preference_override,
-};
-use settings_screen::SettingsScreen;
-use settings_select::SettingsSelect;
-use source_picker::SourcePicker;
-use window_chrome::WindowChrome;
-
-mod overlays;
-use overlays::auxiliary_window;
+// Keep the composition root focused on application state and orchestration.
+include!("app/modules.rs");
 
 pub fn App() -> Element {
     if let Some(window) = auxiliary_window() {
         return window;
     }
-    let mut workspace = use_signal(|| String::from("recorder"));
+    let workspace = use_signal(|| String::from("recorder"));
+    let workspace_transition = use_signal(|| WorkspaceTransition::Idle);
     let theme = use_signal(stored_theme_preference);
     let mut status = use_signal(StatusInfo::default);
     let mut done = use_signal(|| None::<RecordingDone>);
-    let mut error = use_signal(|| String::new());
+    let mut error = use_signal(String::new);
+    let wip_notice = use_signal(String::new);
+    let alert_closing = use_signal(|| false);
     let busy = use_signal(|| false);
     let format = use_signal(|| String::from("mp4"));
     let fps = use_signal(|| String::from("auto"));
     let mut capture_targets = use_signal(Vec::<CaptureTargetInfo>::new);
     let mut capture_target = use_signal(String::new);
     let mut source_picker_pending = use_signal(|| false);
-    let project_picker_pending = use_signal(|| false);
     let mic = use_signal(|| false);
     let system = use_signal(|| false);
     let voice_processing = use_signal(|| String::from("standard"));
@@ -179,6 +115,8 @@ pub fn App() -> Element {
             if let Ok(info) = serde_wasm_bindgen::from_value::<StatusInfo>(raw) {
                 if let Some(problem) = info.error.clone() {
                     error.set(format!("Recording pipeline failed: {problem}"));
+                } else if let Some(warning) = info.warning.clone() {
+                    error.set(warning);
                 }
                 status.set(info);
             }
@@ -228,7 +166,7 @@ pub fn App() -> Element {
         }
     });
 
-    let mut open_source_picker = move |kind: String| {
+    let open_source_picker = move |kind: String| {
         if source_picker_pending() {
             return;
         }
@@ -454,34 +392,29 @@ pub fn App() -> Element {
     });
 
     let recording = status.read().recording;
-    let window_maximizable = workspace.read().starts_with("editor");
+    let window_maximizable = workspace.read().starts_with("editor") || workspace() == "projects";
+    let stage_class = workspace_transition().class_name();
 
     rsx! {
         Stylesheets {}
         PreferencesLoader { state: preferences, error }
         WindowChrome { maximizable: window_maximizable }
-        if workspace.read().starts_with("editor") {
-            EditorWindow {
-                on_recorder: move |_| async move {
-                    let args = serde_wasm_bindgen::to_value(&WorkspaceArgs { editor: false }).unwrap();
-                    let raw = invoke("set_main_workspace", args).await;
-                    match serde_wasm_bindgen::from_value::<Ack>(raw) {
-                        Ok(response) if response.ok => {
-                            error.set(String::new());
-                            workspace.set(String::from("recorder"));
-                        }
-                        Ok(response) => error.set(response.error.unwrap_or_else(|| {
-                            String::from("Could not return to the recorder.")
-                        })),
-                        Err(_) => error.set(String::from("Unexpected workspace response.")),
-                    }
-                },
-                on_projects: move |_| open_project_picker(project_picker_pending, error, workspace),
+        WorkspaceSwitcher { workspace, error, transition: workspace_transition, disabled: busy() || recording }
+        div { class: "workspace-stage {stage_class}",
+            if workspace.read().starts_with("editor") {
+                EditorWindow {
+                    on_projects: move |_| transition_workspace_content("projects", workspace, workspace_transition),
+                }
+            } else if workspace.read().as_str() == "projects" {
+                ProjectsScreen { workspace, error, transition: workspace_transition }
+            } else if workspace.read().as_str() == "settings" {
+                SettingsScreen { workspace, error, busy, recording, preferences, mic_devices, system_devices: sys_devices, camera_devices: cam_devices, camera_background_busy, mic_level, system_level }
+            } else {
+                RecorderScreen { workspace, status, done, error, busy, capture_targets, capture_target, camera_devices: cam_devices, microphone_devices: mic_devices, saved_path, preferences, wip_notice, alert_closing, on_open_source_picker: open_source_picker }
             }
-        } else if workspace.read().as_str() == "settings" {
-            SettingsScreen { workspace, error, busy, recording, preferences, mic_devices, system_devices: sys_devices, camera_devices: cam_devices, camera_background_busy, mic_level, system_level }
-        } else {
-            RecorderScreen { workspace, status, done, error, busy, capture_targets, capture_target, camera_devices: cam_devices, microphone_devices: mic_devices, saved_path, preferences, on_open_source_picker: move |kind| open_source_picker(kind), on_open_projects: move |_| open_project_picker(project_picker_pending, error, workspace) }
+        }
+        if !wip_notice.read().is_empty() {
+            RecorderAlert { notice: wip_notice, closing: alert_closing }
         }
     }
 }

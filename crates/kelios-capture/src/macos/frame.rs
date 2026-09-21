@@ -141,6 +141,8 @@ pub(super) fn spawn_cursor_thread(
         .name("kelios-cursor-macos".into())
         .spawn(move || {
             let mut previous = [false; 2];
+            let mut last_position: Option<(i32, i32)> = None;
+            let mut dragging = false;
             let scale_x = source_size.0 as f64 / bounds.width.max(1) as f64;
             let scale_y = source_size.1 as f64 / bounds.height.max(1) as f64;
             let cursor_pixel_scale = ((scale_x + scale_y) * 0.5) as f32;
@@ -160,19 +162,34 @@ pub(super) fn spawn_cursor_thread(
                     let x = (logical_x * scale_x) as f32;
                     let y = (logical_y * scale_y) as f32;
                     let timestamp = epoch.elapsed().as_millis() as u64;
+                    let button_states = [unsafe { CGEventSourceButtonState(1, 0) }, unsafe {
+                        CGEventSourceButtonState(1, 1)
+                    }];
+                    let position = (x.round() as i32, y.round() as i32);
+                    let moved = last_position.is_some_and(|last| last != position);
+                    if !button_states[0] && !button_states[1] {
+                        dragging = false;
+                    } else if moved {
+                        dragging = true;
+                    }
+                    last_position = Some(position);
                     *cursor.lock().unwrap_or_else(|value| value.into_inner()) = CursorSample {
                         x,
                         y,
                         pixel_scale: cursor_pixel_scale,
                         updated_ms: timestamp,
                         kind: if inside && !suppressed.load(Ordering::Acquire) {
-                            CursorKind::Arrow
+                            if dragging {
+                                CursorKind::Grabbing
+                            } else {
+                                CursorKind::Arrow
+                            }
                         } else {
                             CursorKind::Hidden
                         },
                     };
                     for (button, right) in [(0u32, false), (1u32, true)] {
-                        let down = unsafe { CGEventSourceButtonState(1, button) };
+                        let down = button_states[button as usize];
                         if down && !previous[button as usize] && inside {
                             let mut queue =
                                 clicks.lock().unwrap_or_else(|value| value.into_inner());

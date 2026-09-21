@@ -10,7 +10,7 @@ pub fn spawn_audio_capture(
 ) -> Vec<JoinHandle<()>> {
     let mut joins = Vec::new();
     if sources.mic
-        && let Some(join) = spawn_mic_thread(
+        && let Ok(capture) = spawn_microphone_capture(
             sources.mic_device,
             mixer.clone(),
             stop.clone(),
@@ -19,7 +19,7 @@ pub fn spawn_audio_capture(
             sources.voice_processing,
         )
     {
-        joins.push(join);
+        joins.extend(capture.joins);
     }
     if sources.system
         && let Ok(join) = thread::Builder::new()
@@ -42,10 +42,13 @@ pub fn spawn_microphone_capture(
     paused: Arc<AtomicBool>,
     mic_level: SharedLevel,
     voice_processing: VoiceProcessing,
-) -> Vec<JoinHandle<()>> {
-    spawn_mic_thread(device, mixer, stop, paused, mic_level, voice_processing)
-        .into_iter()
-        .collect()
+) -> anyhow::Result<MicrophoneCapture> {
+    Ok(MicrophoneCapture {
+        joins: spawn_mic_thread(device, mixer, stop, paused, mic_level, voice_processing)
+            .into_iter()
+            .collect(),
+        health: VoiceProcessingHealth::default(),
+    })
 }
 
 fn selected_input(device_id: Option<&str>) -> Result<cpal::Device> {

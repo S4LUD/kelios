@@ -1,0 +1,264 @@
+#[tauri::command]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri command parameters define the frontend IPC contract"
+)]
+fn start_recording(
+    format: String,
+    fps: Option<String>,
+    capture_target: Option<String>,
+    mic: Option<bool>,
+    system: Option<bool>,
+    mic_device: Option<String>,
+    system_device: Option<String>,
+    camera_device: Option<String>,
+    mic_gain: Option<f32>,
+    system_gain: Option<f32>,
+    voice_processing: Option<String>,
+    corner: Option<String>,
+    separate_media: Option<bool>,
+    live_preview: Option<bool>,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> OpResult<StartInfo> {
+    state.9.lock().unwrap().take();
+    let mut guard = state.0.lock().unwrap();
+    if guard.is_some() {
+        return OpResult::err("already recording");
+    }
+    if let Some(requested_camera) = camera_device.filter(|value| !value.is_empty()) {
+        let generation = state.4.fetch_add(1, Ordering::AcqRel) + 1;
+        let _transition = state.5.lock().unwrap();
+        let device = match canonical_camera_id(normalized_device(Some(requested_camera))) {
+            Ok(device) => device,
+            Err(error) => return OpResult::err(error),
+        };
+        let result = start_preview_inner(&state, device, generation);
+        if !result.ok {
+            return OpResult {
+                ok: false,
+                data: None,
+                error: result.error,
+            };
+        }
+    }
+    // NOTE: the camera preview (if any) intentionally keeps running: the
+    // floating bubble stays up during the recording and the engine never
+    // opens the camera itself, so there is no exclusivity conflict.
+    let format = match format.as_str() {
+        "mp4" => OutputFormat::Mp4,
+        "mkv" => OutputFormat::Mkv,
+        other => return OpResult::err(format!("unknown format: {other}")),
+    };
+    let voice_processing = match voice_processing.as_deref() {
+        None | Some("standard") => kelios_engine::VoiceProcessing::Standard,
+        Some("studio") => kelios_engine::VoiceProcessing::Studio,
+        Some("off") => kelios_engine::VoiceProcessing::Off,
+        Some(other) => return OpResult::err(format!("unknown voice processing mode: {other}")),
+    };
+    let capture_target = match resolve_capture_target_id(capture_target.as_deref()) {
+        Ok(target) => target,
+        Err(err) => return OpResult::err(format!("invalid capture target: {err}")),
+    };
+    // "auto" paces at the selected display, or the display containing the
+    // selected window, then remains subject to the encoder safety fallback.
+    let fps = match fps.as_deref() {
+        None | Some("auto") => kelios_engine::recommended_fps_for_target(&capture_target),
+        Some("24") => 24,
+        Some("30") => 30,
+        Some("60") => 60,
+        Some(other) => return OpResult::err(format!("unknown fps: {other}")),
+    };
+    let target_bounds = capture_target.desktop_bounds();
+    let preview_target_bounds = (
+        target_bounds.x,
+        target_bounds.y,
+        target_bounds.width,
+        target_bounds.height,
+    );
+    let separate_media = separate_media.unwrap_or(true);
+    let live_preview = live_preview.unwrap_or(false);
+    // Keep the contextual camera controls available. The entire native bubble
+    // remains capture-excluded while the engine records the shared camera feed.
+    set_bubble_controls_visible(&app, &state, true);
+    let external_camera = {
+        let slot = state
+            .1
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|preview| preview.slot.clone());
+        slot.map(|slot| {
+            let bubble = state.3.lock().unwrap();
+            let (pip_width, _) = bubble_dimensions(bubble.size_index, bubble.circle);
+            let bubble_window = app.get_webview_window("cam-bubble");
+            let scale = bubble_window
+                .as_ref()
+                .and_then(|window| window.scale_factor().ok())
+                .unwrap_or(1.0)
+                .max(0.5);
+            let placement = bubble_window
+                .and_then(|window| window.outer_position().ok())
+                .map(|position| kelios_engine::CameraPlacement::Absolute {
+                    x: position.x - target_bounds.x,
+                    y: position.y - target_bounds.y,
+                })
+                .unwrap_or_else(|| {
+                    kelios_engine::CameraPlacement::Corner(match corner.as_deref() {
+                        Some("tl") => kelios_engine::PipCorner::TopLeft,
+                        Some("tr") => kelios_engine::PipCorner::TopRight,
+                        Some("bl") => kelios_engine::PipCorner::BottomLeft,
+                        Some("auto") => kelios_engine::PipCorner::Auto,
+                        _ => kelios_engine::PipCorner::BottomRight,
+                    })
+                });
+            kelios_engine::ExternalCameraConfig {
+                slot,
+                pip_width: (pip_width * scale).round().max(64.0) as u32,
+                placement,
+                circle: bubble.circle,
+            }
+        })
+    };
+    let recording_name = format!(
+        "kelios-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    );
+    let has_external_camera = external_camera.is_some();
+    let out_dir = default_out_dir(&app);
+    let config = EngineConfig {
+        fps,
+        capture_target,
+        out_dir: out_dir.clone(),
+        recording_name: recording_name.clone(),
+        format,
+        separate_media,
+        live_preview,
+        transition_ms: 250.0,
+        follow_smoothing: 0.25,
+        dead_zone_px: 20.0,
+        audio_mic: mic.unwrap_or(true),
+        audio_system: system.unwrap_or(true),
+        audio_mic_gain: normalized_audio_gain(mic_gain),
+        audio_system_gain: normalized_audio_gain(system_gain),
+        // Empty selection = Windows default; stale IDs fall back too.
+        audio_mic_device: mic_device.filter(|s| !s.is_empty()),
+        audio_system_device: system_device.filter(|s| !s.is_empty()),
+        voice_processing,
+        // The camera feed is supplied as an external track/composition so its
+        // capture-excluded preview controls never appear in the recording.
+        camera: None,
+        external_camera,
+        toggles: ToggleSource::Hotkeys,
+    };
+    // The recorder publishes a level from its own microphone stream. Pause
+    // the idle preview meter so the same endpoint is never opened twice.
+    state.2.lock().unwrap().pause();
+    state.11.lock().unwrap().pause();
+    // The engine always composites or records the shared camera feed itself.
+    // Excluding the whole bubble keeps its contextual controls accessible
+    // without ever leaking either the preview or controls into screen capture.
+    if has_external_camera {
+        if let Some(bubble) = app.get_webview_window("cam-bubble") {
+            require_window_capture_excluded(&bubble);
+        }
+    }
+    match start(config) {
+        Ok(handle) => {
+            let effective_fps = handle.fps;
+            *guard = Some(handle);
+            *state.16.lock().unwrap() = Some(preview_target_bounds);
+            show_annotation_overlay(&app, &state, preview_target_bounds);
+            if live_preview {
+                show_recording_preview(&app, preview_target_bounds);
+            } else {
+                hide_recording_preview(&app);
+            }
+            show_recording_controls(&app);
+            minimize_main_for_recording(&app, &state);
+            // Exact monitor size is not yet exposed by the engine handle;
+            // the spike binary is the M0 acceptance vehicle for sizing.
+            OpResult::ok(StartInfo {
+                width: 0,
+                height: 0,
+                out_dir: out_dir.to_string_lossy().into_owned(),
+                recording_name,
+                fps: effective_fps,
+            })
+        }
+        Err(err) => {
+            hide_recording_preview(&app);
+            set_bubble_controls_visible(&app, &state, true);
+            let _ = state.2.lock().unwrap().resume();
+            let _ = state.11.lock().unwrap().resume();
+            OpResult::err(format!("failed to start recording: {err:#}"))
+        }
+    }
+}
+
+#[tauri::command]
+fn stop_recording(app: tauri::AppHandle, state: State<AppState>) -> OpResult<DoneInfo> {
+    *state.16.lock().unwrap() = None;
+    hide_recording_preview(&app);
+    hide_annotation_overlay(&app, &state);
+    let handle = state.0.lock().unwrap().take();
+    let result = match handle {
+        Some(handle) => match handle.stop() {
+            Ok(output) => OpResult::ok(DoneInfo {
+                output_path: output.output_path.to_string_lossy().into_owned(),
+                format: output.format.to_string(),
+                frames_written: output.frames_written,
+                backend: output.backend.to_string(),
+                fps: output.fps,
+                duration_s: output.duration_s,
+                audio: output.has_audio,
+                separate_media: output.separate_media,
+                track_count: output.track_count,
+                project: output.project,
+            }),
+            Err(err) => OpResult::err(format!("recording failed: {err:#}")),
+        },
+        None => OpResult::err("not recording"),
+    };
+    set_bubble_controls_visible(&app, &state, true);
+    let _ = state.2.lock().unwrap().resume();
+    let _ = state.11.lock().unwrap().resume();
+    if let Some(controls) = app.get_webview_window("recording-controls") {
+        let _ = controls.hide();
+    }
+    for label in ["camera-controls-menu", "microphone-controls-menu"] {
+        if let Some(menu) = app.get_webview_window(label) {
+            let _ = menu.hide();
+        }
+    }
+    restore_main_after_recording(&app);
+    if let Some(info) = result.data.as_ref() {
+        if !info.separate_media {
+            if let Err(error) = write_combined_project_cache(
+                &app,
+                std::path::Path::new(&info.output_path),
+                &info.project,
+            ) {
+                eprintln!("could not persist combined editor project: {error}");
+            }
+        }
+        *state.9.lock().unwrap() = Some(info.clone());
+        let editor_session = make_editor_session(
+            std::path::PathBuf::from(&info.output_path),
+            info.project.clone(),
+        );
+        state.12.lock().unwrap().reset(&editor_session.output_path);
+        *state.10.lock().unwrap() = Some(editor_session);
+        notify_recording_complete(&app, &state, info);
+    }
+    result
+}
+
+#[tauri::command]
+fn take_completed_recording(state: State<AppState>) -> Option<DoneInfo> {
+    let mut completed = state.9.lock().unwrap();
+    completed.take()
+}

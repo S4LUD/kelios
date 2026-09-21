@@ -90,6 +90,8 @@ pub(super) fn run_capture(
     // WGC FrameArrived callbacks, which the OS serializes on one thread at a
     // time — so confining the state to the callback is sound.
     let context = unsafe { _d3d_device.GetImmediateContext() }.context("no immediate context")?;
+    #[allow(clippy::arc_with_non_send_sync)]
+    // SAFETY: SendState below confines serialized WGC callbacks.
     let callback_state = SendState(Arc::new(CallbackState {
         device: _d3d_device.clone(),
         direct_device: direct_device.clone(),

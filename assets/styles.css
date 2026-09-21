@@ -178,6 +178,30 @@ button:active { transform: scale(0.985); }
 button:disabled { cursor: default; opacity: 0.42; filter: none; }
 button.danger { color: #fff; background: var(--danger); box-shadow: 0 8px 22px rgba(255, 104, 121, 0.15); }
 button.secondary { color: var(--text); background: #2b2c32; border: 1px solid var(--line-strong); box-shadow: none; }
+
+button.app-back-button {
+    display: grid;
+    width: 36px;
+    min-width: 36px;
+    max-width: 36px;
+    height: 36px;
+    min-height: 36px;
+    max-height: 36px;
+    padding: 0;
+    flex: 0 0 36px;
+    place-items: center;
+    color: var(--text-soft);
+    background: rgba(255, 255, 255, 0.065);
+    border: 0;
+    border-radius: 50%;
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.18);
+    transition: color 140ms ease, background-color 140ms ease, box-shadow 140ms ease, transform 120ms ease;
+}
+button.app-back-button:hover { color: var(--text); background: rgba(255, 255, 255, 0.1); filter: none; transform: none; }
+button.app-back-button:active { transform: scale(0.94); }
+button.app-back-button:focus-visible { outline: 0; box-shadow: 0 0 0 2px rgba(127, 159, 255, 0.5), 0 6px 16px rgba(0, 0, 0, 0.18); }
+:root[data-theme="light"] button.app-back-button { color: #596482; background: rgba(255, 255, 255, 0.48); box-shadow: 0 6px 16px rgba(22, 28, 48, 0.09); }
+:root[data-theme="light"] button.app-back-button:hover { color: #3557ad; background: rgba(255, 255, 255, 0.72); box-shadow: 0 8px 18px rgba(22, 28, 48, 0.12); }
 button.secondary:hover { background: #383a43; }
 button.hidden { display: none; }
 

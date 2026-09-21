@@ -21,6 +21,8 @@ use std::{
 use tracing::{info, warn};
 use wasapi::{AudioCaptureClient, DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat};
 
+use crate::{MicrophoneCapture, VoiceProcessingHealth};
+
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
 
 /// Mix rate every source is converted to.
@@ -29,7 +31,9 @@ mod devices;
 mod mixer;
 mod voice;
 
-use capture::capture_with_retry;
+use capture::{CaptureContext, capture_with_retry};
+#[cfg(test)]
+use capture::{VoiceQueue, run_voice_processing};
 pub use capture::{spawn_audio_capture, spawn_microphone_capture};
 use devices::push_capped_scaled;
 pub use devices::{

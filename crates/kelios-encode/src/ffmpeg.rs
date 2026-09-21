@@ -22,25 +22,25 @@ pub(super) fn ffmpeg_path() -> PathBuf {
     if let Some(path) = std::env::var_os("KELIOS_FFMPEG").filter(|value| !value.is_empty()) {
         return PathBuf::from(path);
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            #[cfg(windows)]
-            let candidates = [
-                dir.join("ffmpeg.exe"),
-                dir.join("ffmpeg-x86_64-pc-windows-msvc.exe"),
-                dir.join("ffmpeg-aarch64-pc-windows-msvc.exe"),
-                dir.join("resources").join("ffmpeg.exe"),
-                dir.join("resources").join("bin").join("ffmpeg.exe"),
-            ];
-            #[cfg(not(windows))]
-            let candidates = [
-                dir.join("ffmpeg"),
-                dir.join("resources").join("ffmpeg"),
-                dir.join("resources").join("bin").join("ffmpeg"),
-            ];
-            if let Some(path) = candidates.into_iter().find(|path| path.is_file()) {
-                return path;
-            }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        #[cfg(windows)]
+        let candidates = [
+            dir.join("ffmpeg.exe"),
+            dir.join("ffmpeg-x86_64-pc-windows-msvc.exe"),
+            dir.join("ffmpeg-aarch64-pc-windows-msvc.exe"),
+            dir.join("resources").join("ffmpeg.exe"),
+            dir.join("resources").join("bin").join("ffmpeg.exe"),
+        ];
+        #[cfg(not(windows))]
+        let candidates = [
+            dir.join("ffmpeg"),
+            dir.join("resources").join("ffmpeg"),
+            dir.join("resources").join("bin").join("ffmpeg"),
+        ];
+        if let Some(path) = candidates.into_iter().find(|path| path.is_file()) {
+            return path;
         }
     }
     PathBuf::from("ffmpeg")
@@ -220,8 +220,8 @@ pub fn summarize_media_audio(path: &Path) -> Result<Option<AudioWaveform>> {
         }
         carry.extend_from_slice(&bytes[..read]);
         let complete = carry.len() / 4 * 4;
-        for sample in carry[..complete].chunks_exact(4) {
-            let value = f32::from_le_bytes(sample.try_into().unwrap()).clamp(-1.0, 1.0);
+        for sample in carry[..complete].as_chunks::<4>().0 {
+            let value = f32::from_le_bytes(*sample).clamp(-1.0, 1.0);
             point_min = point_min.min(value);
             point_max = point_max.max(value);
             point_samples += 1;

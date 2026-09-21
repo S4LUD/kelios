@@ -131,15 +131,14 @@ pub(super) fn spawn_camera_track(
                     } else {
                         kelios_cam::resize_bgra_frame(&latest, width, height)
                     };
-                    if let Some(frame) = frame {
-                        if tx
+                    if let Some(frame) = frame
+                        && tx
                             .send(EncodedFrame {
                                 data: frame.data.to_vec(),
                             })
                             .is_err()
-                        {
-                            return encoder.finalize().map(Some);
-                        }
+                    {
+                        return encoder.finalize().map(Some);
                     }
                     frames_sent += 1;
                 }
@@ -196,17 +195,17 @@ pub(super) fn run_stem_writer(
                 .unwrap()
                 .pop_stems(BLOCK_FRAMES)
                 .unwrap_or_else(|| (vec![[0.0; 2]; BLOCK_FRAMES], vec![[0.0; 2]; BLOCK_FRAMES]));
-            if let Some(file) = system_file.as_mut() {
-                if file.write_all(&stereo_f32_bytes(&system)).is_err() {
-                    system_file = None;
-                    let _ = std::fs::remove_file(&system_path);
-                }
+            if let Some(file) = system_file.as_mut()
+                && file.write_all(&stereo_f32_bytes(&system)).is_err()
+            {
+                system_file = None;
+                let _ = std::fs::remove_file(&system_path);
             }
-            if let Some(file) = mic_file.as_mut() {
-                if file.write_all(&stereo_f32_bytes(&mic)).is_err() {
-                    mic_file = None;
-                    let _ = std::fs::remove_file(&mic_path);
-                }
+            if let Some(file) = mic_file.as_mut()
+                && file.write_all(&stereo_f32_bytes(&mic)).is_err()
+            {
+                mic_file = None;
+                let _ = std::fs::remove_file(&mic_path);
             }
             frames_total += BLOCK_FRAMES as u64;
             blocks_written += 1;

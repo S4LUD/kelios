@@ -48,26 +48,35 @@ impl<T: Serialize> OpResult<T> {
     }
 }
 
-include!("app/platform.rs");
-include!("app/state.rs");
-include!("app/settings.rs");
-include!("app/recording.rs");
-include!("app/editor_loading.rs");
-include!("app/project_recovery.rs");
-include!("app/editor_mutation.rs");
-include!("app/editor_export.rs");
-include!("app/workspace.rs");
-include!("app/window_chrome.rs");
-include!("app/source_picker.rs");
-include!("app/project_picker.rs");
-include!("app/controls_menu.rs");
-include!("app/controls.rs");
-include!("app/annotation_window.rs");
-include!("app/camera.rs");
-include!("app/bubble_layout.rs");
-include!("app/bubble_window.rs");
-include!("app/frames.rs");
-include!("app/dev_reload.rs");
+// Platform integration and native application state.
+include!("app/support/platform.rs");
+include!("app/core/state.rs");
+
+// Commands exposed to the Dioxus frontend.
+include!("app/commands/settings.rs");
+include!("app/commands/recording.rs");
+include!("app/commands/editor_loading.rs");
+include!("app/commands/project_recovery.rs");
+include!("app/commands/editor_mutation.rs");
+include!("app/commands/editor_export.rs");
+include!("app/commands/workspace.rs");
+
+// Native window lifecycle and positioning.
+include!("app/windows/window_chrome.rs");
+include!("app/windows/source_picker.rs");
+include!("app/windows/project_picker.rs");
+include!("app/windows/controls_menu.rs");
+include!("app/windows/controls.rs");
+include!("app/windows/annotation_window.rs");
+include!("app/windows/bubble_layout.rs");
+include!("app/windows/bubble_window.rs");
+
+// Camera preview and binary frame IPC.
+include!("app/media/camera.rs");
+include!("app/media/frames.rs");
+
+// Debug-only Dioxus page recovery.
+include!("app/support/dev_reload.rs");
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -82,7 +91,7 @@ pub fn run() {
                 eprintln!("could not register Kelios notification identity: {err}");
             }
             if let Some(main) = app.get_webview_window("main") {
-                remove_native_window_border(&main);
+                use_default_native_window_border(&main);
                 set_window_capture_excluded(&main, true);
                 sync_main_window_frame(&main);
             }

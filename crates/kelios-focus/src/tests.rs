@@ -9,11 +9,10 @@ mod easing {
 
     #[test]
     fn endpoints_and_midpoint() {
-        for c in [Curve::Cubic] {
-            assert_close(c.ease(0.0), 0.0, 1e-6);
-            assert_close(c.ease(1.0), 1.0, 1e-6);
-            assert_close(c.ease(0.5), 0.5, 1e-6);
-        }
+        let curve = Curve::Cubic;
+        assert_close(curve.ease(0.0), 0.0, 1e-6);
+        assert_close(curve.ease(1.0), 1.0, 1e-6);
+        assert_close(curve.ease(0.5), 0.5, 1e-6);
     }
 
     #[test]
@@ -253,16 +252,14 @@ mod pip {
     #[test]
     fn auto_picks_farthest_corner() {
         // Focus top-left → PiP goes bottom-right.
-        let won = resolve_pip_corner(
-            1920.0,
-            1080.0,
-            Vec2::new(100.0, 100.0),
-            320.0,
-            180.0,
-            MARGIN,
-            PipCorner::Auto,
-            PipCorner::Auto,
-        );
+        let won = resolve_pip_corner(PipResolveInput {
+            source_size: Vec2::new(1920.0, 1080.0),
+            focus: Vec2::new(100.0, 100.0),
+            pip_size: Vec2::new(320.0, 180.0),
+            margin: MARGIN,
+            requested: PipCorner::Auto,
+            current: PipCorner::Auto,
+        });
         assert_eq!(won, PipCorner::BottomRight);
         let (x, y) = pip_position(1920.0, 1080.0, 320.0, 180.0, MARGIN, won);
         assert_close(x, 1920.0 - 320.0 - MARGIN, 1e-4);
@@ -272,26 +269,22 @@ mod pip {
     #[test]
     fn auto_hysteresis_holds_through_middle() {
         // Focus dead-center: nearest-corner jitter must not move the PiP.
-        let first = resolve_pip_corner(
-            1920.0,
-            1080.0,
-            Vec2::new(960.0, 540.0),
-            320.0,
-            180.0,
-            MARGIN,
-            PipCorner::Auto,
-            PipCorner::Auto,
-        );
-        let second = resolve_pip_corner(
-            1920.0,
-            1080.0,
-            Vec2::new(1000.0, 560.0),
-            320.0,
-            180.0,
-            MARGIN,
-            PipCorner::Auto,
-            PipCorner::BottomRight,
-        );
+        let first = resolve_pip_corner(PipResolveInput {
+            source_size: Vec2::new(1920.0, 1080.0),
+            focus: Vec2::new(960.0, 540.0),
+            pip_size: Vec2::new(320.0, 180.0),
+            margin: MARGIN,
+            requested: PipCorner::Auto,
+            current: PipCorner::Auto,
+        });
+        let second = resolve_pip_corner(PipResolveInput {
+            source_size: Vec2::new(1920.0, 1080.0),
+            focus: Vec2::new(1000.0, 560.0),
+            pip_size: Vec2::new(320.0, 180.0),
+            margin: MARGIN,
+            requested: PipCorner::Auto,
+            current: PipCorner::BottomRight,
+        });
         assert_eq!(first, PipCorner::BottomRight);
         assert_eq!(first, second);
     }

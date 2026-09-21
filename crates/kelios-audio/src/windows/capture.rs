@@ -1,5 +1,62 @@
 use super::*;
 
+#[derive(Clone)]
+pub(super) struct VoiceQueue {
+    sender: Sender<Vec<StereoFrame>>,
+    stale: Receiver<Vec<StereoFrame>>,
+    health: VoiceProcessingHealth,
+}
+
+#[derive(Clone)]
+pub(super) struct CaptureContext {
+    pub(super) endpoint: Direction,
+    pub(super) loopback: bool,
+    pub(super) device_id: Option<String>,
+    pub(super) mixer: Arc<Mutex<Mixer>>,
+    pub(super) stop: Arc<AtomicBool>,
+    pub(super) paused: Arc<AtomicBool>,
+    pub(super) level: Option<SharedLevel>,
+    pub(super) voice_queue: Option<VoiceQueue>,
+}
+
+impl VoiceQueue {
+    pub(super) fn new(
+        sender: Sender<Vec<StereoFrame>>,
+        stale: Receiver<Vec<StereoFrame>>,
+        health: VoiceProcessingHealth,
+    ) -> Self {
+        Self {
+            sender,
+            stale,
+            health,
+        }
+    }
+
+    /// Keeps the newest microphone audio when the worker falls behind. The
+    /// media-clock writer supplies silence for the discarded stale duration,
+    /// while the worker temporarily bypasses RNNoise to catch back up.
+    pub(super) fn send_latest(&self, frames: Vec<StereoFrame>) -> bool {
+        match self.sender.try_send(frames) {
+            Ok(()) => true,
+            Err(TrySendError::Disconnected(_)) => false,
+            Err(TrySendError::Full(frames)) => {
+                let dropped = self.stale.try_recv().ok();
+                if let Some(dropped) = dropped {
+                    self.health.report_overload(dropped.len());
+                }
+                match self.sender.try_send(frames) {
+                    Ok(()) => true,
+                    Err(TrySendError::Disconnected(_)) => false,
+                    Err(TrySendError::Full(frames)) => {
+                        self.health.report_overload(frames.len());
+                        true
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Spawns loopback and/or mic capture threads feeding `mixer`.
 ///
 /// Each source is best-effort: a missing device logs a warning and that
@@ -21,29 +78,32 @@ pub fn spawn_audio_capture(
             std::thread::Builder::new()
                 .name("kelios-audio-sys".into())
                 .spawn(move || {
-                    capture_with_retry(
-                        Direction::Render,
-                        true,
-                        device,
+                    capture_with_retry(CaptureContext {
+                        endpoint: Direction::Render,
+                        loopback: true,
+                        device_id: device,
                         mixer,
                         stop,
                         paused,
-                        Some(system_level),
-                        None,
-                    );
+                        level: Some(system_level),
+                        voice_queue: None,
+                    });
                 })
                 .expect("failed to spawn system audio thread"),
         );
     }
     if sources.mic {
-        joins.extend(spawn_microphone_capture(
+        match spawn_microphone_capture(
             sources.mic_device,
             mixer,
             stop,
             paused,
             mic_level,
             sources.voice_processing,
-        ));
+        ) {
+            Ok(capture) => joins.extend(capture.joins),
+            Err(error) => warn!("could not start microphone capture: {error:#}"),
+        }
     }
     joins
 }
@@ -55,50 +115,42 @@ pub fn spawn_microphone_capture(
     paused: Arc<AtomicBool>,
     mic_level: SharedLevel,
     voice_processing: VoiceProcessing,
-) -> Vec<JoinHandle<()>> {
+) -> anyhow::Result<MicrophoneCapture> {
+    use anyhow::Context;
+    let health = VoiceProcessingHealth::default();
     if voice_processing == VoiceProcessing::Off {
-        return vec![
-            std::thread::Builder::new()
-                .name("kelios-audio-mic".into())
-                .spawn(move || {
-                    capture_with_retry(
-                        Direction::Capture,
-                        false,
-                        device,
-                        mixer,
-                        stop,
-                        paused,
-                        Some(mic_level),
-                        None,
-                    );
-                })
-                .expect("failed to spawn mic thread"),
-        ];
+        let join = std::thread::Builder::new()
+            .name("kelios-audio-mic".into())
+            .spawn(move || {
+                capture_with_retry(CaptureContext {
+                    endpoint: Direction::Capture,
+                    loopback: false,
+                    device_id: device,
+                    mixer,
+                    stop,
+                    paused,
+                    level: Some(mic_level),
+                    voice_queue: None,
+                });
+            })
+            .context("failed to spawn microphone capture thread")?;
+        return Ok(MicrophoneCapture {
+            joins: vec![join],
+            health,
+        });
     }
     let (voice_tx, voice_rx) = bounded::<Vec<StereoFrame>>(VOICE_QUEUE_CAPACITY);
+    let voice_queue = VoiceQueue::new(voice_tx, voice_rx.clone(), health.clone());
     let capture_mixer = mixer.clone();
     let processing_mixer = mixer.clone();
     let capture_stop = stop.clone();
     let capture_paused = paused.clone();
-    vec![
-        std::thread::Builder::new()
-            .name("kelios-audio-mic".into())
-            .spawn(move || {
-                capture_with_retry(
-                    Direction::Capture,
-                    false,
-                    device,
-                    capture_mixer,
-                    capture_stop,
-                    capture_paused,
-                    None,
-                    Some(voice_tx),
-                );
-            })
-            .expect("failed to spawn mic thread"),
-        std::thread::Builder::new()
-            .name("kelios-voice-processing".into())
-            .spawn(move || {
+    let processing_health = health.clone();
+    let processing_join = std::thread::Builder::new()
+        .name("kelios-voice-processing".into())
+        .spawn(move || {
+            let monitored_health = processing_health.clone();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 run_voice_processing(
                     voice_rx,
                     processing_mixer,
@@ -106,47 +158,62 @@ pub fn spawn_microphone_capture(
                     paused,
                     mic_level,
                     voice_processing,
+                    processing_health,
                 );
-            })
-            .expect("failed to spawn voice-processing thread"),
-    ]
+            }));
+            if result.is_err() {
+                monitored_health.report_failure("Microphone cleanup worker stopped unexpectedly.");
+            }
+        })
+        .context("failed to spawn microphone cleanup thread")?;
+    let capture_join = match std::thread::Builder::new()
+        .name("kelios-audio-mic".into())
+        .spawn(move || {
+            capture_with_retry(CaptureContext {
+                endpoint: Direction::Capture,
+                loopback: false,
+                device_id: device,
+                mixer: capture_mixer,
+                stop: capture_stop,
+                paused: capture_paused,
+                level: None,
+                voice_queue: Some(voice_queue),
+            });
+        }) {
+        Ok(join) => join,
+        Err(error) => {
+            let _ = processing_join.join();
+            return Err(error).context("failed to spawn microphone capture thread");
+        }
+    };
+    Ok(MicrophoneCapture {
+        // Join capture first so the sender disconnects, then let cleanup drain.
+        joins: vec![capture_join, processing_join],
+        health,
+    })
 }
 
 /// Keeps a requested source alive across endpoint invalidation, default-device
 /// changes, sleep/resume, and USB reconnects.
-pub(super) fn capture_with_retry(
-    endpoint: Direction,
-    loopback: bool,
-    device_id: Option<String>,
-    mixer: Arc<Mutex<Mixer>>,
-    stop: Arc<AtomicBool>,
-    paused: Arc<AtomicBool>,
-    level: Option<SharedLevel>,
-    voice_tx: Option<Sender<Vec<StereoFrame>>>,
-) {
-    while !stop.load(Ordering::Relaxed) {
-        if let Err(err) = capture_loop(
-            endpoint.clone(),
-            loopback,
-            device_id.clone(),
-            mixer.clone(),
-            stop.clone(),
-            paused.clone(),
-            level.clone(),
-            voice_tx.clone(),
-        ) {
-            if !stop.load(Ordering::Relaxed) {
-                warn!(
-                    "{} audio unavailable, retrying: {err:#}",
-                    if loopback { "system" } else { "microphone" }
-                );
-            }
+pub(super) fn capture_with_retry(context: CaptureContext) {
+    while !context.stop.load(Ordering::Relaxed) {
+        if let Err(err) = capture_loop(&context)
+            && !context.stop.load(Ordering::Relaxed)
+        {
+            warn!(
+                "{} audio unavailable, retrying: {err:#}",
+                if context.loopback {
+                    "system"
+                } else {
+                    "microphone"
+                }
+            );
         }
-        if let Some(level) = &level {
+        if let Some(level) = &context.level {
             level.store(0.0f32.to_bits(), Ordering::Relaxed);
         }
         for _ in 0..10 {
-            if stop.load(Ordering::Relaxed) {
+            if context.stop.load(Ordering::Relaxed) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -160,17 +227,16 @@ pub(super) fn capture_with_retry(
 /// (WASAPI loopback) instead of the default capture endpoint (mic).
 /// An explicit `device_id` opens that endpoint; missing/stale IDs fall
 /// back to the direction default so unplugging never fails a recording.
-fn capture_loop(
-    endpoint: Direction,
-    loopback: bool,
-    device_id: Option<String>,
-    mixer: Arc<Mutex<Mixer>>,
-    stop: Arc<AtomicBool>,
-    paused: Arc<AtomicBool>,
-    level: Option<SharedLevel>,
-    voice_tx: Option<Sender<Vec<StereoFrame>>>,
-) -> anyhow::Result<()> {
+fn capture_loop(context: &CaptureContext) -> anyhow::Result<()> {
     use anyhow::Context;
+    let endpoint = context.endpoint;
+    let loopback = context.loopback;
+    let device_id = &context.device_id;
+    let mixer = &context.mixer;
+    let stop = &context.stop;
+    let paused = &context.paused;
+    let level = &context.level;
+    let voice_queue = &context.voice_queue;
     // Every worker owns its COM apartment.
     let _ = wasapi::initialize_mta();
     let enumerator = DeviceEnumerator::new().context("no audio device enumerator")?;
@@ -294,14 +360,9 @@ fn capture_loop(
                 frames_total += converted.len() as u64;
                 if loopback {
                     mixer.lock().unwrap().push_sys(&converted);
-                } else if let Some(voice_tx) = &voice_tx {
-                    match voice_tx.try_send(converted) {
-                        Ok(()) => {}
-                        Err(TrySendError::Full(_)) => {
-                            // Never block the WASAPI thread. The media-clock
-                            // writer represents overload as silence.
-                        }
-                        Err(TrySendError::Disconnected(_)) => return Ok(()),
+                } else if let Some(voice_queue) = voice_queue {
+                    if !voice_queue.send_latest(converted) {
+                        return Ok(());
                     }
                 } else {
                     mixer.lock().unwrap().push_mic(&converted);
@@ -321,18 +382,22 @@ fn capture_loop(
     Ok(())
 }
 
-fn run_voice_processing(
+pub(super) fn run_voice_processing(
     input: Receiver<Vec<StereoFrame>>,
     mixer: Arc<Mutex<Mixer>>,
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     level: SharedLevel,
     mode: VoiceProcessing,
+    health: VoiceProcessingHealth,
 ) {
     let mut processor = VoiceProcessor::new(mode);
     let mut was_paused = false;
-    while !stop.load(Ordering::Relaxed) {
-        if paused.load(Ordering::Relaxed) {
+    let mut overload_generation = health.overload_generation();
+    let mut bypass_frames = 0usize;
+    loop {
+        let stopping = stop.load(Ordering::Acquire);
+        if paused.load(Ordering::Relaxed) && !stopping {
             while input.try_recv().is_ok() {}
             if !was_paused {
                 processor.reset();
@@ -348,16 +413,35 @@ fn run_voice_processing(
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
         };
-        let processed = processor.process(&chunk);
-        if processed.is_empty() {
-            continue;
+        let current_generation = health.overload_generation();
+        if current_generation != overload_generation {
+            overload_generation = current_generation;
+            bypass_frames = MIX_RATE as usize * 2;
+            processor.reset();
         }
-        let peak = processed
-            .iter()
-            .flat_map(|frame| frame.iter())
-            .fold(0.0f32, |value, sample| value.max(sample.abs()));
-        update_level(&level, peak);
-        mixer.lock().unwrap().push_mic(&processed);
+        let processed = if bypass_frames > 0 {
+            bypass_frames = bypass_frames.saturating_sub(chunk.len());
+            chunk
+        } else {
+            processor.process(&chunk)
+        };
+        deliver_processed(&mixer, &level, &processed);
+    }
+    if !paused.load(Ordering::Relaxed) && bypass_frames == 0 {
+        let tail = processor.finish();
+        deliver_processed(&mixer, &level, &tail);
     }
     level.store(0.0f32.to_bits(), Ordering::Relaxed);
+}
+
+fn deliver_processed(mixer: &Arc<Mutex<Mixer>>, level: &SharedLevel, frames: &[StereoFrame]) {
+    if frames.is_empty() {
+        return;
+    }
+    let peak = frames
+        .iter()
+        .flat_map(|frame| frame.iter())
+        .fold(0.0f32, |value, sample| value.max(sample.abs()));
+    update_level(level, peak);
+    mixer.lock().unwrap().push_mic(frames);
 }

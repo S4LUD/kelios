@@ -1,0 +1,261 @@
+use super::*;
+
+pub(super) fn RecordingControls() -> Element {
+    let mut status = use_signal(StatusInfo::default);
+    let mut busy = use_signal(|| false);
+    let mut menu_open = use_signal(String::new);
+    use_future(move || async move {
+        super::overlays::set_transparent_document_background();
+        loop {
+            if let Ok(info) = serde_wasm_bindgen::from_value::<StatusInfo>(
+                invoke("get_status", JsValue::UNDEFINED).await,
+            ) {
+                if info.recording && !status.read().recording {
+                    busy.set(false);
+                    menu_open.set(String::new());
+                }
+                status.set(info);
+            }
+            sleep_ms(80).await;
+        }
+    });
+    let current = status.read().clone();
+    let mic_active = current.mic_enabled && !current.mic_muted && current.mic_level > 0.002;
+    rsx! {
+        Stylesheets {}
+        div { class: "floating-recording-shell",
+            div { class: "floating-recording-pill", "data-tauri-drag-region": true,
+                onpointerenter: move |_| async move { set_cursor_suppressed(true).await; },
+                onpointerleave: move |_| async move { set_cursor_suppressed(false).await; },
+                div { class: "floating-recording-status", "data-tauri-drag-region": true, onmousedown: move |_| begin_controls_drag(menu_open), span { class: if current.paused { "recording-dot paused" } else { "recording-dot" } } span { class: "recording-time", "{fmt_duration(current.elapsed_ms)}" } }
+                div { class: "floating-split-control",
+                    IconControl { label: if current.mic_muted { "Unmute microphone" } else { "Mute microphone" }, class: if current.mic_muted { "mic muted" } else if mic_active { "mic active" } else { "mic" }, disabled: busy() || !current.recording || !current.mic_enabled, onclick: move |_| toggle_audio("set_recording_microphone_muted", !status.read().mic_muted, busy), if current.mic_muted || !current.mic_enabled { MicOff { size: 17, stroke_width: 2 } } else { Mic { size: 17, stroke_width: 2 } } }
+                    MenuChevron { label: "Choose microphone", active: menu_open.read().as_str() == "microphone", disabled: busy() || !current.recording || !current.mic_enabled, onclick: move |event: MouseEvent| toggle_menu(menu_open, "microphone", event.data().client_coordinates().x) }
+                }
+                div { class: "floating-split-control",
+                    IconControl { label: if current.camera_enabled { "Turn camera off" } else { "Turn camera on" }, class: if current.camera_enabled { "camera active" } else { "camera muted" }, disabled: busy() || !current.recording, onclick: move |_| toggle_camera(status, busy), if current.camera_enabled { Camera { size: 17, stroke_width: 2 } } else { CameraOff { size: 17, stroke_width: 2 } } }
+                    MenuChevron { label: "Camera background", active: menu_open.read().as_str() == "camera", disabled: busy() || !current.recording, onclick: move |event: MouseEvent| toggle_menu(menu_open, "camera", event.data().client_coordinates().x) }
+                }
+                IconControl { label: if current.annotation_active { "Finish drawing" } else { "Draw on screen" }, class: if current.annotation_active { "annotate active" } else if current.annotations_visible { "annotate visible" } else { "annotate" }, disabled: busy() || !current.recording, onclick: move |_| run_simple("toggle_annotation_mode", busy), Pencil { size: 17, stroke_width: 2 } }
+                button { class: "floating-control-button", disabled: busy() || !current.recording, onclick: move |_| toggle_pause(status, busy), if current.paused { "Resume" } else { "Pause" } }
+                button { class: "floating-control-button stop", disabled: busy() || !current.recording, onclick: move |_| run_simple("stop_recording", busy), "Stop" }
+            }
+        }
+    }
+}
+
+pub(super) fn CameraControlsMenu() -> Element {
+    let status = use_signal(StatusInfo::default);
+    let busy = use_signal(|| false);
+    use_future(move || poll_recording_status(status));
+    use_future(fit_recording_menu_to_content);
+    let current = status.read().clone();
+    rsx! {
+        Stylesheets {}
+        div { class: "floating-recording-menu-shell",
+            div { class: "floating-recording-menu floating-selection-menu",
+                span { class: "floating-menu-title", "Camera background" }
+                div { class: "floating-source-list",
+                    for (kind, label) in [("blur", "Blur"), ("color", "Color"), ("image", "Image")] {
+                        button {
+                            class: if current.camera_background == kind { "floating-source active" } else { "floating-source" },
+                            disabled: busy() || !current.recording,
+                            onclick: {
+                                let selected = current.camera_background.clone();
+                                move |_| set_camera_background_runtime(kind, selected.clone(), busy)
+                            },
+                            "{label}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn MicrophoneControlsMenu() -> Element {
+    let status = use_signal(StatusInfo::default);
+    let mut devices = use_signal(Vec::<AudioDevice>::new);
+    let busy = use_signal(|| false);
+    use_future(move || poll_recording_status(status));
+    use_future(move || async move {
+        if let Ok(response) = serde_wasm_bindgen::from_value::<AudioDeviceLists>(
+            invoke("list_audio_devices", JsValue::UNDEFINED).await,
+        ) {
+            devices.set(response.inputs);
+        }
+    });
+    use_effect(move || {
+        let _device_count = devices.read().len();
+        spawn(fit_recording_menu_to_content());
+    });
+    let current = status.read().clone();
+    rsx! {
+        Stylesheets {}
+        div { class: "floating-recording-menu-shell",
+            div { class: "floating-recording-menu floating-selection-menu",
+                span { class: "floating-menu-title", "Microphone" }
+                div { class: "floating-source-list",
+                    button { class: if current.mic_device.is_empty() { "floating-source active" } else { "floating-source" }, disabled: busy() || !current.recording || !current.mic_enabled, onclick: move |_| set_microphone_source(None, busy), "System default" }
+                    for device in devices.read().iter() {
+                        button { class: if current.mic_device == device.id { "floating-source active" } else { "floating-source" }, title: "{device.name}", disabled: busy() || !current.recording || !current.mic_enabled, onclick: { let id = device.id.clone(); move |_| set_microphone_source(Some(id.clone()), busy) }, "{device.name}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn fit_recording_menu_to_content() {
+    next_animation_frame().await;
+    next_animation_frame().await;
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return;
+    };
+    let Ok(Some(menu)) = document.query_selector(".floating-recording-menu") else {
+        return;
+    };
+    let height = menu.get_bounding_client_rect().height().ceil();
+    let Ok(args) = serde_wasm_bindgen::to_value(&RecordingMenuSizeArgs { height }) else {
+        return;
+    };
+    let _ = invoke("resize_recording_controls_menu", args).await;
+}
+
+async fn poll_recording_status(mut status: Signal<StatusInfo>) {
+    super::overlays::set_transparent_document_background();
+    loop {
+        if let Ok(info) = serde_wasm_bindgen::from_value::<StatusInfo>(
+            invoke("get_status", JsValue::UNDEFINED).await,
+        ) {
+            status.set(info);
+        }
+        sleep_ms(80).await;
+    }
+}
+
+#[component]
+fn IconControl(
+    label: String,
+    class: String,
+    disabled: bool,
+    onclick: EventHandler<MouseEvent>,
+    children: Element,
+) -> Element {
+    rsx! { button { class: "floating-control-button icon {class}", title: "{label}", aria_label: "{label}", disabled, onclick: move |event| onclick.call(event), {children} } }
+}
+
+#[component]
+fn MenuChevron(
+    label: String,
+    active: bool,
+    disabled: bool,
+    onclick: EventHandler<MouseEvent>,
+) -> Element {
+    rsx! { button { class: if active { "floating-menu-chevron active" } else { "floating-menu-chevron" }, title: "{label}", aria_label: "{label}", disabled, onclick: move |event| onclick.call(event), ChevronUp { size: 13, stroke_width: 2 } } }
+}
+
+async fn run_simple(command: &'static str, mut busy: Signal<bool>) {
+    if busy() {
+        return;
+    }
+    busy.set(true);
+    let _ = invoke(command, JsValue::UNDEFINED).await;
+    busy.set(false);
+}
+
+async fn toggle_pause(status: Signal<StatusInfo>, busy: Signal<bool>) {
+    run_simple(
+        if status.read().paused {
+            "resume_recording"
+        } else {
+            "pause_recording"
+        },
+        busy,
+    )
+    .await;
+}
+
+async fn toggle_audio(command: &'static str, muted: bool, mut busy: Signal<bool>) {
+    if busy() {
+        return;
+    }
+    busy.set(true);
+    let args = serde_wasm_bindgen::to_value(&RecordingMicMuteArgs { muted }).unwrap();
+    let _ = invoke(command, args).await;
+    busy.set(false);
+}
+
+async fn toggle_camera(status: Signal<StatusInfo>, mut busy: Signal<bool>) {
+    if busy() {
+        return;
+    }
+    busy.set(true);
+    let args = serde_wasm_bindgen::to_value(&RecordingToggleArgs {
+        enabled: !status.read().camera_enabled,
+    })
+    .unwrap();
+    let _ = invoke("set_recording_camera_enabled", args).await;
+    busy.set(false);
+}
+
+async fn set_camera_background_runtime(
+    kind: &'static str,
+    selected: String,
+    mut busy: Signal<bool>,
+) {
+    if busy() {
+        return;
+    }
+    busy.set(true);
+    let next = if selected == kind { "none" } else { kind };
+    if next == "image" {
+        let _ = invoke("choose_camera_background", JsValue::UNDEFINED).await;
+    } else {
+        let args = serde_wasm_bindgen::to_value(&CameraBackgroundArgs {
+            kind: String::from(next),
+            path: None,
+        })
+        .unwrap();
+        let _ = invoke("set_camera_background", args).await;
+    }
+    busy.set(false);
+}
+
+async fn set_microphone_source(device: Option<String>, mut busy: Signal<bool>) {
+    if busy() {
+        return;
+    }
+    busy.set(true);
+    let args = serde_wasm_bindgen::to_value(&DeviceArgs { device }).unwrap();
+    let _ = invoke("set_recording_microphone_device", args).await;
+    busy.set(false);
+}
+
+async fn toggle_menu(mut menu_open: Signal<String>, requested: &'static str, anchor_x: f64) {
+    let next = (menu_open.read().as_str() != requested).then(|| String::from(requested));
+    let args = serde_wasm_bindgen::to_value(&RecordingMenuArgs {
+        anchor_x: next.as_ref().map(|_| anchor_x),
+        menu: next.clone(),
+    })
+    .unwrap();
+    if serde_wasm_bindgen::from_value::<Ack>(invoke("set_recording_controls_menu", args).await)
+        .map(|response| response.ok)
+        .unwrap_or(false)
+    {
+        menu_open.set(next.unwrap_or_default());
+    }
+}
+
+async fn begin_controls_drag(mut menu_open: Signal<String>) {
+    if !menu_open.read().is_empty() {
+        let args = serde_wasm_bindgen::to_value(&RecordingMenuArgs {
+            menu: None,
+            anchor_x: None,
+        })
+        .unwrap();
+        let _ = invoke("set_recording_controls_menu", args).await;
+        menu_open.set(String::new());
+    }
+    let _ = invoke("start_recording_controls_drag", JsValue::UNDEFINED).await;
+}

@@ -52,16 +52,16 @@ pub fn export_editor_project(
     let duration = request.project.duration_seconds();
     control.progress_milli.store(10, Ordering::Release);
     let generated_assets = ExportWorkspace::new()?;
-    let (inputs, filter, video_label, audio_label) = build_export_graph(
-        &request.project,
-        &asset_map,
-        width,
-        height,
-        fps,
-        &generated_assets.path,
-        &control.cancel,
-        &control.progress_milli,
-    )?;
+    let (inputs, filter, video_label, audio_label) =
+        build_export_graph(super::editor_export_graph::ExportGraphContext {
+            project: &request.project,
+            assets: &asset_map,
+            size: (width, height),
+            fps,
+            generated_assets: &generated_assets.path,
+            cancel: &control.cancel,
+            progress_milli: &control.progress_milli,
+        })?;
     if control.cancel.load(Ordering::Acquire) {
         bail!("export canceled");
     }
@@ -167,6 +167,7 @@ pub fn export_editor_project(
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
@@ -447,23 +448,7 @@ fn publish_export(temporary: &Path, destination: &Path) -> Result<()> {
 }
 
 fn build_export_graph(
-    project: &ProjectManifest,
-    assets: &HashMap<String, PathBuf>,
-    width: u32,
-    height: u32,
-    fps: f64,
-    generated_assets: &Path,
-    cancel: &AtomicBool,
-    progress_milli: &AtomicU64,
+    context: super::editor_export_graph::ExportGraphContext<'_>,
 ) -> Result<(Vec<PathBuf>, String, String, Option<String>)> {
-    super::editor_export_graph::build_export_graph(
-        project,
-        assets,
-        width,
-        height,
-        fps,
-        generated_assets,
-        cancel,
-        progress_milli,
-    )
+    super::editor_export_graph::build_export_graph(context)
 }

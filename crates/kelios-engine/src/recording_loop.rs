@@ -187,16 +187,18 @@ pub(super) fn run_transform(
                 if let Some(cf) = prepared_cam.as_ref() {
                     let (px, py) = match feed.placement {
                         CameraPlacement::Corner(corner) => {
-                            pip_current = kelios_focus::resolve_pip_corner(
-                                src_w,
-                                src_h,
-                                focus,
-                                cf.width as f32,
-                                cf.height as f32,
-                                24.0,
-                                corner,
-                                pip_current,
-                            );
+                            pip_current =
+                                kelios_focus::resolve_pip_corner(kelios_focus::PipResolveInput {
+                                    source_size: kelios_focus::Vec2::new(src_w, src_h),
+                                    focus,
+                                    pip_size: kelios_focus::Vec2::new(
+                                        cf.width as f32,
+                                        cf.height as f32,
+                                    ),
+                                    margin: 24.0,
+                                    requested: corner,
+                                    current: pip_current,
+                                });
                             kelios_focus::pip_position(
                                 src_w,
                                 src_h,
@@ -279,28 +281,27 @@ pub(super) fn run_transform(
         // Monitoring is deliberately capped independently from recording.
         // This keeps binary IPC and canvas uploads bounded while displaying
         // the exact composited frame that is about to enter the encoder.
-        if let Some((preview, enabled)) = preview.as_ref() {
-            if enabled.load(Ordering::Acquire)
-                && (preview_sequence == 0 || now.saturating_sub(last_preview_ms) >= 83)
-            {
-                preview_sequence = preview_sequence.wrapping_add(1);
-                let annotated_preview;
-                let preview_source = if burn_annotations {
-                    &out
-                } else {
-                    annotated_preview = {
-                        let mut frame = out.clone();
-                        overlay_annotations(&mut frame, source.0, source.1, crop, &annotations);
-                        frame
-                    };
-                    &annotated_preview
+        if let Some((preview, enabled)) = preview.as_ref()
+            && enabled.load(Ordering::Acquire)
+            && (preview_sequence == 0 || now.saturating_sub(last_preview_ms) >= 83)
+        {
+            preview_sequence = preview_sequence.wrapping_add(1);
+            let annotated_preview;
+            let preview_source = if burn_annotations {
+                &out
+            } else {
+                annotated_preview = {
+                    let mut frame = out.clone();
+                    overlay_annotations(&mut frame, source.0, source.1, crop, &annotations);
+                    frame
                 };
-                if let Some(frame) =
-                    make_recording_preview(preview_source, source.0, source.1, preview_sequence)
-                {
-                    *preview.lock().unwrap_or_else(|value| value.into_inner()) = Some(frame);
-                    last_preview_ms = now;
-                }
+                &annotated_preview
+            };
+            if let Some(frame) =
+                make_recording_preview(preview_source, source.0, source.1, preview_sequence)
+            {
+                *preview.lock().unwrap_or_else(|value| value.into_inner()) = Some(frame);
+                last_preview_ms = now;
             }
         }
         for slot in 0..emit_count {

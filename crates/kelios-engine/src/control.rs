@@ -91,6 +91,7 @@ pub struct EngineHandle {
     pub(super) audio_mic_enabled: bool,
     pub(super) audio_mic_device: Option<String>,
     pub(super) voice_processing: kelios_audio::VoiceProcessing,
+    pub(super) voice_processing_health: kelios_audio::VoiceProcessingHealth,
     pub(super) mic_stop: Option<Arc<AtomicBool>>,
     pub(super) mic_joins: Vec<JoinHandle<()>>,
     pub(super) audio_system_enabled: bool,
@@ -177,6 +178,11 @@ impl EngineHandle {
             .as_ref()
             .and_then(|encoder| encoder.failure())
             .or_else(|| self.pipeline_failure.lock().unwrap().clone())
+            .or_else(|| self.voice_processing_health.failure())
+    }
+
+    pub fn warning(&self) -> Option<String> {
+        self.voice_processing_health.take_warning()
     }
 
     pub fn is_paused(&self) -> bool {
@@ -234,14 +240,16 @@ impl EngineHandle {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clear_mic_queued();
         let source_stop = Arc::new(AtomicBool::new(false));
-        self.mic_joins = kelios_audio::spawn_microphone_capture(
+        let capture = kelios_audio::spawn_microphone_capture(
             device.clone(),
             mixer,
             source_stop.clone(),
             self.paused.clone(),
             self.mic_level.clone(),
             self.voice_processing,
-        );
+        )?;
+        self.mic_joins = capture.joins;
+        self.voice_processing_health = capture.health;
         self.mic_stop = Some(source_stop);
         self.audio_mic_device = device;
         Ok(true)
@@ -299,18 +307,20 @@ impl EngineHandle {
     /// channel → transform drains and drops the encode channel → encoder
     /// finalizes the MKV and remuxes.
     pub fn stop(mut self) -> Result<RecordingOutput> {
-        self.stop.store(true, Ordering::Relaxed);
+        // Stop and drain microphone capture before stopping the clock-paced
+        // writer, so queued and partial RNNoise frames reach the final file.
         if let Some(stop) = self.mic_stop.take() {
             stop.store(true, Ordering::Release);
         }
+        for join in self.mic_joins.drain(..) {
+            let _ = join.join();
+        }
+        self.stop.store(true, Ordering::Relaxed);
         if let Some(toggles) = self.toggles.take() {
             toggles.stop();
         }
         let capture_error = self.capture.take().and_then(|capture| capture.stop().err());
         for join in self.joins.drain(..) {
-            let _ = join.join();
-        }
-        for join in self.mic_joins.drain(..) {
             let _ = join.join();
         }
         let pipeline_error = self

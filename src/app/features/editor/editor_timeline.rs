@@ -1,0 +1,459 @@
+use super::editor_timeline_support::*;
+use super::editor_timeline_tracks::TimelineTracks;
+use super::*;
+
+#[component]
+pub(super) fn TimelineView(
+    project: ProjectManifest,
+    asset_paths: Vec<EditorAssetPath>,
+    selected_clip: String,
+    on_select: EventHandler<String>,
+    playing: Signal<bool>,
+    playhead_seconds: Signal<f64>,
+    session: Signal<Option<EditorSessionInfo>>,
+    busy: Signal<bool>,
+    error: Signal<String>,
+    can_undo: Signal<bool>,
+    can_redo: Signal<bool>,
+    selected_clip_signal: Signal<String>,
+    on_notice: EventHandler<String>,
+) -> Element {
+    let playing = playing;
+    let playhead_seconds = playhead_seconds;
+    let mut scrubbing = use_signal(|| false);
+    let mut resume_after_scrub = use_signal(|| false);
+    let dragging_clip = use_signal(|| None::<TimelineClipDrag>);
+    let zoom_index = use_signal(|| 0usize);
+    let timeline_scroll_left = use_signal(|| 0.0f64);
+    let timeline_viewport_width = use_signal(|| 820.0f64);
+    let timeline_scroll_width = use_signal(|| 820.0f64);
+    use_future(move || async move {
+        next_animation_frame().await;
+        sync_editor_timeline_scroll_metrics(
+            timeline_scroll_left,
+            timeline_viewport_width,
+            timeline_scroll_width,
+        );
+    });
+    let ticks_per_second = project.timebase.ticks_per_second;
+    let frame_rate_numerator = project.frame_rate.numerator;
+    let frame_rate_denominator = project.frame_rate.denominator;
+    let duration = project.duration_ticks.max(1);
+    let duration_seconds = duration as f64 / f64::from(ticks_per_second.max(1));
+    let current_seconds = playhead_seconds().clamp(0.0, duration_seconds);
+    let playhead_percent = if duration_seconds > 0.0 {
+        current_seconds * 100.0 / duration_seconds
+    } else {
+        0.0
+    };
+    let snapped_playhead_seconds = snap_timeline_seconds(
+        current_seconds,
+        duration_seconds,
+        frame_rate_numerator,
+        frame_rate_denominator,
+    );
+    let snapped_playhead_ticks = (snapped_playhead_seconds * f64::from(ticks_per_second.max(1)))
+        .round()
+        .clamp(0.0, duration as f64) as u64;
+    let split_target = project
+        .tracks
+        .iter()
+        .flat_map(|track| track.clips.iter())
+        .find(|clip| clip.id == selected_clip);
+    let can_split = split_target.is_some_and(|clip| {
+        snapped_playhead_ticks > clip.timeline_start_ticks
+            && snapped_playhead_ticks
+                < clip
+                    .timeline_start_ticks
+                    .saturating_add(clip.duration_ticks)
+    });
+    let split_clip_id = split_target.map(|clip| clip.id.clone()).unwrap_or_default();
+    let can_delete_selected = project
+        .tracks
+        .iter()
+        .any(|track| track.clips.iter().any(|clip| clip.id == selected_clip));
+    let delete_clip_id = selected_clip.clone();
+    let drag_snapshot = dragging_clip.read().clone();
+    let drag_positions = timeline_drag_positions(&project, drag_snapshot.as_ref());
+    let zoom = TIMELINE_ZOOM_LEVELS[zoom_index().min(TIMELINE_ZOOM_LEVELS.len() - 1)];
+    let timeline_width_percent = zoom * 100.0;
+    let viewport_pixels = timeline_viewport_width().max(320.0);
+    // The fixed track rails (52px + 44px) and the grid's 12px side padding.
+    const TIMELINE_FIXED_RAILS: f64 = 120.0;
+    let content_viewport_pixels = (viewport_pixels - TIMELINE_FIXED_RAILS).max(1.0);
+    let content_pixels =
+        (timeline_scroll_width() - TIMELINE_FIXED_RAILS).max(content_viewport_pixels * zoom);
+    let visible_start_seconds =
+        (timeline_scroll_left() / content_pixels * duration_seconds).clamp(0.0, duration_seconds);
+    let visible_end_seconds = ((timeline_scroll_left() + content_viewport_pixels) / content_pixels
+        * duration_seconds)
+        .clamp(visible_start_seconds, duration_seconds);
+    let ruler_interval = nice_timeline_interval(duration_seconds * 90.0 / content_pixels);
+    let first_tick = ((visible_start_seconds / ruler_interval).floor() as i64 - 1).max(0) as u64;
+    let last_tick = ((visible_end_seconds / ruler_interval).ceil() as u64 + 1)
+        .min((duration_seconds / ruler_interval).ceil() as u64);
+    let show_milliseconds = ruler_interval < 1.0;
+    let mut ruler_ticks = Vec::with_capacity((last_tick.saturating_sub(first_tick) + 1) as usize);
+    for tick in first_tick..=last_tick {
+        let seconds = (tick as f64 * ruler_interval).min(duration_seconds);
+        let left = seconds * 100.0 / duration_seconds.max(f64::EPSILON);
+        let class = if left <= f64::EPSILON {
+            "timeline-ruler-tick start"
+        } else if left >= 100.0 - f64::EPSILON {
+            "timeline-ruler-tick end"
+        } else {
+            "timeline-ruler-tick"
+        };
+        ruler_ticks.push((
+            tick,
+            left,
+            fmt_timeline_time(seconds, show_milliseconds),
+            class,
+        ));
+    }
+    // A non-integral duration creates a final exact-duration label shortly
+    // after the last regular tick. At low zoom, keep the useful end label and
+    // remove its neighbour when the two labels cannot fit without overlap.
+    if ruler_ticks.len() >= 2 {
+        let minimum_end_label_gap = 76.0 * 100.0 / content_pixels.max(1.0);
+        let last_index = ruler_ticks.len() - 1;
+        if ruler_ticks[last_index].1 - ruler_ticks[last_index - 1].1 < minimum_end_label_gap {
+            ruler_ticks.remove(last_index - 1);
+        }
+    }
+    let ruler_step_percent = ruler_interval * 100.0 / duration_seconds.max(f64::EPSILON);
+    let timeline_natural_height = (110usize + project.tracks.len() * 48).clamp(238, 330);
+
+    rsx! {
+        section { class: "editor-timeline",
+            id: "editor-timeline",
+            style: "--playhead-position: {playhead_percent:.5}%; --timeline-natural-height: {timeline_natural_height}px;",
+            div { class: "panel-heading timeline-heading",
+                div { class: "timeline-toolbar-group timeline-toolbar-start",
+                    button {
+                        class: "timeline-tool-button",
+                        title: "Undo",
+                        aria_label: "Undo last edit",
+                        disabled: busy() || !can_undo(),
+                        onclick: move |_| submit_editor_history_action(
+                            "undo_editor_edit", session, busy, error, can_undo, can_redo,
+                            selected_clip_signal,
+                        ),
+                        Undo2 { size: 17, stroke_width: 2 }
+                    }
+                    button {
+                        class: "timeline-tool-button",
+                        title: "Redo",
+                        aria_label: "Redo last undone edit",
+                        disabled: busy() || !can_redo(),
+                        onclick: move |_| submit_editor_history_action(
+                            "redo_editor_edit", session, busy, error, can_undo, can_redo,
+                            selected_clip_signal,
+                        ),
+                        Redo2 { size: 17, stroke_width: 2 }
+                    }
+                    button {
+                        class: "timeline-tool-button",
+                        title: if selected_clip.is_empty() {
+                            "Select a clip to split"
+                        } else if !can_split {
+                            "Move the playhead inside the selected clip"
+                        } else {
+                            "Split selected clip at playhead"
+                        },
+                        aria_label: "Split selected clip at playhead",
+                        disabled: busy() || !can_split,
+                        onclick: move |_| {
+                            let mut playing = playing;
+                            playing.set(false);
+                            if let Some(media) = editor_preview_media() {
+                                let _ = media.pause();
+                            }
+                            seek_editor_media_to_timeline(snapped_playhead_seconds, false);
+                            submit_editor_edit(
+                                EditOperation::Split {
+                                    clip_id: split_clip_id.clone(),
+                                    timeline_ticks: snapped_playhead_ticks,
+                                },
+                                session, busy, error, can_undo, can_redo,
+                            );
+                        },
+                        Scissors { size: 17, stroke_width: 2 }
+                    }
+                }
+                div { class: "editor-preview-transport", aria_label: "Preview playback controls",
+                    button {
+                        class: "editor-transport-button",
+                        title: "Back 10 seconds",
+                        aria_label: "Back 10 seconds",
+                        onclick: move |_| seek_editor_preview(
+                            -10.0, duration_seconds, playhead_seconds, playing,
+                        ),
+                        Rewind { size: 18, stroke_width: 2 }
+                    }
+                    button {
+                        class: "editor-transport-button editor-transport-play",
+                        title: if playing() { "Pause" } else { "Play" },
+                        aria_label: if playing() { "Pause preview" } else { "Play preview" },
+                        onclick: move |_| toggle_editor_preview(playing, playhead_seconds),
+                        if playing() {
+                            Pause { class: "editor-pause-icon", size: 20, stroke_width: 2 }
+                        } else {
+                            Play { class: "editor-play-icon", size: 20, stroke_width: 2 }
+                        }
+                    }
+                    button {
+                        class: "editor-transport-button",
+                        title: "Forward 10 seconds",
+                        aria_label: "Forward 10 seconds",
+                        onclick: move |_| seek_editor_preview(
+                            10.0, duration_seconds, playhead_seconds, playing,
+                        ),
+                        FastForward { size: 18, stroke_width: 2 }
+                    }
+                }
+                div { class: "timeline-toolbar-group timeline-toolbar-end",
+                    span { class: "timeline-duration",
+                        {format!(
+                            "{} / {}",
+                            fmt_timeline_time(current_seconds, show_milliseconds),
+                            fmt_timeline_time(duration_seconds, show_milliseconds)
+                        )}
+                    }
+                    div { class: "timeline-zoom-control", aria_label: "Timeline zoom",
+                        button {
+                            class: "timeline-tool-button",
+                            title: "Zoom out timeline",
+                            aria_label: "Zoom out timeline",
+                            disabled: zoom_index() == 0,
+                            onclick: move |_| set_editor_timeline_zoom(
+                                zoom_index,
+                                zoom_index().saturating_sub(1),
+                                playhead_percent / 100.0,
+                                timeline_scroll_left,
+                                timeline_viewport_width,
+                                timeline_scroll_width,
+                            ),
+                            Minus { size: 16, stroke_width: 2 }
+                        }
+                        button {
+                            class: "timeline-zoom-value",
+                            title: "Fit timeline to window",
+                            aria_label: "Fit timeline to window",
+                            onclick: move |_| set_editor_timeline_zoom(
+                                zoom_index,
+                                0,
+                                playhead_percent / 100.0,
+                                timeline_scroll_left,
+                                timeline_viewport_width,
+                                timeline_scroll_width,
+                            ),
+                            {format!("{zoom:.0}×")}
+                        }
+                        button {
+                            class: "timeline-tool-button",
+                            title: "Zoom in timeline",
+                            aria_label: "Zoom in timeline",
+                            disabled: zoom_index() + 1 >= TIMELINE_ZOOM_LEVELS.len(),
+                            onclick: move |_| set_editor_timeline_zoom(
+                                zoom_index,
+                                (zoom_index() + 1).min(TIMELINE_ZOOM_LEVELS.len() - 1),
+                                playhead_percent / 100.0,
+                                timeline_scroll_left,
+                                timeline_viewport_width,
+                                timeline_scroll_width,
+                            ),
+                            Plus { size: 16, stroke_width: 2 }
+                        }
+                    }
+                    button {
+                        class: "timeline-tool-button",
+                        title: if selected_clip.is_empty() {
+                            "Select a clip to delete"
+                        } else {
+                            "Delete selected clip"
+                        },
+                        aria_label: "Delete selected clip",
+                        disabled: busy() || !can_delete_selected,
+                        onclick: move |_| {
+                            if delete_clip_id.is_empty() {
+                                return;
+                            }
+                            submit_editor_edit(
+                                EditOperation::DeleteClip {
+                                    clip_id: delete_clip_id.clone(),
+                                },
+                                session, busy, error, can_undo, can_redo,
+                            );
+                            let mut selected_clip_signal = selected_clip_signal;
+                            selected_clip_signal.set(String::new());
+                        },
+                        Trash { size: 17, stroke_width: 2 }
+                    }
+                    button {
+                        class: "timeline-tool-button",
+                        title: "Expand timeline — Work in progress",
+                        aria_label: "Expand timeline — Work in progress",
+                        onclick: {
+                            let on_notice = on_notice;
+                            move |_| on_notice.call(String::from(
+                                "Expand timeline is a work in progress and is not available yet."
+                            ))
+                        },
+                        Maximize2 { size: 17, stroke_width: 2 }
+                    }
+                    button {
+                        class: "timeline-tool-button",
+                        title: "More timeline actions — Work in progress",
+                        aria_label: "More timeline actions — Work in progress",
+                        onclick: {
+                            let on_notice = on_notice;
+                            move |_| on_notice.call(String::from(
+                                "More timeline actions are a work in progress and are not available yet."
+                            ))
+                        },
+                        Ellipsis { size: 18, stroke_width: 2 }
+                    }
+                }
+            }
+            div {
+                id: "editor-timeline-scroll",
+                class: "timeline-scroll",
+                onscroll: move |_| sync_editor_timeline_scroll_metrics(
+                    timeline_scroll_left,
+                    timeline_viewport_width,
+                    timeline_scroll_width,
+                ),
+                div {
+                    class: "timeline-grid",
+                    style: "width: {timeline_width_percent:.0}%;",
+                    div { class: "timeline-ruler-label" }
+                    div {
+                        id: "editor-timeline-ruler",
+                        class: if scrubbing() { "timeline-ruler scrubbing" } else { "timeline-ruler" },
+                        style: "--timeline-ruler-step: {ruler_step_percent:.8}%;",
+                        onpointerdown: move |event| {
+                            event.prevent_default();
+                            let Some(fraction) = editor_timeline_pointer_fraction(
+                                event.data().element_coordinates().x,
+                            ) else {
+                                return;
+                            };
+                            let snapped_seconds = snap_timeline_seconds(
+                                duration_seconds * fraction,
+                                duration_seconds,
+                                frame_rate_numerator,
+                                frame_rate_denominator,
+                            );
+                            let fraction = snapped_seconds / duration_seconds.max(f64::EPSILON);
+                            if let Some(media) = editor_preview_media() {
+                                if let Some(ruler) = editor_timeline_ruler() {
+                                    let _ = ruler.set_pointer_capture(event.data().pointer_id());
+                                }
+                                let should_resume = !media.paused();
+                                resume_after_scrub.set(should_resume);
+                                if should_resume {
+                                    let mut playing = playing;
+                                    playing.set(false);
+                                    let _ = media.pause();
+                                }
+                                scrubbing.set(true);
+                                seek_editor_preview_to_fraction(
+                                    fraction, duration_seconds, playhead_seconds, false,
+                                );
+                            }
+                        },
+                        onpointermove: move |event| {
+                            if scrubbing()
+                                && let Some(fraction) = editor_timeline_pointer_fraction(
+                                    event.data().element_coordinates().x,
+                                )
+                            {
+                                event.prevent_default();
+                                let snapped_seconds = snap_timeline_seconds(
+                                    duration_seconds * fraction,
+                                    duration_seconds,
+                                    frame_rate_numerator,
+                                    frame_rate_denominator,
+                                );
+                                let fraction = snapped_seconds
+                                    / duration_seconds.max(f64::EPSILON);
+                                seek_editor_preview_to_fraction(
+                                    fraction, duration_seconds, playhead_seconds, false,
+                                );
+                            }
+                        },
+                        onpointerup: move |event| {
+                            if scrubbing()
+                                && let Some(fraction) = editor_timeline_pointer_fraction(
+                                    event.data().element_coordinates().x,
+                                )
+                            {
+                                let snapped_seconds = snap_timeline_seconds(
+                                    duration_seconds * fraction,
+                                    duration_seconds,
+                                    frame_rate_numerator,
+                                    frame_rate_denominator,
+                                );
+                                let fraction = snapped_seconds / duration_seconds.max(f64::EPSILON);
+                                seek_editor_preview_to_fraction(
+                                    fraction, duration_seconds, playhead_seconds, false,
+                                );
+                            }
+                            finish_editor_scrub(
+                                scrubbing,
+                                resume_after_scrub,
+                                Some(event.data().pointer_id()),
+                            );
+                        },
+                        onpointercancel: move |event| finish_editor_scrub(
+                            scrubbing,
+                            resume_after_scrub,
+                            Some(event.data().pointer_id()),
+                        ),
+                        onlostpointercapture: move |_| finish_editor_scrub(
+                            scrubbing,
+                            resume_after_scrub,
+                            None,
+                        ),
+                        for (tick, left, label, tick_class) in ruler_ticks {
+                            span {
+                                class: "{tick_class}",
+                                key: "tick-{tick}",
+                                style: "left: {left:.8}%;",
+                                "{label}"
+                            }
+                        }
+                        span {
+                            class: "timeline-playhead-marker",
+                            aria_hidden: "true"
+                        }
+                    }
+                    div { class: "timeline-ruler-add-spacer" }
+                    TimelineTracks {
+                        project: project.clone(),
+                        asset_paths: asset_paths.clone(),
+                        selected_clip: selected_clip.clone(),
+                        on_select,
+                        busy,
+                        session,
+                        error,
+                        can_undo,
+                        can_redo,
+                        playing,
+                        playhead_seconds,
+                        dragging_clip,
+                        drag_snapshot: drag_snapshot.clone(),
+                        drag_positions: drag_positions.clone(),
+                        duration,
+                        ticks_per_second,
+                        duration_seconds,
+                        frame_rate_numerator,
+                        frame_rate_denominator,
+                        on_notice,
+                    }
+                }
+            }
+        }
+    }
+}

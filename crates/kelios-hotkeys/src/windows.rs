@@ -152,7 +152,7 @@ fn pump_hotkeys(presets: &[Preset], events_tx: Sender<HotkeyEvent>, stop: Arc<At
             break;
         }
         if msg.message == WM_HOTKEY {
-            let index = msg.wParam.0 as usize;
+            let index = msg.wParam.0;
             if index < presets.len() {
                 let _ = events_tx.send(HotkeyEvent {
                     preset_index: index,

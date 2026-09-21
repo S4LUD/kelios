@@ -20,6 +20,8 @@ pub(super) struct VoiceProcessor {
     mode: VoiceProcessing,
     denoiser: Option<Box<nnnoiseless::DenoiseState<'static>>>,
     input: VecDeque<f32>,
+    input_frame: Vec<f32>,
+    clean_frame: Vec<f32>,
     primed: bool,
     level_gain: f32,
     high_pass_input: f32,
@@ -35,6 +37,8 @@ impl VoiceProcessor {
             mode,
             denoiser: (mode != VoiceProcessing::Off).then(nnnoiseless::DenoiseState::new),
             input: VecDeque::with_capacity(nnnoiseless::DenoiseState::FRAME_SIZE * 2),
+            input_frame: Vec::with_capacity(nnnoiseless::DenoiseState::FRAME_SIZE),
+            clean_frame: vec![0.0; nnnoiseless::DenoiseState::FRAME_SIZE],
             primed: false,
             level_gain: 1.0,
             high_pass_input: 0.0,
@@ -57,34 +61,55 @@ impl VoiceProcessor {
         let frame_size = nnnoiseless::DenoiseState::FRAME_SIZE;
         let mut output = Vec::with_capacity(frames.len());
         while self.input.len() >= frame_size {
-            let input = self
-                .input
-                .drain(..frame_size)
-                .map(|sample| sample * 32_768.0)
-                .collect::<Vec<_>>();
-            let mut clean = vec![0.0f32; frame_size];
-            let vad = self
-                .denoiser
-                .as_mut()
-                .expect("enabled voice processing has a denoiser")
-                .process_frame(&mut clean, &input);
-            for sample in &mut clean {
-                *sample = (*sample / 32_768.0).clamp(-1.0, 1.0);
-            }
-            // RNNoise's first synthesized frame has no preceding context.
-            // Replace that warm-up artifact with equal-duration silence so
-            // the media timeline never becomes shorter.
-            if !self.primed {
-                clean.fill(0.0);
-                self.primed = true;
-            }
-            self.apply_leveling(&mut clean, vad);
-            if self.mode == VoiceProcessing::Studio {
-                self.apply_studio_enhancement(&mut clean);
-            }
-            output.extend(clean.into_iter().map(|sample| [sample, sample]));
+            self.process_frame_into(frame_size, &mut output);
         }
         output
+    }
+
+    /// Flushes a final partial RNNoise frame without extending media time.
+    pub(super) fn finish(&mut self) -> Vec<StereoFrame> {
+        if self.mode == VoiceProcessing::Off || self.input.is_empty() {
+            return Vec::new();
+        }
+        let pending = self.input.len();
+        self.input
+            .resize(nnnoiseless::DenoiseState::FRAME_SIZE, 0.0);
+        let mut output = Vec::with_capacity(pending);
+        self.process_frame_into(pending, &mut output);
+        output
+    }
+
+    fn process_frame_into(&mut self, emitted: usize, output: &mut Vec<StereoFrame>) {
+        let frame_size = nnnoiseless::DenoiseState::FRAME_SIZE;
+        self.input_frame.clear();
+        self.input_frame.extend(
+            self.input
+                .drain(..frame_size)
+                .map(|sample| sample * 32_768.0),
+        );
+        self.clean_frame.fill(0.0);
+        let vad = self
+            .denoiser
+            .as_mut()
+            .expect("enabled voice processing has a denoiser")
+            .process_frame(&mut self.clean_frame, &self.input_frame);
+        let mut clean = std::mem::take(&mut self.clean_frame);
+        for sample in &mut clean {
+            *sample = (*sample / 32_768.0).clamp(-1.0, 1.0);
+        }
+        // RNNoise's first synthesized frame has no preceding context.
+        // Replace that warm-up artifact with equal-duration silence so
+        // the media timeline never becomes shorter.
+        if !self.primed {
+            clean.fill(0.0);
+            self.primed = true;
+        }
+        self.apply_leveling(&mut clean, vad);
+        if self.mode == VoiceProcessing::Studio {
+            self.apply_studio_enhancement(&mut clean);
+        }
+        output.extend(clean.iter().take(emitted).map(|sample| [*sample, *sample]));
+        self.clean_frame = clean;
     }
 
     fn apply_leveling(&mut self, samples: &mut [f32], vad: f32) {

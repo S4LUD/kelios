@@ -9,7 +9,7 @@ fn yuy2_mid_gray_maps_to_gray() {
     }
     let out = yuy2_to_bgra(&raw, 4, 2, 8).unwrap();
     assert_eq!(out.len(), 4 * 2 * 4);
-    for px in out.chunks_exact(4) {
+    for px in out.as_chunks::<4>().0 {
         assert!((px[0] as i16 - 128).abs() <= 2, "b={}", px[0]);
         assert!((px[1] as i16 - 128).abs() <= 2, "g={}", px[1]);
         assert!((px[2] as i16 - 128).abs() <= 2, "r={}", px[2]);
@@ -67,7 +67,7 @@ fn nv12_gray_and_extremes() {
     let raw = [126u8, 126, 126, 126, 128, 128];
     let out = nv12_to_bgra(&raw, 2, 2, 2).unwrap();
     assert_eq!(out.len(), 2 * 2 * 4);
-    for px in out.chunks_exact(4) {
+    for px in out.as_chunks::<4>().0 {
         assert!((px[0] as i16 - 128).abs() <= 2, "b={}", px[0]);
         assert_eq!(px[3], 255);
     }

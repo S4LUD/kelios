@@ -20,6 +20,8 @@ use cpal::{
 use screencapturekit::prelude::*;
 use tracing::{info, warn};
 
+use crate::{MicrophoneCapture, VoiceProcessingHealth};
+
 mod capture;
 mod devices;
 mod dsp;

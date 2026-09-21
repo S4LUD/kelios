@@ -108,8 +108,8 @@ pub fn summarize_float_wav<R: Read + Seek>(
         remaining -= aligned as u64;
         let mut minimum = 1.0f32;
         let mut maximum = -1.0f32;
-        for sample in buffer[..aligned].chunks_exact(4) {
-            let value = f32::from_le_bytes(sample.try_into().unwrap());
+        for sample in buffer[..aligned].as_chunks::<4>().0 {
+            let value = f32::from_le_bytes(*sample);
             if value.is_finite() {
                 minimum = minimum.min(value);
                 maximum = maximum.max(value);

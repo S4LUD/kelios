@@ -237,16 +237,16 @@ pub fn spawn_system_meter(device_id: Option<String>) -> anyhow::Result<MicMeterH
     let join = std::thread::Builder::new()
         .name("kelios-system-meter".into())
         .spawn(move || {
-            capture_with_retry(
-                Direction::Render,
-                true,
+            capture_with_retry(CaptureContext {
+                endpoint: Direction::Render,
+                loopback: true,
                 device_id,
-                Arc::new(Mutex::new(Mixer::new(true, false))),
-                worker_stop,
-                Arc::new(AtomicBool::new(false)),
-                Some(worker_level),
-                None,
-            );
+                mixer: Arc::new(Mutex::new(Mixer::new(true, false))),
+                stop: worker_stop,
+                paused: Arc::new(AtomicBool::new(false)),
+                level: Some(worker_level),
+                voice_queue: None,
+            });
         })
         .context("failed to spawn system audio meter thread")?;
 

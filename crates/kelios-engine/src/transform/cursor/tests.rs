@@ -4,44 +4,56 @@ fn gray_frame(w: u32, h: u32) -> Vec<u8> {
     vec![0x80; (w * h * 4) as usize]
 }
 
-fn is_white(px: &[u8]) -> bool {
-    px[0] > 200 && px[1] > 200 && px[2] > 200
+fn changed_pixels(frame: &[u8]) -> usize {
+    frame
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|pixel| **pixel != [0x80, 0x80, 0x80, 0x80])
+        .count()
 }
 
 #[test]
-fn draws_white_body_near_tip() {
+fn every_visible_cursor_sprite_draws() {
     let (w, h) = (320, 200);
-    let mut frame = gray_frame(w, h);
-    overlay_cursor(&mut frame, w, h, 50.0, 60.0, 1.0, 1.0, CursorKind::Arrow);
-    // Interior sample ≈ polygon centroid scaled by cover factor.
-    let s = 1.0 * CURSOR_COVER;
-    let ix = (50.0 + 8.4 * s) as u32;
-    let iy = (60.0 + 20.0 * s) as u32;
-    let idx = ((iy * w + ix) * 4) as usize;
-    assert!(is_white(&frame[idx..idx + 4]), "cursor body not drawn");
+    for kind in [
+        CursorKind::Arrow,
+        CursorKind::Hand,
+        CursorKind::Grabbing,
+        CursorKind::IBeam,
+    ] {
+        let mut frame = gray_frame(w, h);
+        overlay_cursor(&mut frame, w, h, 100.0, 60.0, 1.0, 1.0, kind);
+        assert!(changed_pixels(&frame) > 0, "{kind:?} cursor not drawn");
+    }
 }
 
 #[test]
-fn hand_draws_white_palm() {
-    let (w, h) = (320, 200);
-    let mut frame = gray_frame(w, h);
-    overlay_cursor(&mut frame, w, h, 100.0, 60.0, 1.0, 1.0, CursorKind::Hand);
-    // Palm interior: local (-1, 16) sits inside the hand polygon.
-    let s = 1.0 * CURSOR_COVER;
-    let ix = (100.0 - 1.0 * s) as u32;
-    let iy = (60.0 + 16.0 * s) as u32;
-    let idx = ((iy * w + ix) * 4) as usize;
-    assert!(is_white(&frame[idx..idx + 4]), "hand body not drawn");
-}
+fn every_cursor_sprite_has_light_detail_and_a_dark_edge() {
+    for (name, sprite) in [
+        ("arrow", CURSOR_ARROW),
+        ("hand", CURSOR_HAND),
+        ("grabbing", CURSOR_GRABBING),
+        ("ibeam", CURSOR_IBEAM),
+    ] {
+        let mut light_pixels = 0;
+        let mut dark_pixels = 0;
 
-#[test]
-fn ibeam_draws_white_stem() {
-    let (w, h) = (320, 200);
-    let mut frame = gray_frame(w, h);
-    overlay_cursor(&mut frame, w, h, 100.0, 60.0, 1.0, 1.0, CursorKind::IBeam);
-    // Stem center (the hotspot) must be lit.
-    let idx = ((60 * w + 100) * 4) as usize;
-    assert!(is_white(&frame[idx..idx + 4]), "ibeam stem not drawn");
+        for pixel in sprite.as_chunks::<4>().0 {
+            if pixel[3] < 192 {
+                continue;
+            }
+            if pixel[..3].iter().all(|channel| *channel >= 180) {
+                light_pixels += 1;
+            }
+            if pixel[..3].iter().all(|channel| *channel <= 64) {
+                dark_pixels += 1;
+            }
+        }
+
+        assert!(light_pixels > 0, "{name} cursor has no light detail");
+        assert!(dark_pixels > 0, "{name} cursor has no dark edge");
+    }
 }
 
 #[test]
@@ -67,10 +79,7 @@ fn cursor_grows_with_zoom() {
             1.0,
             CursorKind::Arrow,
         );
-        frame
-            .chunks_exact(4)
-            .filter(|px| is_white(px) || (px[0] < 0x40 && px[1] < 0x40 && px[2] < 0x40))
-            .count()
+        changed_pixels(&frame)
     };
     let small = count(1.0);
     let big = count(4.0);
@@ -96,10 +105,7 @@ fn cursor_preserves_apparent_size_on_retina_frames() {
             pixel_scale,
             CursorKind::Arrow,
         );
-        frame
-            .chunks_exact(4)
-            .filter(|px| is_white(px) || (px[0] < 0x40 && px[1] < 0x40 && px[2] < 0x40))
-            .count()
+        changed_pixels(&frame)
     };
     let standard = count(1.0);
     let retina = count(2.0);
@@ -261,7 +267,9 @@ fn ripple_expands_over_time() {
         let mut frame = gray_frame(w, h);
         overlay_ripple(&mut frame, w, h, 160.0, 100.0, p);
         frame
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|px| px[0] != 0x80 || px[1] != 0x80 || px[2] != 0x80)
             .count()
     };

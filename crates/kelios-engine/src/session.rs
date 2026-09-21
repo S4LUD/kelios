@@ -197,6 +197,7 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
     let mut recording_mixer = None;
     let mut mic_stop = None;
     let mut mic_joins = Vec::new();
+    let mut voice_processing_health = kelios_audio::VoiceProcessingHealth::default();
     let audio_pcm: Option<PathBuf> = if config.audio_mic || config.audio_system {
         let mut audio_mixer = kelios_audio::Mixer::new(config.audio_system, config.audio_mic);
         audio_mixer.set_input_gains(config.audio_system_gain, config.audio_mic_gain);
@@ -218,14 +219,16 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
         ));
         if config.audio_mic {
             let source_stop = Arc::new(AtomicBool::new(false));
-            mic_joins = kelios_audio::spawn_microphone_capture(
+            let microphone_capture = kelios_audio::spawn_microphone_capture(
                 config.audio_mic_device.clone(),
                 mixer.clone(),
                 source_stop.clone(),
                 paused.clone(),
                 mic_level.clone(),
                 config.voice_processing,
-            );
+            )?;
+            mic_joins = microphone_capture.joins;
+            voice_processing_health = microphone_capture.health;
             mic_stop = Some(source_stop);
         }
         if config.separate_media {
@@ -449,6 +452,7 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
         audio_mic_enabled: config.audio_mic,
         audio_mic_device: config.audio_mic_device,
         voice_processing: config.voice_processing,
+        voice_processing_health,
         mic_stop,
         mic_joins,
         audio_system_enabled: config.audio_system,

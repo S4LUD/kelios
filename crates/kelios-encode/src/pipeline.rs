@@ -112,7 +112,7 @@ fn run_encoder(config: &EncodeConfig, rx: Receiver<EncodedFrame>) -> Result<Reco
             }
         }
     }
-    if config.width % 2 != 0 || config.height % 2 != 0 {
+    if !config.width.is_multiple_of(2) || !config.height.is_multiple_of(2) {
         let pad = "pad=ceil(iw/2)*2:ceil(ih/2)*2";
         if let Some(index) = args.iter().position(|arg| arg == "-vf") {
             args[index + 1].push(',');
@@ -172,7 +172,7 @@ fn run_encoder(config: &EncodeConfig, rx: Receiver<EncodedFrame>) -> Result<Reco
             let _ = child.wait();
             bail!("frame size mismatch fed to encoder");
         }
-        if frames_written % (config.fps.max(1) as u64 * 5) == 0 {
+        if frames_written.is_multiple_of(config.fps.max(1) as u64 * 5) {
             let free = fs2::available_space(&config.out_dir).unwrap_or(u64::MAX);
             if free < 128 * 1024 * 1024 {
                 let _ = child.kill();

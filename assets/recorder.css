@@ -21,10 +21,24 @@
 .app-window-actions button { display: grid; width: 40px; min-width: 40px; max-width: 40px; height: 40px; min-height: 40px; max-height: 40px; padding: 0; flex: 0 0 40px; place-items: center; color: inherit; background: transparent; border: 0; border-radius: 10px; box-shadow: none; }
 .app-window-actions button:hover { background: rgba(255, 255, 255, 0.08); filter: none; transform: none; }
 .app-window-actions button.close:hover { color: #e5484d; background: rgba(229, 72, 77, .1); }
+.workspace-switcher { position: fixed; z-index: 910; top: 76px; left: 50%; display: flex; height: 36px; padding: 4px; align-items: center; gap: 3px; background: rgba(52,64,101,.08); border-radius: 11px; transform: translateX(-50%); backdrop-filter: blur(14px); }
+.workspace-switcher button { width: auto; min-width: 78px; height: 28px; min-height: 28px; padding: 0 12px; flex: none; color: #737d9f; background: transparent; border: 0; border-radius: 7px; box-shadow: none; font-size: 12px; font-weight: 620; }
+.workspace-switcher button:hover { color: #344a84; background: rgba(255,255,255,.48); filter: none; transform: none; }
+.workspace-switcher button.active,
+.workspace-switcher button.active:hover { color: #315ed2; background: rgba(255,255,255,.76); box-shadow: 0 3px 9px rgba(28,36,64,.1); }
+
+.workspace-stage { position: fixed; inset: 0; }
+.workspace-stage > * > * { transition: opacity 150ms cubic-bezier(.2,.75,.3,1), transform 150ms cubic-bezier(.2,.75,.3,1); }
+.workspace-stage.is-leaving > * > * { opacity: 0; transform: translateY(-4px) scale(.992); pointer-events: none; transition-duration: 90ms; }
+.workspace-stage.is-entering > * > * { opacity: 0; transform: translateY(7px) scale(.992); pointer-events: none; transition: none; }
+
+@media (prefers-reduced-motion: reduce) {
+    .workspace-stage > * > * { opacity: 1 !important; transform: none !important; transition: none !important; }
+}
 
 html:has(.recorder-home),
 body:has(.recorder-home) { overflow: hidden; color-scheme: light; background: transparent; }
-body:has(.recorder-home) .app-titlebar { top: 6px; right: 6px; left: 6px; height: 58px; padding: 0 18px 0 28px; color: #27304d; background: transparent; border: 0; border-radius: 22px 22px 0 0; }
+body:has(.recorder-home) .app-titlebar { top: 0; right: 0; left: 0; height: 58px; padding: 0 18px 0 28px; color: #27304d; background: transparent; border: 0; border-radius: 0; }
 body:has(.recorder-home) .app-titlebar-brand { gap: 0; }
 body:has(.recorder-home) .app-titlebar-brand .kelios-logo { width: 36px; height: 36px; }
 body:has(.recorder-home) .app-titlebar-brand span { display: none; }
@@ -84,13 +98,13 @@ button.source-picker-window-card.selected { background: rgba(240,247,255,.88); b
 .recorder-home {
     position: relative;
     display: flex;
-    width: calc(100% - 12px);
-    height: calc(100vh - 12px);
-    margin: 6px;
-    padding: 70px 28px 16px;
+    width: 100%;
+    height: 100vh;
+    margin: 0;
+    padding: 126px 28px 22px;
     align-items: center;
     flex-direction: column;
-    gap: 11px;
+    gap: 14px;
     overflow: hidden;
     color: #202844;
     background:
@@ -98,7 +112,7 @@ button.source-picker-window-card.selected { background: rgba(240,247,255,.88); b
         radial-gradient(circle at 81% 34%, rgba(255, 191, 189, 0.22), transparent 34%),
         linear-gradient(145deg, #edf3ff 0%, #f8f4fa 48%, #e9edfb 100%);
     border: 0;
-    border-radius: 22px;
+    border-radius: 0;
     box-shadow: none;
 }
 .recorder-home::before { position: absolute; z-index: 0; inset: 0; content: ""; background: linear-gradient(125deg, rgba(255,255,255,.38), transparent 44%); border-radius: inherit; pointer-events: none; }
@@ -111,16 +125,21 @@ button.source-picker-window-card.selected { background: rgba(240,247,255,.88); b
 :root[data-window-maximized="true"] .settings-page { width: 100%; height: 100vh; margin: 0; border-radius: 0; }
 
 .recorder-hero { display: flex; padding-top: 6px; align-items: center; flex-direction: column; text-align: center; }
-button.recorder-start-orb { position: relative; display: grid; width: 132px; min-width: 132px; max-width: 132px; height: 132px; min-height: 132px; max-height: 132px; padding: 0; overflow: visible; flex: 0 0 132px; place-items: center; aspect-ratio: 1; background: rgba(255,255,255,.42); border: 1px solid rgba(255,255,255,.72); border-radius: 50%; box-shadow: 0 15px 40px rgba(31, 39, 66, .14), inset 0 0 0 11px rgba(255,255,255,.25); transition: background-color 160ms ease-out, box-shadow 160ms ease-out; }
-button.recorder-start-orb::before { position: absolute; inset: -8px; content: ""; border: 2px solid rgba(82, 126, 236, .2); border-radius: 50%; opacity: 0; pointer-events: none; }
-button.recorder-start-orb:hover { background: rgba(255,255,255,.55); box-shadow: 0 18px 42px rgba(31, 39, 66, .2), inset 0 0 0 11px rgba(255,255,255,.32); filter: none; transform: none; }
-button.recorder-start-orb:not(:disabled):hover::before { animation: recorder-hover-ripple 1.6s ease-out infinite; }
+button.recorder-start-orb { position: relative; display: grid; width: 132px; min-width: 132px; max-width: 132px; height: 132px; min-height: 132px; max-height: 132px; padding: 0; overflow: visible; flex: 0 0 132px; place-items: center; aspect-ratio: 1; background: rgba(255,255,255,.42); border: 1px solid rgba(255,255,255,.72); border-radius: 50%; box-shadow: 0 15px 40px rgba(31, 39, 66, .14), inset 0 0 0 11px rgba(255,255,255,.25); transition: background-color 160ms ease-out, box-shadow 160ms ease-out, transform 160ms ease-out; }
+button.recorder-start-orb::before,
+button.recorder-start-orb::after { position: absolute; content: ""; border-radius: 50%; pointer-events: none; }
+button.recorder-start-orb::before { inset: -8px; border: 2px solid rgba(82, 126, 236, .42); opacity: 0; }
+button.recorder-start-orb:not(:disabled)::before { animation: recorder-idle-ripple 2.35s ease-out infinite; }
+button.recorder-start-orb::after { inset: -3px; border: 2px solid rgba(82, 126, 236, .58); opacity: 0; transform: scale(.96); transition: opacity 160ms ease-out, transform 160ms ease-out; }
+button.recorder-start-orb:is(:hover, :focus-visible) { background: rgba(255,255,255,.6); box-shadow: 0 19px 46px rgba(31, 39, 66, .23), 0 0 0 6px rgba(82, 126, 236, .09), inset 0 0 0 11px rgba(255,255,255,.34); filter: none; transform: scale(1.018); }
+button.recorder-start-orb:not(:disabled):is(:hover, :focus-visible)::before { animation: recorder-hover-ripple 1.15s ease-out infinite; }
+button.recorder-start-orb:not(:disabled):is(:hover, :focus-visible)::after { opacity: .78; transform: scale(1.02); }
 button.recorder-start-orb:active { transform: scale(.985); }
 .recorder-orb-ring { position: relative; z-index: 1; display: grid; width: 102px; height: 102px; place-items: center; border: 3px solid rgba(93, 143, 255, .27); border-radius: 50%; transition: border-color 160ms ease-out, box-shadow 160ms ease-out; }
 button.recorder-start-orb:not(:disabled) .recorder-orb-ring { animation: recorder-orb-breathe 3s ease-in-out infinite; }
 .recorder-orb-core { width: 40px; height: 40px; background: linear-gradient(145deg, #7198ff, #4368eb); border-radius: 50%; box-shadow: 0 9px 22px rgba(66, 101, 225, .28); transition: filter 160ms ease-out, box-shadow 160ms ease-out, transform 160ms ease-out; }
-button.recorder-start-orb:hover .recorder-orb-ring { border-color: rgba(81, 132, 247, .43); box-shadow: 0 0 0 5px rgba(93, 143, 255, .07); }
-button.recorder-start-orb:hover .recorder-orb-core { filter: brightness(1.08) saturate(1.04); box-shadow: 0 10px 26px rgba(66, 101, 225, .36); transform: scale(1.04); }
+button.recorder-start-orb:is(:hover, :focus-visible) .recorder-orb-ring { border-color: rgba(81, 132, 247, .58); box-shadow: 0 0 0 6px rgba(93, 143, 255, .1); }
+button.recorder-start-orb:is(:hover, :focus-visible) .recorder-orb-core { filter: brightness(1.12) saturate(1.08); box-shadow: 0 10px 28px rgba(66, 101, 225, .44); transform: scale(1.08); }
 .recorder-hero.live .recorder-orb-core { background: #ee6678; }
 .recorder-hero h1 { margin-top: 9px; font-size: 24px; font-weight: 660; letter-spacing: -.035em; }
 button.recorder-shortcut-wip { width: auto; min-width: 46px; min-height: 28px; margin-top: 7px; padding: 0 11px; flex: none; color: #4f5877; background: rgba(103, 116, 164, .08); border: 0; border-radius: 8px; box-shadow: none; font-size: 13px; }
@@ -142,11 +161,14 @@ button.recorder-source-chevron:hover,
 button.recorder-source-chevron.active { color: #4268ce; background: #fff; filter: none; transform: none; }
 button.recorder-source-menu-dismiss { position: fixed; z-index: 121; inset: 0; width: 100%; height: 100%; min-height: 0; padding: 0; background: transparent; border: 0; border-radius: 0; box-shadow: none; cursor: default; }
 button.recorder-source-menu-dismiss:hover { background: transparent; filter: none; transform: none; }
-.recorder-source-menu { position: absolute; z-index: 123; right: -8px; bottom: calc(100% + 16px); display: flex; width: 208px; max-height: 210px; padding: 7px; overflow-y: auto; flex-direction: column; gap: 3px; color: #27304d; background: rgba(248,249,253,.98); border-radius: 12px; box-shadow: 0 16px 38px rgba(22,28,48,.2), 0 3px 10px rgba(22,28,48,.08); transform-origin: right bottom; animation: recorder-source-menu-in 140ms cubic-bezier(.2,.8,.2,1) both; backdrop-filter: blur(18px); }
-.recorder-source-menu > strong { padding: 5px 7px 7px; font-size: 12px; font-weight: 650; }
-.recorder-source-menu > small { padding: 5px 7px 8px; color: #737d9f; font-size: 11px; line-height: 1.35; }
-.recorder-source-menu button { display: flex; width: 100%; min-height: 32px; padding: 0 8px; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 8px; overflow: hidden; color: #68718f; text-align: left; background: transparent; border: 0; border-radius: 7px; box-shadow: none; font-size: 11px; }
-.recorder-source-menu button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recorder-source-menu { position: absolute; z-index: 123; right: -8px; bottom: calc(100% + 20px); display: flex; width: 272px; max-width: calc(100vw - 40px); max-height: 252px; padding: 10px; overflow-x: hidden; overflow-y: auto; flex-direction: column; gap: 4px; color: #27304d; background: rgba(248,249,253,.98); border: 1px solid rgba(75,91,140,.1); border-radius: 14px; box-shadow: 0 18px 42px rgba(22,28,48,.22), 0 4px 12px rgba(22,28,48,.09); transform-origin: right bottom; animation: recorder-source-menu-in 140ms cubic-bezier(.2,.8,.2,1) both; backdrop-filter: blur(18px); }
+.recorder-source-menu-camera { right: -4px; }
+.recorder-source-menu-microphone { right: -8px; }
+.recorder-source-menu > strong { padding: 7px 10px 9px; font-size: 13px; font-weight: 650; line-height: 1.2; }
+.recorder-source-menu > small { padding: 6px 10px 10px; color: #737d9f; font-size: 11px; line-height: 1.45; }
+.recorder-source-menu button { display: flex; width: 100%; min-height: 42px; padding: 0 11px 0 12px; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 12px; overflow: hidden; color: #68718f; text-align: left; background: transparent; border: 0; border-radius: 9px; box-shadow: none; font-size: 12px; }
+.recorder-source-menu button span { min-width: 0; overflow: hidden; flex: 1 1 auto; text-overflow: ellipsis; white-space: nowrap; }
+.recorder-source-check { flex: 0 0 auto; }
 .recorder-source-menu button:hover { color: #27304d; background: rgba(82,121,232,.09); filter: none; transform: none; }
 .recorder-source-menu button.selected { color: #4268ce; background: rgba(82,121,232,.12); }
 @keyframes recorder-source-menu-in { from { opacity: 0; transform: translateY(5px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
@@ -168,7 +190,7 @@ button.recorder-target-trigger svg:last-child { color: #7e88a7; }
 .recorder-destination-actions button { display: grid; width: 42px; min-width: 42px; min-height: 42px; padding: 0; place-items: center; color: #596482; background: transparent; border: 0; border-radius: 10px; box-shadow: none; }
 .recorder-destination-actions button:hover { color: #283451; background: rgba(255,255,255,.45); filter: none; transform: none; }
 
-.recorder-alert { position: fixed; z-index: 950; top: 62px; left: 50%; display: flex; width: max-content; max-width: calc(100vw - 32px); min-height: 40px; padding: 6px 7px 6px 10px; align-items: center; gap: 8px; color: #2a3350; background: rgba(255,255,255,.93); border: 1px solid rgba(75, 91, 140, .14); border-radius: 11px; box-shadow: 0 12px 36px rgba(58, 70, 112, .16); transform: translateX(-50%); animation: recorder-alert-enter 180ms cubic-bezier(.2, .8, .2, 1) both; backdrop-filter: blur(18px); }
+.recorder-alert { position: fixed; z-index: 2000; top: 62px; left: 50%; display: flex; width: max-content; max-width: calc(100vw - 32px); min-height: 40px; padding: 6px 7px 6px 10px; align-items: center; gap: 8px; color: #2a3350; background: rgba(255,255,255,.93); border: 1px solid rgba(75, 91, 140, .14); border-radius: 11px; box-shadow: 0 12px 36px rgba(58, 70, 112, .16); transform: translateX(-50%); animation: recorder-alert-enter 180ms cubic-bezier(.2, .8,.2,1) both; backdrop-filter: blur(18px); }
 .recorder-alert.closing { pointer-events: none; animation: recorder-alert-exit 160ms ease-in both; }
 .recorder-alert-badge { padding: 3px 6px; color: #4c69bd; background: #e7edff; border-radius: 5px; font-size: 10px; font-weight: 700; letter-spacing: .05em; }
 .recorder-alert > span:not(.recorder-alert-badge) { font-size: 12px; }
@@ -177,14 +199,18 @@ button.recorder-target-trigger svg:last-child { color: #7e88a7; }
 .recorder-home > .error { position: fixed; z-index: 940; right: 18px; bottom: 18px; width: min(380px, calc(100vw - 36px)); }
 
 @keyframes recorder-orb-breathe {
-    0%, 100% { border-color: rgba(93, 143, 255, .25); box-shadow: 0 0 0 0 rgba(93, 143, 255, 0); }
-    50% { border-color: rgba(93, 143, 255, .34); box-shadow: 0 0 0 4px rgba(93, 143, 255, .045); }
+    0%, 100% { border-color: rgba(93, 143, 255, .3); box-shadow: 0 0 0 0 rgba(93, 143, 255, 0); }
+    50% { border-color: rgba(93, 143, 255, .48); box-shadow: 0 0 0 6px rgba(93, 143, 255, .08); }
+}
+
+@keyframes recorder-idle-ripple {
+    0% { opacity: .48; transform: scale(.9); }
+    68%, 100% { opacity: 0; transform: scale(1.17); }
 }
 
 @keyframes recorder-hover-ripple {
-    0% { opacity: .35; transform: scale(.82); }
-    48% { opacity: 0; transform: scale(1.12); }
-    100% { opacity: 0; transform: scale(1.12); }
+    0% { opacity: .72; transform: scale(.88); }
+    62%, 100% { opacity: 0; transform: scale(1.24); }
 }
 
 @keyframes recorder-alert-enter {
@@ -205,6 +231,7 @@ button.recorder-target-trigger svg:last-child { color: #7e88a7; }
     button.recorder-mode { transition: none; }
     button.recorder-start-orb::before,
     button.recorder-mode::before { animation: none !important; }
+    button.recorder-start-orb:not(:disabled)::before { opacity: .3; transform: scale(1.04); }
     .recorder-alert,
     .recorder-alert.closing,
     .recorder-source-menu { animation: none; }
@@ -302,7 +329,7 @@ body:has(.settings-page),
 html:has(.editor-window),
 body:has(.editor-window) { overflow: hidden; color-scheme: light; background: transparent; }
 body:has(.settings-page) .app-titlebar,
-body:has(.editor-window) .app-titlebar { top: 6px; right: 6px; left: 6px; height: 58px; padding: 0 18px 0 28px; color: #27304d; background: transparent; border: 0; border-radius: 22px 22px 0 0; }
+body:has(.editor-window) .app-titlebar { top: 0; right: 0; left: 0; height: 58px; padding: 0 18px 0 28px; color: #27304d; background: transparent; border: 0; border-radius: 0; }
 body:has(.settings-page) .app-titlebar-brand,
 body:has(.editor-window) .app-titlebar-brand { gap: 0; }
 body:has(.settings-page) .app-titlebar-brand .kelios-logo,
@@ -314,12 +341,10 @@ body:has(.settings-page) .app-window-actions button:hover,
 body:has(.settings-page) .app-window-actions button.close:hover,
 body:has(.editor-window) .app-window-actions button.close:hover { color: #e5484d; background: rgba(229, 72, 77, .1); }
 
-.settings-page { --text: #202844; --text-soft: #737d9f; --text-faint: #8a93ad; --surface: rgba(255,255,255,.44); --surface-raised: rgba(255,255,255,.62); --surface-soft: rgba(52,64,101,.07); --line: rgba(73,87,130,.1); --line-strong: rgba(73,87,130,.16); --accent: #5279e8; --accent-light: #6a8ff1; --danger: #cf5264; --success: #318467; display: flex; width: calc(100% - 12px); height: calc(100vh - 12px); margin: 6px; padding: 70px 0 0; overflow: hidden; flex-direction: column; color: var(--text); background: radial-gradient(circle at 18% 14%, rgba(116,158,255,.18), transparent 30%), radial-gradient(circle at 84% 26%, rgba(255,191,189,.18), transparent 35%), linear-gradient(145deg, #edf3ff 0%, #f8f4fa 48%, #e9edfb 100%); border-radius: 22px; }
+.settings-page { --text: #202844; --text-soft: #737d9f; --text-faint: #8a93ad; --surface: rgba(255,255,255,.44); --surface-raised: rgba(255,255,255,.62); --surface-soft: rgba(52,64,101,.07); --line: rgba(73,87,130,.1); --line-strong: rgba(73,87,130,.16); --accent: #5279e8; --accent-light: #6a8ff1; --danger: #cf5264; --success: #318467; display: flex; width: 100%; height: 100vh; margin: 0; padding: 70px 0 0; overflow: hidden; flex-direction: column; color: var(--text); background: radial-gradient(circle at 18% 14%, rgba(116,158,255,.18), transparent 30%), radial-gradient(circle at 84% 26%, rgba(255,191,189,.18), transparent 35%), linear-gradient(145deg, #edf3ff 0%, #f8f4fa 48%, #e9edfb 100%); border-radius: 0; }
 .settings-screen-header { display: flex; min-height: 48px; padding: 0 18px 10px; align-items: center; justify-content: space-between; gap: 12px; }
 .settings-back-area { display: flex; min-width: 0; align-items: center; gap: 10px; }
 .settings-back-area h1 { color: #202844; font-size: 20px; letter-spacing: -.025em; line-height: 1; }
-.settings-back-area button { display: grid; width: 36px; min-width: 36px; max-width: 36px; height: 36px; min-height: 36px; padding: 0; flex: 0 0 36px; place-items: center; color: #596482; background: rgba(255,255,255,.48); border: 0; border-radius: 50%; box-shadow: 0 6px 16px rgba(22,28,48,.09); }
-.settings-back-area button:hover { color: #3557ad; background: rgba(255,255,255,.72); filter: none; transform: none; }
 .settings-save-area { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; }
 .settings-save-area button { width: auto; min-width: 104px; min-height: 36px; padding: 0 14px; flex: 0 0 auto; color: #fff; background: #5279e8; border-radius: 10px; box-shadow: 0 7px 18px rgba(52,82,170,.2); }
 .settings-save-area button:hover { filter: brightness(1.04); transform: none; }
@@ -382,6 +407,11 @@ body:has(.editor-window) .app-window-actions button.close:hover { color: #e5484d
 :root[data-theme="dark"] body:has(.recorder-home) .app-window-actions button:hover,
 :root[data-theme="dark"] body:has(.settings-page) .app-window-actions button:hover,
 :root[data-theme="dark"] body:has(.editor-window) .app-window-actions button:hover { background: rgba(255,255,255,.08); }
+:root[data-theme="dark"] .workspace-switcher { background: rgba(255,255,255,.07); }
+:root[data-theme="dark"] .workspace-switcher button { color: var(--text-soft); }
+:root[data-theme="dark"] .workspace-switcher button:hover { color: var(--text); background: rgba(255,255,255,.07); }
+:root[data-theme="dark"] .workspace-switcher button.active,
+:root[data-theme="dark"] .workspace-switcher button.active:hover { color: #c3ceff; background: rgba(127,159,255,.16); box-shadow: none; }
 :root[data-theme="dark"] .recorder-home,
 :root[data-theme="dark"] .settings-page,
 :root[data-theme="dark"] .source-picker-window { --text: #f0f2f8; --text-soft: #abb2c5; --text-faint: #858da3; --surface: rgba(25,28,38,.82); --surface-raised: rgba(34,38,50,.9); --surface-soft: rgba(255,255,255,.07); --line: rgba(255,255,255,.09); --line-strong: rgba(255,255,255,.15); --accent: #7f9fff; --accent-light: #9bb4ff; --danger: #ff7183; --success: #69d5ae; color: var(--text); background: radial-gradient(circle at 18% 14%, rgba(74,105,190,.18), transparent 30%), radial-gradient(circle at 84% 26%, rgba(117,69,92,.15), transparent 35%), linear-gradient(145deg, #171a24 0%, #1d1d26 48%, #151822 100%); }
@@ -403,25 +433,21 @@ body:has(.editor-window) .app-window-actions button.close:hover { color: #e5484d
 :root[data-theme="dark"] .source-picker-window-copy span { color: var(--text-soft); }
 :root[data-theme="dark"] button.recorder-start-orb,
 :root[data-theme="dark"] button.recorder-mode,
-:root[data-theme="dark"] .settings-back-area button,
 :root[data-theme="dark"] .settings-page .settings-panel,
 :root[data-theme="dark"] .source-picker-tabs button,
 :root[data-theme="dark"] button.source-picker-window-card { background: rgba(255,255,255,.065); border-color: rgba(255,255,255,.08); box-shadow: 0 9px 24px rgba(0,0,0,.18); }
-:root[data-theme="dark"] button.recorder-start-orb:hover,
+:root[data-theme="dark"] button.recorder-start-orb:is(:hover, :focus-visible),
 :root[data-theme="dark"] button.recorder-mode:hover,
-:root[data-theme="dark"] .settings-back-area button:hover,
 :root[data-theme="dark"] .source-picker-tabs button:hover,
 :root[data-theme="dark"] button.source-picker-window-card:hover { background: rgba(255,255,255,.1); }
 :root[data-theme="dark"] button.recorder-source-chevron { color: var(--text-soft); background: #292d3a; box-shadow: 0 5px 14px rgba(0,0,0,.28); }
 :root[data-theme="dark"] button.recorder-source-chevron:hover,
 :root[data-theme="dark"] button.recorder-source-chevron.active { color: #aec0ff; background: #34394a; }
-:root[data-theme="dark"] .recorder-source-menu { color: var(--text); background: rgba(30,33,44,.98); box-shadow: 0 16px 38px rgba(0,0,0,.34); }
+:root[data-theme="dark"] .recorder-source-menu { color: var(--text); background: rgba(30,33,44,.98); border-color: rgba(255,255,255,.08); box-shadow: 0 18px 42px rgba(0,0,0,.38), 0 4px 12px rgba(0,0,0,.2); }
 :root[data-theme="dark"] .recorder-source-menu > small,
 :root[data-theme="dark"] .recorder-source-menu button { color: var(--text-soft); }
 :root[data-theme="dark"] .recorder-source-menu button:hover { color: var(--text); background: rgba(127,159,255,.12); }
 :root[data-theme="dark"] .recorder-source-menu button.selected { color: #aec0ff; background: rgba(127,159,255,.17); }
-:root[data-theme="dark"] .settings-back-area button { color: var(--text-soft); }
-:root[data-theme="dark"] .settings-back-area button:hover { color: var(--text); }
 :root[data-theme="dark"] .recorder-stats { border-color: var(--line); }
 :root[data-theme="dark"] .recorder-stats > div { border-color: var(--line); }
 :root[data-theme="dark"] .recorder-destination-actions button { color: var(--text-soft); }
