@@ -1,15 +1,87 @@
 use super::*;
 
 #[component]
-pub(super) fn SourcePicker() -> Element {
-    let targets = use_signal(Vec::<CaptureTargetInfo>::new);
-    let kind = use_signal(|| String::from("display"));
-    let mut selected_id = use_signal(String::new);
-    let error = use_signal(String::new);
-    let busy = use_signal(|| false);
+pub(super) fn SourcePicker(
+    workspace: Signal<String>,
+    targets: Signal<Vec<CaptureTargetInfo>>,
+    capture_target: Signal<String>,
+    capture_region: Signal<Option<CaptureRegionSelection>>,
+    initial_kind: Signal<String>,
+    disabled: bool,
+) -> Element {
+    let starting_kind = if initial_kind.read().as_str() == "window" {
+        String::from("window")
+    } else {
+        String::from("display")
+    };
+    let kind = use_signal(move || starting_kind);
+    let mut selected_id = use_signal(|| capture_target.read().clone());
+    let picker_error = use_signal(String::new);
+    let applying = use_signal(|| false);
+    let mut preview_signature = use_signal(String::new);
+    let apply_state = SourcePickerApplyState {
+        workspace,
+        targets,
+        capture_target,
+        capture_region,
+        error: picker_error,
+        applying,
+    };
 
     use_future(move || async move {
-        refresh_source_picker(targets, kind, selected_id, error).await;
+        refresh_source_picker(targets, kind, selected_id, picker_error).await;
+    });
+
+    use_effect(move || {
+        let available = targets.read().clone();
+        let active_kind = kind.read().clone();
+        let current_selection = selected_id.read().clone();
+        if !available
+            .iter()
+            .any(|target| target.kind == active_kind && target.id == current_selection)
+        {
+            let fallback = default_source_id(&available, &active_kind);
+            if fallback != current_selection {
+                selected_id.set(fallback);
+            }
+        }
+        let ids = available
+            .iter()
+            .filter(|target| target.kind == active_kind)
+            .map(|target| target.id.clone())
+            .collect::<Vec<_>>();
+        let signature = format!("{}\0{}", active_kind, ids.join("\0"));
+        if *preview_signature.read() != signature {
+            preview_signature.set(signature);
+            start_live_source_previews(ids, picker_error);
+        }
+    });
+
+    use_future(move || async move {
+        loop {
+            let active_kind = kind.read().clone();
+            let visible = targets
+                .read()
+                .iter()
+                .filter(|target| target.kind == active_kind)
+                .map(|target| target.id.clone())
+                .collect::<Vec<_>>();
+            for id in visible {
+                let canvas_id = capture_preview_canvas_id(&id);
+                let Ok(args) = serde_wasm_bindgen::to_value(&CapturePreviewArgs { id }) else {
+                    continue;
+                };
+                let raw = invoke("get_capture_preview_frame", args).await;
+                let _ = blit_capture_preview(&canvas_id, &raw);
+            }
+            sleep_ms(200).await;
+        }
+    });
+
+    use_drop(|| {
+        wasm_bindgen_futures::spawn_local(async {
+            let _ = invoke("stop_capture_previews", JsValue::UNDEFINED).await;
+        });
     });
 
     let visible_targets = targets
@@ -18,65 +90,83 @@ pub(super) fn SourcePicker() -> Element {
         .filter(|target| target.kind == *kind.read())
         .cloned()
         .collect::<Vec<_>>();
-    let kind_title = if kind.read().as_str() == "window" {
-        "Choose a window"
-    } else {
-        "Choose a display"
-    };
 
     rsx! {
-        Stylesheets {}
         main {
-            class: "source-picker-window",
+            class: "source-picker-page",
             tabindex: "0",
             autofocus: true,
             onkeydown: move |event| {
-                if event.key() == Key::Escape {
-                    finish_source_picker(kind(), None, error, busy);
+                if event.key() == Key::Escape && !applying() {
+                    workspace.set(String::from("recorder"));
                 }
             },
-            header { class: "source-picker-window-header", "data-tauri-drag-region": true,
-                div { class: "source-picker-window-title", "data-tauri-drag-region": true,
-                    KeliosLogo {}
-                    div { h1 { "{kind_title}" } p { "Select what Kelios should record" } }
+            header { class: "source-picker-header",
+                div { class: "source-picker-back-area",
+                    button {
+                        class: "app-back-button",
+                        aria_label: "Back to recorder",
+                        title: "Back to recorder",
+                        disabled: applying(),
+                        onclick: move |_| workspace.set(String::from("recorder")),
+                        ArrowLeft { size: 18, stroke_width: 2 }
+                    }
+                    h1 { "Choose source" }
                 }
                 button {
-                    aria_label: "Cancel source selection",
-                    title: "Close",
-                    onmousedown: move |event| event.stop_propagation(),
-                    ondoubleclick: move |event| event.stop_propagation(),
-                    onclick: move |_| finish_source_picker(kind(), None, error, busy),
-                    X { size: 18, stroke_width: 2 }
+                    class: "source-picker-apply",
+                    disabled: disabled || applying() || selected_id.read().is_empty(),
+                    onclick: move |_| apply_source_picker_selection(
+                        kind(),
+                        selected_id(),
+                        apply_state,
+                    ),
+                    if applying() { "Checking…" } else { "Use source" }
                 }
             }
-            nav { class: "source-picker-tabs", aria_label: "Capture source type",
-                SourcePickerTab { label: "Displays", active: kind.read().as_str() == "display", icon: rsx! { Monitor { size: 18, stroke_width: 2 } }, onclick: move |_| switch_source_picker_kind("display", kind, selected_id, targets) }
-                SourcePickerTab { label: "Windows", active: kind.read().as_str() == "window", icon: rsx! { AppWindow { size: 18, stroke_width: 2 } }, onclick: move |_| switch_source_picker_kind("window", kind, selected_id, targets) }
+            nav { class: "source-picker-tabs app-segmented-switch", aria_label: "Capture source type",
+                SourcePickerTab {
+                    label: "Displays",
+                    active: kind.read().as_str() == "display",
+                    onclick: move |_| switch_source_picker_kind("display", kind, selected_id, targets),
+                }
+                SourcePickerTab {
+                    label: "Windows",
+                    active: kind.read().as_str() == "window",
+                    onclick: move |_| switch_source_picker_kind("window", kind, selected_id, targets),
+                }
             }
-            section { class: "source-picker-window-grid",
+            section { class: "source-picker-grid",
                 if visible_targets.is_empty() {
                     div { class: "source-picker-empty",
-                        Monitor { size: 28, stroke_width: 1 }
-                        p { "No {kind()} sources are currently available." }
+                        Monitor { size: 28, stroke_width: 2 }
+                        strong { "No {kind()} sources found" }
+                        p { "Open a window or connect a display, then return here." }
                     }
                 }
                 for target in visible_targets {
                     button {
                         key: "{target.id}",
-                        class: if target.id == *selected_id.read() { "source-picker-window-card selected" } else { "source-picker-window-card" },
+                        class: if target.id == *selected_id.read() { "source-picker-card selected" } else { "source-picker-card" },
+                        aria_pressed: target.id == *selected_id.read(),
                         onclick: {
                             let id = target.id.clone();
                             move |_| selected_id.set(id.clone())
                         },
                         ondoubleclick: {
                             let id = target.id.clone();
-                            move |_| finish_source_picker(kind(), Some(id.clone()), error, busy)
+                            let target_kind = target.kind.clone();
+                            move |_| apply_source_picker_selection(
+                                target_kind.clone(),
+                                id.clone(),
+                                apply_state,
+                            )
                         },
-                        div { class: "source-picker-window-preview",
+                        div { class: "source-picker-preview",
                             canvas { id: capture_preview_canvas_id(&target.id), width: "320", height: "180" }
                             span { "Loading preview…" }
                         }
-                        div { class: "source-picker-window-copy",
+                        div { class: "source-picker-copy",
                             strong { "{target.name}" }
                             span {
                                 if target.kind == "display" {
@@ -89,10 +179,8 @@ pub(super) fn SourcePicker() -> Element {
                     }
                 }
             }
-            if !error.read().is_empty() { p { class: "source-picker-window-error", "{error}" } }
-            footer { class: "source-picker-window-footer",
-                button { class: "secondary", disabled: busy(), onclick: move |_| finish_source_picker(kind(), None, error, busy), "Cancel" }
-                button { class: "primary", disabled: busy() || selected_id.read().is_empty(), onclick: move |_| finish_source_picker(kind(), Some(selected_id()), error, busy), "Use this source" }
+            if !picker_error.read().is_empty() {
+                p { class: "source-picker-error", role: "alert", "{picker_error}" }
             }
         }
     }
@@ -100,61 +188,46 @@ pub(super) fn SourcePicker() -> Element {
 
 async fn refresh_source_picker(
     mut targets: Signal<Vec<CaptureTargetInfo>>,
-    mut kind: Signal<String>,
+    kind: Signal<String>,
     mut selected_id: Signal<String>,
     mut error: Signal<String>,
 ) {
     error.set(String::new());
-    let context_raw = invoke("get_source_picker_context", JsValue::UNDEFINED).await;
-    let context =
-        serde_wasm_bindgen::from_value::<SourcePickerContext>(context_raw).unwrap_or_default();
-    let initial_kind = if context.kind == "window" {
-        String::from("window")
-    } else {
-        String::from("display")
-    };
-    kind.set(initial_kind.clone());
     let targets_raw = invoke("list_capture_targets", JsValue::UNDEFINED).await;
-    let Ok(available) = serde_wasm_bindgen::from_value::<Vec<CaptureTargetInfo>>(targets_raw)
-    else {
+    let Ok(available) = serde_wasm_bindgen::from_value::<Vec<CaptureTargetInfo>>(targets_raw) else {
         error.set(String::from("Could not load available capture sources."));
-        show_source_picker(context.request_id).await;
         return;
     };
+    let active_kind = kind.read().clone();
+    let current_selection = selected_id.read().clone();
     let selected = available
         .iter()
-        .find(|target| target.kind == initial_kind && target.id == context.selected_id)
+        .find(|target| target.kind == active_kind && target.id == current_selection)
         .or_else(|| {
             available
                 .iter()
-                .find(|target| target.kind == initial_kind && target.primary)
+                .find(|target| target.kind == active_kind && target.primary)
         })
-        .or_else(|| available.iter().find(|target| target.kind == initial_kind))
+        .or_else(|| available.iter().find(|target| target.kind == active_kind))
         .map(|target| target.id.clone())
         .unwrap_or_default();
     selected_id.set(selected);
-    targets.set(available.clone());
-    next_animation_frame().await;
-    show_source_picker(context.request_id).await;
-    paint_source_previews(available, initial_kind).await;
-}
-
-async fn show_source_picker(request_id: u64) {
-    let Ok(args) = serde_wasm_bindgen::to_value(&SourcePickerShowArgs { request_id }) else {
-        return;
-    };
-    let _ = invoke("show_source_picker_window", args).await;
+    targets.set(available);
 }
 
 #[component]
 fn SourcePickerTab(
     label: String,
     active: bool,
-    icon: Element,
     onclick: EventHandler<MouseEvent>,
 ) -> Element {
     rsx! {
-        button { class: if active { "active" } else { "" }, onclick: move |event| onclick.call(event), {icon} "{label}" }
+        button {
+            class: if active { "active" } else { "" },
+            aria_pressed: active,
+            onclick: move |event| onclick.call(event),
+            "{label}"
+        }
     }
 }
 
@@ -168,65 +241,83 @@ fn switch_source_picker_kind(
         return;
     }
     kind.set(String::from(next));
-    let available = targets.read().clone();
-    if !available
+    let available = targets.read();
+    selected_id.set(default_source_id(&available, next));
+}
+
+fn default_source_id(targets: &[CaptureTargetInfo], kind: &str) -> String {
+    targets
         .iter()
-        .any(|target| target.kind == next && target.id == *selected_id.read())
-    {
-        selected_id.set(
-            available
-                .iter()
-                .find(|target| target.kind == next && (next != "display" || target.primary))
-                .or_else(|| available.iter().find(|target| target.kind == next))
-                .map(|target| target.id.clone())
-                .unwrap_or_default(),
-        );
+        .find(|target| target.kind == kind && (kind != "display" || target.primary))
+        .or_else(|| targets.iter().find(|target| target.kind == kind))
+        .map(|target| target.id.clone())
+        .unwrap_or_default()
+}
+
+#[derive(Clone, Copy)]
+struct SourcePickerApplyState {
+    workspace: Signal<String>,
+    targets: Signal<Vec<CaptureTargetInfo>>,
+    capture_target: Signal<String>,
+    capture_region: Signal<Option<CaptureRegionSelection>>,
+    error: Signal<String>,
+    applying: Signal<bool>,
+}
+
+fn apply_source_picker_selection(kind: String, selected_id: String, state: SourcePickerApplyState) {
+    let SourcePickerApplyState {
+        mut workspace,
+        mut targets,
+        mut capture_target,
+        mut capture_region,
+        mut error,
+        mut applying,
+    } = state;
+    if applying() || selected_id.is_empty() {
+        return;
     }
+    applying.set(true);
+    error.set(String::new());
     spawn(async move {
-        sleep_ms(40).await;
-        paint_source_previews(available, String::from(next)).await;
+        let raw = invoke("list_capture_targets", JsValue::UNDEFINED).await;
+        match serde_wasm_bindgen::from_value::<Vec<CaptureTargetInfo>>(raw) {
+            Ok(available)
+                if available
+                    .iter()
+                    .any(|target| target.kind == kind && target.id == selected_id) =>
+            {
+                targets.set(available);
+                capture_target.set(selected_id);
+                capture_region.set(None);
+                workspace.set(String::from("recorder"));
+            }
+            Ok(available) => {
+                targets.set(available);
+                error.set(String::from(
+                    "That source is no longer available. Choose another source.",
+                ));
+            }
+            Err(_) => error.set(String::from("Could not verify the selected capture source.")),
+        }
+        applying.set(false);
     });
 }
 
-async fn paint_source_previews(targets: Vec<CaptureTargetInfo>, kind: String) {
-    for target in targets.into_iter().filter(|target| target.kind == kind) {
-        let canvas_id = capture_preview_canvas_id(&target.id);
-        let Ok(args) = serde_wasm_bindgen::to_value(&CapturePreviewArgs { id: target.id }) else {
-            continue;
-        };
-        let raw = invoke("get_capture_target_preview", args).await;
-        let _ = blit_capture_preview(&canvas_id, &raw);
-    }
-}
-
-fn finish_source_picker(
-    kind: String,
-    selected_id: Option<String>,
-    mut error: Signal<String>,
-    mut busy: Signal<bool>,
-) {
-    if busy() {
-        return;
-    }
-    busy.set(true);
+fn start_live_source_previews(ids: Vec<String>, mut error: Signal<String>) {
     spawn(async move {
-        let args =
-            serde_wasm_bindgen::to_value(&SourcePickerCompleteArgs { kind, selected_id }).unwrap();
-        let raw = invoke("complete_source_picker", args).await;
+        let Ok(args) = serde_wasm_bindgen::to_value(&CapturePreviewStartArgs { ids }) else {
+            error.set(String::from("Could not prepare live source previews."));
+            return;
+        };
+        let raw = invoke("start_capture_previews", args).await;
         match serde_wasm_bindgen::from_value::<Ack>(raw) {
             Ok(response) if response.ok => {}
-            Ok(response) => {
-                error.set(
-                    response
-                        .error
-                        .unwrap_or_else(|| String::from("Could not close the source picker.")),
-                );
-                busy.set(false);
-            }
-            Err(_) => {
-                error.set(String::from("Could not close the source picker."));
-                busy.set(false);
-            }
+            Ok(response) => error.set(
+                response
+                    .error
+                    .unwrap_or_else(|| String::from("Could not start live source previews.")),
+            ),
+            Err(_) => error.set(String::from("Could not start live source previews.")),
         }
     });
 }

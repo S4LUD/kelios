@@ -4,6 +4,8 @@ use super::*;
 pub struct CaptureConfig {
     pub fps: u32,
     pub target: CaptureTarget,
+    pub capture_cursor: bool,
+    pub output_size: Option<(u32, u32)>,
 }
 
 impl Default for CaptureConfig {
@@ -11,6 +13,8 @@ impl Default for CaptureConfig {
         Self {
             fps: 30,
             target: CaptureTarget::PrimaryDisplay,
+            capture_cursor: true,
+            output_size: None,
         }
     }
 }

@@ -135,6 +135,7 @@ pub(super) fn spawn_cursor_thread(
     cursor: Arc<Mutex<CursorSample>>,
     clicks: ClickQueue,
     suppressed: Arc<AtomicBool>,
+    drawing_cursor: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 ) {
     let _ = thread::Builder::new()
@@ -179,7 +180,9 @@ pub(super) fn spawn_cursor_thread(
                         pixel_scale: cursor_pixel_scale,
                         updated_ms: timestamp,
                         kind: if inside && !suppressed.load(Ordering::Acquire) {
-                            if dragging {
+                            if drawing_cursor.load(Ordering::Acquire) {
+                                CursorKind::Pencil
+                            } else if dragging {
                                 CursorKind::Grabbing
                             } else {
                                 CursorKind::Arrow

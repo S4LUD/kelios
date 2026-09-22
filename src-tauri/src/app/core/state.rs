@@ -31,21 +31,13 @@ struct AppState(
     Mutex<AppPreferences>,
     /// Desktop bounds of the active capture target for runtime preview placement.
     Mutex<Option<(i32, i32, u32, u32)>>,
-    /// Selection request shared by the recorder and transient source picker.
-    Mutex<SourcePickerState>,
     /// Selection request shared by the recorder and transient project library.
     Mutex<ProjectPickerState>,
     /// Native bounds and resize policy across Recorder and Editor workspaces.
     Mutex<WorkspaceWindowState>,
+    /// Active capture-area picker request and its one-shot result.
+    Mutex<AreaPickerState>,
 );
-
-#[derive(Default)]
-struct SourcePickerState {
-    request_id: u64,
-    kind: String,
-    selected_id: String,
-    outcome: Option<Option<String>>,
-}
 
 #[derive(Default)]
 struct ProjectPickerState {
@@ -58,6 +50,26 @@ struct WorkspaceWindowState {
     editor_active: bool,
     recorder_size: Option<tauri::PhysicalSize<u32>>,
     recorder_position: Option<tauri::PhysicalPosition<i32>>,
+}
+
+#[derive(Default)]
+struct AreaPickerState {
+    request_id: u64,
+    display_id: String,
+    display_width: u32,
+    display_height: u32,
+    initial_selection: Option<CaptureRegionSelection>,
+    outcome: Option<Option<CaptureRegionSelection>>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CaptureRegionSelection {
+    display_id: String,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
 }
 
 const MAX_EDITOR_HISTORY: usize = 100;
@@ -373,6 +385,7 @@ struct StatusInfo {
     system_audio_level: f32,
     camera_available: bool,
     camera_enabled: bool,
+    camera_device: String,
     camera_background: String,
     live_preview: bool,
     annotation_active: bool,

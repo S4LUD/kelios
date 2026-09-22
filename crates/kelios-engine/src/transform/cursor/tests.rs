@@ -21,6 +21,7 @@ fn every_visible_cursor_sprite_draws() {
         CursorKind::Hand,
         CursorKind::Grabbing,
         CursorKind::IBeam,
+        CursorKind::Pencil,
     ] {
         let mut frame = gray_frame(w, h);
         overlay_cursor(&mut frame, w, h, 100.0, 60.0, 1.0, 1.0, kind);
@@ -35,6 +36,7 @@ fn every_cursor_sprite_has_light_detail_and_a_dark_edge() {
         ("hand", CURSOR_HAND),
         ("grabbing", CURSOR_GRABBING),
         ("ibeam", CURSOR_IBEAM),
+        ("pencil", CURSOR_PENCIL),
     ] {
         let mut light_pixels = 0;
         let mut dark_pixels = 0;

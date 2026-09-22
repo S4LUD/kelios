@@ -9,6 +9,8 @@ const CURSOR_IBEAM: &[u8; CURSOR_SIZE * CURSOR_SIZE * 4] =
     include_bytes!(concat!(env!("OUT_DIR"), "/cursor_ibeam.rgba"));
 const CURSOR_GRABBING: &[u8; CURSOR_SIZE * CURSOR_SIZE * 4] =
     include_bytes!(concat!(env!("OUT_DIR"), "/cursor_grabbing.rgba"));
+const CURSOR_PENCIL: &[u8; CURSOR_SIZE * CURSOR_SIZE * 4] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/cursor_pencil.rgba"));
 
 struct CursorSprite {
     rgba: &'static [u8; CURSOR_SIZE * CURSOR_SIZE * 4],
@@ -32,6 +34,10 @@ fn cursor_sprite(kind: CursorKind) -> Option<CursorSprite> {
         CursorKind::Grabbing => Some(CursorSprite {
             rgba: CURSOR_GRABBING,
             hotspot: (16.0, 16.0),
+        }),
+        CursorKind::Pencil => Some(CursorSprite {
+            rgba: CURSOR_PENCIL,
+            hotspot: (3.0, 29.0),
         }),
         CursorKind::Hidden => None,
     }

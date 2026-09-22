@@ -50,6 +50,7 @@ pub(super) fn spawn_cursor_thread(
     cursor: Arc<Mutex<CursorSample>>,
     clicks: ClickQueue,
     suppressed: Arc<AtomicBool>,
+    drawing_cursor: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
 ) {
     thread::Builder::new()
@@ -72,6 +73,8 @@ pub(super) fn spawn_cursor_thread(
             while !stop.load(Ordering::Relaxed) {
                 let base_kind = if suppressed.load(Ordering::Acquire) {
                     CursorKind::Hidden
+                } else if drawing_cursor.load(Ordering::Acquire) {
+                    CursorKind::Pencil
                 } else {
                     cursor_kind(arrow, hand, beam)
                 };
@@ -86,8 +89,8 @@ pub(super) fn spawn_cursor_thread(
                         } else if moved {
                             dragging = true;
                         }
-                        let kind = if base_kind == CursorKind::Hidden {
-                            CursorKind::Hidden
+                        let kind = if matches!(base_kind, CursorKind::Hidden | CursorKind::Pencil) {
+                            base_kind
                         } else if dragging {
                             CursorKind::Grabbing
                         } else {

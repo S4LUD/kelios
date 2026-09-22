@@ -10,6 +10,64 @@ fn start_recording_controls_drag(app: tauri::AppHandle) -> OpResult<()> {
 }
 
 #[tauri::command]
+fn set_recording_delete_confirmation(
+    open: bool,
+    app: tauri::AppHandle,
+) -> OpResult<()> {
+    let Some(controls) = app.get_webview_window("recording-controls") else {
+        return OpResult::err("recording controls unavailable");
+    };
+    let Some(confirmation) = app.get_webview_window("recording-delete-confirmation") else {
+        return OpResult::err("recording deletion confirmation unavailable");
+    };
+    if !open {
+        let _ = confirmation.eval(
+            "document.getElementById('recording-delete-confirmation')?.classList.remove('open')",
+        );
+        let _ = confirmation.set_ignore_cursor_events(true);
+        return OpResult::ok(());
+    }
+    for label in ["camera-controls-menu", "microphone-controls-menu"] {
+        if let Some(menu) = app.get_webview_window(label) {
+            let _ = menu.hide();
+        }
+    }
+    let (Ok(position), Ok(controls_size), Ok(confirmation_size)) = (
+        controls.outer_position(),
+        controls.outer_size(),
+        confirmation.outer_size(),
+    ) else {
+        return OpResult::err("could not position recording deletion confirmation");
+    };
+    let scale = controls.scale_factor().unwrap_or(1.0).max(0.5);
+    let gap = (6.0 * scale).round() as i32;
+    let mut x = position.x + controls_size.width as i32 - confirmation_size.width as i32;
+    if let Ok(Some(monitor)) = controls.current_monitor() {
+        let left = monitor.position().x;
+        let right = left + monitor.size().width as i32 - confirmation_size.width as i32;
+        x = x.clamp(left, right.max(left));
+    }
+    let y = position.y - confirmation_size.height as i32 - gap;
+    let _ = confirmation.set_position(tauri::PhysicalPosition::new(x, y));
+    configure_floating_window(&confirmation);
+    require_window_capture_excluded(&confirmation);
+    if !confirmation.is_visible().unwrap_or(false) {
+        let _ = confirmation.eval(
+            "document.getElementById('recording-delete-confirmation')?.classList.remove('open')",
+        );
+        if let Err(error) = confirmation.show() {
+            return OpResult::err(format!("could not show deletion confirmation: {error}"));
+        }
+    }
+    let _ = confirmation.set_always_on_top(true);
+    let _ = confirmation.set_ignore_cursor_events(false);
+    let _ = confirmation.eval(
+        "requestAnimationFrame(() => requestAnimationFrame(() => document.getElementById('recording-delete-confirmation')?.classList.add('open')))",
+    );
+    OpResult::ok(())
+}
+
+#[tauri::command]
 async fn set_recording_microphone_device(
     device: Option<String>,
     app: tauri::AppHandle,
@@ -156,7 +214,10 @@ async fn set_recording_camera_enabled(
             }
             drop(guard);
             hide_bubble(&app);
-            return OpResult::ok(());
+            return match persist_runtime_camera_selection(&app, &state, None) {
+                Ok(()) => OpResult::ok(()),
+                Err(error) => OpResult::err(error),
+            };
         }
 
         let already_attached = state
@@ -165,8 +226,15 @@ async fn set_recording_camera_enabled(
             .unwrap()
             .as_ref()
             .is_some_and(EngineHandle::camera_available);
-        if !already_attached {
-            let requested = state.15.lock().unwrap().camera_device.clone();
+        let preview_available = state.1.lock().unwrap().is_some();
+        if !already_attached || !preview_available {
+            let requested = state
+                .1
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|preview| preview.device.clone())
+                .unwrap_or_else(|| state.15.lock().unwrap().camera_device.clone());
             let generation = state.4.fetch_add(1, Ordering::AcqRel) + 1;
             let _transition = state.5.lock().unwrap();
             let device = match canonical_camera_id(normalized_device(Some(requested))) {
@@ -205,7 +273,11 @@ async fn set_recording_camera_enabled(
             let Some(handle) = guard.as_mut() else {
                 return OpResult::err("recording ended while the camera was starting");
             };
-            if let Err(error) = handle.attach_external_camera(config) {
+            if handle.camera_available() {
+                if !handle.set_external_camera_slot(config.slot) {
+                    return OpResult::err("camera preview could not be reattached");
+                }
+            } else if let Err(error) = handle.attach_external_camera(config) {
                 return OpResult::err(format!("could not attach camera: {error:#}"));
             }
         } else {
@@ -219,13 +291,94 @@ async fn set_recording_camera_enabled(
                 let _ = window.show();
             }
         }
-        OpResult::ok(())
+        let selected = state
+            .1
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|preview| preview.device.clone());
+        match selected {
+            Some(device) => match persist_runtime_camera_selection(&app, &state, Some(device)) {
+                Ok(()) => OpResult::ok(()),
+                Err(error) => OpResult::err(error),
+            },
+            None => OpResult::err("camera preview is unavailable"),
+        }
     })
     .await
     {
         Ok(result) => result,
         Err(error) => OpResult::err(format!("camera worker failed: {error}")),
     }
+}
+
+#[tauri::command]
+async fn set_recording_camera_device(
+    device: Option<String>,
+    app: tauri::AppHandle,
+) -> OpResult<()> {
+    let generation = {
+        let state: State<AppState> = app.state();
+        if state.0.lock().unwrap().is_none() {
+            return OpResult::err("not recording");
+        }
+        state.4.fetch_add(1, Ordering::AcqRel) + 1
+    };
+    match tauri::async_runtime::spawn_blocking(move || {
+        let state: State<AppState> = app.state();
+        let _transition = state.5.lock().unwrap();
+        let device = match canonical_camera_id(normalized_device(device)) {
+            Ok(device) => device,
+            Err(error) => return OpResult::err(error),
+        };
+        let started = start_preview_inner(&state, device.clone(), generation);
+        if !started.ok {
+            return started;
+        }
+        let Some(config) = runtime_camera_config(&app, &state) else {
+            return OpResult::err("camera preview could not be attached");
+        };
+        {
+            let mut guard = state.0.lock().unwrap();
+            let Some(handle) = guard.as_mut() else {
+                return OpResult::err("recording ended while the camera was changing");
+            };
+            if handle.camera_available() {
+                if !handle.set_external_camera_slot(config.slot.clone()) {
+                    return OpResult::err("camera source could not be changed");
+                }
+            } else if let Err(error) = handle.attach_external_camera(config) {
+                return OpResult::err(format!("could not attach camera: {error:#}"));
+            }
+        }
+        if let Some(window) = app.get_webview_window("cam-bubble") {
+            require_window_capture_excluded(&window);
+        }
+        let preferences = state.15.lock().unwrap().clone();
+        let bubble = state.3.lock().unwrap();
+        let (width, height) = bubble_window_dimensions(&bubble);
+        drop(bubble);
+        show_bubble(&app, &preferences.camera_corner, width, height);
+        match persist_runtime_camera_selection(&app, &state, Some(device)) {
+            Ok(()) => OpResult::ok(()),
+            Err(error) => OpResult::err(error),
+        }
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => OpResult::err(format!("camera switch worker failed: {error}")),
+    }
+}
+
+fn persist_runtime_camera_selection(
+    app: &tauri::AppHandle,
+    state: &State<AppState>,
+    device: Option<String>,
+) -> Result<(), String> {
+    let mut preferences = state.15.lock().unwrap();
+    preferences.camera_device = device.unwrap_or_default();
+    write_preferences(app, &preferences)
 }
 
 fn runtime_camera_config(

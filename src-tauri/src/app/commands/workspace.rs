@@ -25,7 +25,7 @@ fn configure_main_workspace(
         .ok_or_else(|| String::from("main window is unavailable"))?;
     let maximized = window.is_maximized().unwrap_or(false);
     let state: State<AppState> = app.state();
-    let mut workspace = state.19.lock().unwrap();
+    let mut workspace = state.18.lock().unwrap();
 
     if editor == workspace.editor_active {
         return Ok(());
@@ -270,7 +270,7 @@ fn show_recording_controls(app: &tauri::AppHandle) {
     let Some(window) = app.get_webview_window("recording-controls") else {
         return;
     };
-    let _ = window.set_size(tauri::LogicalSize::new(470.0, 64.0));
+    let _ = window.set_size(tauri::LogicalSize::new(410.0, 64.0));
     let monitor = app
         .get_webview_window("main")
         .and_then(|main| main.current_monitor().ok().flatten())
@@ -295,8 +295,22 @@ fn show_recording_controls(app: &tauri::AppHandle) {
         x + (width as i32 - control_size.width as i32) / 2,
         y + height as i32 - control_size.height as i32 - 24,
     ));
+    // Keep the transparent confirmation host composited while recording. Its
+    // content remains hidden and click-through until requested, avoiding a
+    // stale-frame flash from repeatedly showing the native webview.
+    if let Some(confirmation) = app.get_webview_window("recording-delete-confirmation") {
+        configure_floating_window(&confirmation);
+        set_window_capture_excluded(&confirmation, true);
+        let _ = confirmation.eval(
+            "document.getElementById('recording-delete-confirmation')?.classList.remove('open')",
+        );
+        let _ = confirmation.set_ignore_cursor_events(true);
+        let _ = confirmation.show();
+        let _ = confirmation.set_always_on_top(true);
+    }
     set_window_capture_excluded(&window, true);
     let _ = window.show();
+    let _ = window.set_always_on_top(true);
 }
 
 /// Places the live recording monitor on a different physical display when

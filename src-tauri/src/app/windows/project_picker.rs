@@ -18,7 +18,7 @@ async fn open_project_picker_window(app: tauri::AppHandle) -> OpResult<()> {
     let (picker_width, picker_height) = project_picker_size(&main);
     let state: State<AppState> = app.state();
     {
-        let mut picker = state.18.lock().unwrap();
+        let mut picker = state.17.lock().unwrap();
         picker.request_id = picker.request_id.wrapping_add(1).max(1);
         picker.outcome = None;
     }
@@ -121,7 +121,7 @@ fn center_project_picker(parent: &tauri::WebviewWindow, picker: &tauri::WebviewW
 
 #[tauri::command]
 fn get_project_picker_request_id(state: State<AppState>) -> u64 {
-    state.18.lock().unwrap().request_id
+    state.17.lock().unwrap().request_id
 }
 
 #[tauri::command]
@@ -130,7 +130,7 @@ fn show_project_picker_window(
     app: tauri::AppHandle,
     state: State<AppState>,
 ) -> OpResult<()> {
-    if state.18.lock().unwrap().request_id != request_id {
+    if state.17.lock().unwrap().request_id != request_id {
         return OpResult::err("project library request expired");
     }
     let Some(picker) = app.get_webview_window("project-picker") else {
@@ -154,7 +154,7 @@ fn complete_project_picker(
     app: tauri::AppHandle,
     state: State<AppState>,
 ) -> OpResult<()> {
-    state.18.lock().unwrap().outcome = Some(selected_path);
+    state.17.lock().unwrap().outcome = Some(selected_path);
     close_project_picker_window(&app);
     OpResult::ok(())
 }
@@ -171,7 +171,7 @@ fn close_project_picker_window(app: &tauri::AppHandle) {
 
 #[tauri::command]
 fn take_project_picker_result(state: State<AppState>) -> ProjectPickerPoll {
-    let mut picker = state.18.lock().unwrap();
+    let mut picker = state.17.lock().unwrap();
     match picker.outcome.take() {
         Some(selected_path) => ProjectPickerPoll {
             completed: true,

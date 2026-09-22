@@ -23,6 +23,8 @@ mod annotation_toolbar;
 // Editor feature.
 #[path = "features/editor/editor_annotations.rs"]
 mod editor_annotations;
+#[path = "features/editor/editor_ai_panel.rs"]
+mod editor_ai_panel;
 #[path = "features/editor/editor_camera_playback.rs"]
 mod editor_camera_playback;
 #[path = "features/editor/editor_commands.rs"]
@@ -39,6 +41,8 @@ mod editor_timeline;
 mod editor_timeline_support;
 #[path = "features/editor/editor_timeline_tracks.rs"]
 mod editor_timeline_tracks;
+#[path = "features/editor/editor_tools_panel.rs"]
+mod editor_tools_panel;
 #[path = "features/editor/editor_video_slot.rs"]
 mod editor_video_slot;
 #[path = "features/editor/preview_canvas.rs"]
@@ -71,6 +75,8 @@ mod recorder_screen;
 mod settings_screen;
 #[path = "screens/source_picker.rs"]
 mod source_picker;
+#[path = "screens/area_selection.rs"]
+mod area_selection;
 
 // Shared state and data-transfer models.
 #[path = "state/models.rs"]
@@ -88,10 +94,12 @@ use audio_settings::AudioSettings;
 use brand_logo::KeliosLogo;
 use camera_settings::CameraSettings;
 use editor_commands::*;
+use editor_ai_panel::EditorAiPanel;
 use editor_export::EditorExportControl;
 use editor_playback::*;
 use editor_preview::EditorPreview;
 use editor_timeline::TimelineView;
+use editor_tools_panel::EditorToolsPanel;
 use editor_video_slot::EditorVideoSlot;
 use editor_window::EditorWindow;
 use formatting::*;
@@ -107,17 +115,19 @@ use projects_screen::ProjectsScreen;
 use recorder_actions::{RecorderActionState, start_recording};
 use recorder_modes::RecorderModeBar;
 use recorder_overview::{RecorderOverview, RecorderStats};
-use recorder_screen::{RecorderAlert, RecorderScreen};
-use recording_controls::{CameraControlsMenu, MicrophoneControlsMenu, RecordingControls};
+use recorder_screen::RecorderScreen;
+use recording_controls::{CameraControlsMenu, MicrophoneControlsMenu, RecordingControls, RecordingDeleteConfirmation};
 use recording_settings::RecordingSettings;
 use recording_toast::RecordingToast;
 use runtime::{
-    Stylesheets, apply_theme_preference, next_animation_frame, prefers_reduced_motion,
-    set_cursor_suppressed, sleep_ms, stored_theme_preference, stored_theme_preference_override,
+    Stylesheets, apply_theme_preference, complete_startup, next_animation_frame,
+    prefers_reduced_motion, set_cursor_suppressed, sleep_ms, stored_theme_preference,
+    stored_theme_preference_override,
 };
 use settings_screen::SettingsScreen;
 use settings_select::SettingsSelect;
 use source_picker::SourcePicker;
+use area_selection::AreaSelectionOverlay;
 use window_chrome::WindowChrome;
 use workspace_switcher::{
     WorkspaceSwitcher, WorkspaceTransition, transition_workspace_content,

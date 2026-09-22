@@ -21,6 +21,8 @@ pub enum CursorKind {
     Hand,
     /// Pointer moving while a mouse button remains held.
     Grabbing,
+    /// Presenter drawing with the Kelios annotation tools.
+    Pencil,
     /// Text field / typing.
     IBeam,
     /// Cursor hidden by the OS (e.g. while typing) — draw nothing.
@@ -110,6 +112,7 @@ pub struct CaptureHandle {
     /// Primary monitor size in px (the M0 source dimensions).
     pub source_size: (u32, u32),
     cursor_suppressed: Arc<AtomicBool>,
+    drawing_cursor: Arc<AtomicBool>,
     thread_id: u32,
     stop: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
@@ -118,6 +121,10 @@ pub struct CaptureHandle {
 impl CaptureHandle {
     pub fn set_cursor_suppressed(&self, suppressed: bool) {
         self.cursor_suppressed.store(suppressed, Ordering::Release);
+    }
+
+    pub fn set_drawing_cursor(&self, active: bool) {
+        self.drawing_cursor.store(active, Ordering::Release);
     }
 
     /// Stops capture (posts WM_QUIT to unblock the message pump) and joins
@@ -197,15 +204,19 @@ pub fn spawn_capture(
 
     let cursor = Arc::new(Mutex::new(CursorSample::default()));
     let cursor_suppressed = Arc::new(AtomicBool::new(false));
+    let drawing_cursor = Arc::new(AtomicBool::new(false));
     let clicks: ClickQueue = Arc::new(Mutex::new(std::collections::VecDeque::new()));
-    spawn_cursor_thread(
-        epoch,
-        target.clone(),
-        cursor.clone(),
-        clicks.clone(),
-        cursor_suppressed.clone(),
-        stop.clone(),
-    );
+    if config.capture_cursor {
+        spawn_cursor_thread(
+            epoch,
+            target.clone(),
+            cursor.clone(),
+            clicks.clone(),
+            cursor_suppressed.clone(),
+            drawing_cursor.clone(),
+            stop.clone(),
+        );
+    }
 
     // One-shot channel: capture thread reports the source size + its thread
     // id (needed to post WM_QUIT on stop), or an initialization error.
@@ -244,6 +255,7 @@ pub fn spawn_capture(
         clicks,
         source_size: (source_w_ready, source_h_ready),
         cursor_suppressed,
+        drawing_cursor,
         thread_id,
         stop: handle_stop,
         join: Some(join),
@@ -262,7 +274,12 @@ pub fn capture_source_thumbnail(id: &str, width: u32, height: u32) -> Result<Cap
     let stop = Arc::new(AtomicBool::new(false));
     let epoch = Instant::now();
     let handle = spawn_capture(
-        &CaptureConfig { fps: 15, target },
+        &CaptureConfig {
+            fps: 15,
+            target,
+            capture_cursor: false,
+            output_size: Some((width, height)),
+        },
         epoch,
         tx,
         rx.clone(),

@@ -29,7 +29,7 @@ pub(super) fn WorkspaceSwitcher(
         return rsx! {};
     }
     rsx! {
-        nav { class: "workspace-switcher", aria_label: "Main workspace",
+        nav { class: "workspace-switcher app-segmented-switch", aria_label: "Main workspace",
             WorkspaceButton {
                 label: "Recorder",
                 active: current == "recorder",

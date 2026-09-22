@@ -81,6 +81,16 @@ fn get_recording_preview_frame(after: Option<u64>, state: State<AppState>) -> ta
 
 #[tauri::command]
 fn get_status(state: State<AppState>) -> StatusInfo {
+    // Clone both values under one preference lock. Lock guards created inside
+    // a struct literal live until the literal is complete, so locking the same
+    // mutex once per field would deadlock the idle startup status request.
+    let (saved_camera_device, saved_camera_background) = {
+        let preferences = state.15.lock().unwrap();
+        (
+            preferences.camera_device.clone(),
+            preferences.camera_background.clone(),
+        )
+    };
     let guard = state.0.lock().unwrap();
     match guard.as_ref() {
         Some(handle) => {
@@ -111,7 +121,14 @@ fn get_status(state: State<AppState>) -> StatusInfo {
                 system_audio_level,
                 camera_available: handle.camera_available(),
                 camera_enabled: handle.camera_enabled(),
-                camera_background: state.15.lock().unwrap().camera_background.clone(),
+                camera_device: state
+                    .1
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|preview| preview.device.clone())
+                    .unwrap_or_default(),
+                camera_background: saved_camera_background,
                 live_preview: handle.live_preview_enabled(),
                 annotation_active: state.13.load(Ordering::Acquire),
                 annotations_visible: handle.annotations_visible(),
@@ -143,7 +160,8 @@ fn get_status(state: State<AppState>) -> StatusInfo {
             system_audio_level: 0.0,
             camera_available: false,
             camera_enabled: false,
-            camera_background: state.15.lock().unwrap().camera_background.clone(),
+            camera_device: saved_camera_device,
+            camera_background: saved_camera_background,
             live_preview: false,
             annotation_active: false,
             annotations_visible: false,

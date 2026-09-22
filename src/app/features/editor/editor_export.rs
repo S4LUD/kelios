@@ -31,6 +31,9 @@ pub(super) fn EditorExportControl(project_path: String) -> Element {
     let mut error = use_signal(String::new);
     let mut dismissed_failure = use_signal(String::new);
     let mut show_completion = use_signal(|| false);
+    let mut show_quality_picker = use_signal(|| false);
+    let mut selected_quality = use_signal(|| String::from("high"));
+    let mut export_starting = use_signal(|| false);
     use_future(move || async move {
         loop {
             if let Ok(next) = serde_wasm_bindgen::from_value::<EditorExportStatus>(
@@ -63,22 +66,101 @@ pub(super) fn EditorExportControl(project_path: String) -> Element {
             } else {
                 button {
                     class: "editor-export-start",
-                    onclick: move |_| async move {
-                        error.set(String::new());
-                        dismissed_failure.set(String::new());
-                        match serde_wasm_bindgen::from_value::<EditorExportResp>(
-                            invoke("start_editor_export", JsValue::UNDEFINED).await,
-                        ) {
-                            Ok(EditorExportResp { ok: true, data: Some(next), .. }) => {
-                                set_editor_export_interaction_locked(next.state == "running");
-                                show_completion.set(next.state == "running");
-                                status.set(next);
-                            },
-                            Ok(response) => error.set(response.error.unwrap_or_else(|| String::from("Could not start export."))),
-                            Err(_) => error.set(String::from("Unexpected export response.")),
-                        }
-                    },
+                    disabled: export_starting(),
+                    onclick: move |_| show_quality_picker.set(true),
                     "Export"
+                }
+            }
+        }
+        if show_quality_picker() {
+            div {
+                class: "editor-export-modal-layer",
+                role: "dialog",
+                aria_modal: "true",
+                aria_labelledby: "editor-export-quality-title",
+                aria_describedby: "editor-export-quality-description",
+                div { class: "editor-export-modal-backdrop", aria_hidden: "true" }
+                section { class: "editor-export-modal editor-export-quality-modal",
+                    div { class: "editor-export-quality-heading",
+                        h2 { id: "editor-export-quality-title", "Choose export quality" }
+                        p {
+                            id: "editor-export-quality-description",
+                            "Choose the balance of detail and file size for this video."
+                        }
+                    }
+                    div { class: "editor-export-quality-options", role: "group", aria_label: "Export quality",
+                        button {
+                            class: if selected_quality() == "standard" { "editor-export-quality-option selected" } else { "editor-export-quality-option" },
+                            aria_pressed: selected_quality() == "standard",
+                            onclick: move |_| selected_quality.set(String::from("standard")),
+                            span { class: "editor-export-quality-copy",
+                                strong { "Standard" }
+                                small { "Up to 720p · Smaller file" }
+                            }
+                            span { class: "editor-export-quality-check", aria_hidden: "true" }
+                        }
+                        button {
+                            class: if selected_quality() == "high" { "editor-export-quality-option selected" } else { "editor-export-quality-option" },
+                            aria_pressed: selected_quality() == "high",
+                            onclick: move |_| selected_quality.set(String::from("high")),
+                            span { class: "editor-export-quality-copy",
+                                span { class: "editor-export-quality-title-row",
+                                    strong { "High" }
+                                    em { "Recommended" }
+                                }
+                                small { "Up to 1080p · Crisp, balanced output" }
+                            }
+                            span { class: "editor-export-quality-check", aria_hidden: "true" }
+                        }
+                        button {
+                            class: if selected_quality() == "original" { "editor-export-quality-option selected" } else { "editor-export-quality-option" },
+                            aria_pressed: selected_quality() == "original",
+                            onclick: move |_| selected_quality.set(String::from("original")),
+                            span { class: "editor-export-quality-copy",
+                                strong { "Original" }
+                                small { "Source resolution · Maximum detail" }
+                            }
+                            span { class: "editor-export-quality-check", aria_hidden: "true" }
+                        }
+                    }
+                    div { class: "editor-export-modal-actions editor-export-quality-actions",
+                        button {
+                            class: "secondary",
+                            disabled: export_starting(),
+                            onclick: move |_| show_quality_picker.set(false),
+                            "Cancel"
+                        }
+                        button {
+                            disabled: export_starting(),
+                            onclick: move |_| async move {
+                                export_starting.set(true);
+                                error.set(String::new());
+                                dismissed_failure.set(String::new());
+                                let Ok(args) = serde_wasm_bindgen::to_value(&EditorExportArgs {
+                                    quality: selected_quality(),
+                                }) else {
+                                    export_starting.set(false);
+                                    error.set(String::from("Could not prepare export settings."));
+                                    return;
+                                };
+                                let response = serde_wasm_bindgen::from_value::<EditorExportResp>(
+                                    invoke("start_editor_export", args).await,
+                                );
+                                export_starting.set(false);
+                                show_quality_picker.set(false);
+                                match response {
+                                    Ok(EditorExportResp { ok: true, data: Some(next), .. }) => {
+                                        set_editor_export_interaction_locked(next.state == "running");
+                                        show_completion.set(next.state == "running");
+                                        status.set(next);
+                                    },
+                                    Ok(response) => error.set(response.error.unwrap_or_else(|| String::from("Could not start export."))),
+                                    Err(_) => error.set(String::from("Unexpected export response.")),
+                                }
+                            },
+                            if export_starting() { "Opening…" } else { "Continue" }
+                        }
+                    }
                 }
             }
         }

@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="color-scheme" content="dark" />
+        <title>Kelios</title>
+        <style>
+            :root {
+                font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+                color: #f4f7ff;
+                background: #191b27;
+            }
+
+            * { box-sizing: border-box; }
+
+            html, body {
+                width: 100%;
+                height: 100%;
+                margin: 0;
+                overflow: hidden;
+                user-select: none;
+            }
+
+            body {
+                display: grid;
+                place-items: center;
+                background:
+                    radial-gradient(circle at 22% 12%, rgba(64, 116, 239, .17), transparent 48%),
+                    radial-gradient(circle at 88% 20%, rgba(113, 74, 137, .13), transparent 46%),
+                    linear-gradient(145deg, #1b2030, #191822 74%);
+            }
+
+            .mark {
+                position: relative;
+                display: grid;
+                width: 116px;
+                height: 116px;
+                place-items: center;
+                animation: enter 320ms cubic-bezier(.2, .8, .2, 1) both;
+            }
+
+            .mark::before,
+            .mark::after {
+                position: absolute;
+                border: 1px solid rgba(100, 145, 255, .22);
+                border-radius: 50%;
+                content: "";
+                inset: 8px;
+            }
+
+            .mark::after {
+                border-color: rgba(100, 145, 255, .12);
+                inset: -5px;
+                animation: breathe 1.8s ease-in-out infinite;
+            }
+
+            svg {
+                position: relative;
+                z-index: 1;
+                width: 68px;
+                height: 68px;
+                filter: drop-shadow(0 8px 18px rgba(0, 0, 0, .28));
+            }
+
+            @keyframes enter {
+                from { opacity: 0; transform: scale(.9); }
+                to { opacity: 1; transform: scale(1); }
+            }
+
+            @keyframes breathe {
+                0%, 100% { opacity: .45; transform: scale(.96); }
+                50% { opacity: 1; transform: scale(1.04); }
+            }
+
+            @media (prefers-reduced-motion: reduce) {
+                .mark, .mark::after { animation: none; }
+            }
+        </style>
+    </head>
+    <body>
+        <main class="mark" role="status" aria-label="Starting Kelios">
+            <svg viewBox="0 0 1095 1095" aria-hidden="true">
+                <path fill="#f7f9ff" fill-rule="evenodd" d="M 348 80 C 362 78, 374 89, 374 105 L 374 431 C 374 444, 368 451, 357 459 C 316 489, 294 538, 294 590 C 294 648, 320 700, 360 729 C 370 736, 374 744, 374 756 L 374 1013 C 374 1026, 367 1035, 356 1037 C 347 1039, 340 1035, 330 1029 L 251 979 C 236 969, 222 958, 208 946 C 181 922, 167 889, 167 853 L 167 272 C 167 230, 183 201, 216 174 L 270 132 C 289 117, 307 104, 326 91 C 336 84, 342 81, 348 80 Z M 518 418 C 535 401, 550 384, 568 369 L 691 250 C 708 234, 727 226, 750 222 C 767 219, 789 219, 809 219 L 930 219 C 940 219, 947 224, 948 231 C 949 237, 945 242, 938 248 L 756 420 C 720 454, 684 490, 648 528 C 637 495, 616 468, 588 448 C 568 433, 544 423, 518 418 Z M 648 656 C 665 677, 684 699, 702 721 L 925 959 C 933 968, 931 977, 924 982 C 918 986, 908 986, 897 985 L 742 985 C 721 985, 703 981, 687 973 C 670 965, 656 954, 642 938 L 482 769 C 530 770, 573 752, 606 721 C 625 704, 638 681, 648 656 Z"/>
+                <circle cx="477" cy="593" r="130" fill="#73cffc"/>
+            </svg>
+        </main>
+    </body>
+</html>

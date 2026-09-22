@@ -7,6 +7,7 @@ fn start_recording(
     format: String,
     fps: Option<String>,
     capture_target: Option<String>,
+    capture_region: Option<CaptureRegionSelection>,
     mic: Option<bool>,
     system: Option<bool>,
     mic_device: Option<String>,
@@ -21,6 +22,7 @@ fn start_recording(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> OpResult<StartInfo> {
+    stop_capture_previews_now();
     state.9.lock().unwrap().take();
     let mut guard = state.0.lock().unwrap();
     if guard.is_some() {
@@ -56,7 +58,19 @@ fn start_recording(
         Some("off") => kelios_engine::VoiceProcessing::Off,
         Some(other) => return OpResult::err(format!("unknown voice processing mode: {other}")),
     };
-    let capture_target = match resolve_capture_target_id(capture_target.as_deref()) {
+    let resolved_target = if let Some(region) = capture_region {
+        kelios_engine::resolve_region_target(
+            &region.display_id,
+            region.x,
+            region.y,
+            region.width,
+            region.height,
+        )
+        .map_err(|error| format!("{error:#}"))
+    } else {
+        resolve_capture_target_id(capture_target.as_deref())
+    };
+    let capture_target = match resolved_target {
         Ok(target) => target,
         Err(err) => return OpResult::err(format!("invalid capture target: {err}")),
     };
@@ -76,6 +90,15 @@ fn start_recording(
         target_bounds.width,
         target_bounds.height,
     );
+    let annotation_host_bounds = match &capture_target {
+        kelios_engine::CaptureTarget::Region { display_bounds, .. } => (
+            display_bounds.x,
+            display_bounds.y,
+            display_bounds.width,
+            display_bounds.height,
+        ),
+        _ => preview_target_bounds,
+    };
     let separate_media = separate_media.unwrap_or(true);
     let live_preview = live_preview.unwrap_or(false);
     // Keep the contextual camera controls available. The entire native bubble
@@ -171,7 +194,12 @@ fn start_recording(
             let effective_fps = handle.fps;
             *guard = Some(handle);
             *state.16.lock().unwrap() = Some(preview_target_bounds);
-            show_annotation_overlay(&app, &state, preview_target_bounds);
+            show_annotation_overlay(
+                &app,
+                &state,
+                annotation_host_bounds,
+                preview_target_bounds,
+            );
             if live_preview {
                 show_recording_preview(&app, preview_target_bounds);
             } else {
@@ -191,6 +219,7 @@ fn start_recording(
         }
         Err(err) => {
             hide_recording_preview(&app);
+            close_area_selection(&app);
             set_bubble_controls_visible(&app, &state, true);
             let _ = state.2.lock().unwrap().resume();
             let _ = state.11.lock().unwrap().resume();
@@ -204,6 +233,10 @@ fn stop_recording(app: tauri::AppHandle, state: State<AppState>) -> OpResult<Don
     *state.16.lock().unwrap() = None;
     hide_recording_preview(&app);
     hide_annotation_overlay(&app, &state);
+    if let Some(overlay) = app.get_webview_window("area-selection-overlay") {
+        let _ = overlay.set_ignore_cursor_events(false);
+        let _ = overlay.hide();
+    }
     let handle = state.0.lock().unwrap().take();
     let result = match handle {
         Some(handle) => match handle.stop() {
@@ -229,7 +262,11 @@ fn stop_recording(app: tauri::AppHandle, state: State<AppState>) -> OpResult<Don
     if let Some(controls) = app.get_webview_window("recording-controls") {
         let _ = controls.hide();
     }
-    for label in ["camera-controls-menu", "microphone-controls-menu"] {
+    for label in [
+        "camera-controls-menu",
+        "microphone-controls-menu",
+        "recording-delete-confirmation",
+    ] {
         if let Some(menu) = app.get_webview_window(label) {
             let _ = menu.hide();
         }
@@ -255,6 +292,88 @@ fn stop_recording(app: tauri::AppHandle, state: State<AppState>) -> OpResult<Don
         notify_recording_complete(&app, &state, info);
     }
     result
+}
+
+#[tauri::command]
+fn delete_recording(app: tauri::AppHandle, state: State<AppState>) -> OpResult<()> {
+    *state.16.lock().unwrap() = None;
+    hide_recording_preview(&app);
+    hide_annotation_overlay(&app, &state);
+    if let Some(overlay) = app.get_webview_window("area-selection-overlay") {
+        let _ = overlay.set_ignore_cursor_events(false);
+        let _ = overlay.hide();
+    }
+
+    let handle = state.0.lock().unwrap().take();
+    let result = match handle {
+        Some(handle) => match handle.stop() {
+            Ok(output) => remove_discarded_recording(&app, &output.output_path),
+            Err(error) => Err(format!("could not finalize recording for deletion: {error:#}")),
+        },
+        None => Err("not recording".to_string()),
+    };
+
+    set_bubble_controls_visible(&app, &state, true);
+    let _ = state.2.lock().unwrap().resume();
+    let _ = state.11.lock().unwrap().resume();
+    if let Some(controls) = app.get_webview_window("recording-controls") {
+        let _ = controls.hide();
+    }
+    for label in [
+        "camera-controls-menu",
+        "microphone-controls-menu",
+        "recording-delete-confirmation",
+    ] {
+        if let Some(menu) = app.get_webview_window(label) {
+            let _ = menu.hide();
+        }
+    }
+    restore_main_after_recording(&app);
+
+    match result {
+        Ok(()) => OpResult::ok(()),
+        Err(error) => {
+            let message = format!(
+                "{error}. If finalization succeeded, the file remains in Kelios Recordings."
+            );
+            if let Err(notification_error) =
+                show_system_notification(&app, "Could not delete recording", &message)
+            {
+                eprintln!("could not show recording deletion error: {notification_error}");
+            }
+            OpResult::err(message)
+        }
+    }
+}
+
+fn remove_discarded_recording(
+    app: &tauri::AppHandle,
+    output_path: &std::path::Path,
+) -> Result<(), String> {
+    let recordings_root = default_out_dir(app)
+        .canonicalize()
+        .map_err(|error| format!("could not resolve recordings folder: {error}"))?;
+    let output = output_path
+        .canonicalize()
+        .map_err(|error| format!("could not resolve discarded recording: {error}"))?;
+    if output == recordings_root || !output.starts_with(&recordings_root) {
+        return Err(format!(
+            "refusing to delete recording outside {}",
+            recordings_root.display()
+        ));
+    }
+    let metadata = output
+        .metadata()
+        .map_err(|error| format!("could not inspect discarded recording: {error}"))?;
+    if metadata.is_dir() {
+        std::fs::remove_dir_all(&output)
+            .map_err(|error| format!("could not delete discarded recording: {error}"))
+    } else if metadata.is_file() {
+        std::fs::remove_file(&output)
+            .map_err(|error| format!("could not delete discarded recording: {error}"))
+    } else {
+        Err("discarded recording is not a regular file or folder".to_string())
+    }
 }
 
 #[tauri::command]

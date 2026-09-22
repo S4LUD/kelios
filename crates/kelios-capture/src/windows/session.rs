@@ -111,7 +111,7 @@ pub(super) fn run_capture(
         interval,
         epoch,
         crop,
-        output_size: (source_w, source_h),
+        output_size: config.output_size.unwrap_or((source_w, source_h)),
     };
     let event_handler = windows::Foundation::TypedEventHandler::<
         Direct3D11CaptureFramePool,

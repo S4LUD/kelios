@@ -82,6 +82,8 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
         &CaptureConfig {
             fps,
             target: config.capture_target,
+            capture_cursor: true,
+            output_size: None,
         },
         epoch,
         frame_tx,
@@ -325,10 +327,11 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
         })
     });
 
+    let camera_feed = Arc::new(Mutex::new(cam_feed.clone()));
     let camera_track = if config.separate_media {
-        cam_feed.as_ref().and_then(|feed| {
+        cam_feed.as_ref().and_then(|_| {
             match spawn_camera_track(
-                feed.slot.clone(),
+                camera_feed.clone(),
                 recording_out_dir.clone(),
                 config.format,
                 fps,
@@ -377,7 +380,6 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
     let transform_status_scale = zoom_status.scale.clone();
     let transform_cursor = capture.cursor.clone();
     let transform_clicks = capture.clicks.clone();
-    let camera_feed = Arc::new(Mutex::new(cam_feed.clone()));
     let transform_camera_feed = camera_feed.clone();
     let camera_enabled = Arc::new(AtomicBool::new(cam_feed.is_some()));
     let transform_camera_enabled = camera_enabled.clone();

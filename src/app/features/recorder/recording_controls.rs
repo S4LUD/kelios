@@ -37,8 +37,26 @@ pub(super) fn RecordingControls() -> Element {
                     MenuChevron { label: "Camera background", active: menu_open.read().as_str() == "camera", disabled: busy() || !current.recording, onclick: move |event: MouseEvent| toggle_menu(menu_open, "camera", event.data().client_coordinates().x) }
                 }
                 IconControl { label: if current.annotation_active { "Finish drawing" } else { "Draw on screen" }, class: if current.annotation_active { "annotate active" } else if current.annotations_visible { "annotate visible" } else { "annotate" }, disabled: busy() || !current.recording, onclick: move |_| run_simple("toggle_annotation_mode", busy), Pencil { size: 17, stroke_width: 2 } }
-                button { class: "floating-control-button", disabled: busy() || !current.recording, onclick: move |_| toggle_pause(status, busy), if current.paused { "Resume" } else { "Pause" } }
-                button { class: "floating-control-button stop", disabled: busy() || !current.recording, onclick: move |_| run_simple("stop_recording", busy), "Stop" }
+                IconControl { label: if current.paused { "Resume recording" } else { "Pause recording" }, class: "pause", disabled: busy() || !current.recording, onclick: move |_| toggle_pause(status, busy), if current.paused { Play { size: 17, stroke_width: 2 } } else { Pause { size: 17, stroke_width: 2 } } }
+                IconControl { label: "Stop and save recording", class: "stop", disabled: busy() || !current.recording, onclick: move |_| run_simple("stop_recording", busy), Square { size: 16, stroke_width: 2 } }
+                IconControl { label: "Delete recording", class: "delete", disabled: busy() || !current.recording, onclick: move |_| show_delete_confirmation(), Trash { size: 17, stroke_width: 2 } }
+            }
+        }
+    }
+}
+
+pub(super) fn RecordingDeleteConfirmation() -> Element {
+    rsx! {
+        Stylesheets {}
+        div { class: "floating-delete-confirmation-shell",
+            onpointerenter: move |_| async move { set_cursor_suppressed(true).await; },
+            onpointerleave: move |_| async move { set_cursor_suppressed(false).await; },
+            div { id: "recording-delete-confirmation", class: "floating-delete-confirmation", role: "alertdialog", aria_modal: "true", aria_label: "Delete recording confirmation",
+                span { "Delete this recording?" }
+                div { class: "floating-delete-actions",
+                    button { class: "floating-delete-cancel", onclick: move |_| close_delete_confirmation(false), "Cancel" }
+                    button { class: "floating-delete-confirm", onclick: move |_| close_delete_confirmation(true), "Confirm" }
+                }
             }
         }
     }
@@ -46,15 +64,47 @@ pub(super) fn RecordingControls() -> Element {
 
 pub(super) fn CameraControlsMenu() -> Element {
     let status = use_signal(StatusInfo::default);
+    let mut devices = use_signal(Vec::<CameraDevice>::new);
     let busy = use_signal(|| false);
     use_future(move || poll_recording_status(status));
     use_future(fit_recording_menu_to_content);
+    use_future(move || async move {
+        let raw = invoke("list_cameras", JsValue::UNDEFINED).await;
+        if let Ok(cameras) = serde_wasm_bindgen::from_value::<Vec<CameraDevice>>(raw) {
+            devices.set(cameras);
+        }
+    });
+    use_effect(move || {
+        let _device_count = devices.read().len();
+        spawn(fit_recording_menu_to_content());
+    });
     let current = status.read().clone();
     rsx! {
         Stylesheets {}
         div { class: "floating-recording-menu-shell",
-            div { class: "floating-recording-menu floating-selection-menu",
-                span { class: "floating-menu-title", "Camera background" }
+            div { class: "floating-recording-menu floating-selection-menu floating-camera-menu",
+                span { class: "floating-menu-title", "Camera source" }
+                div { class: "floating-source-list",
+                    button {
+                        class: if current.camera_device.is_empty() { "floating-source active" } else { "floating-source" },
+                        disabled: busy() || !current.recording,
+                        onclick: move |_| set_camera_source(None, busy),
+                        "System default"
+                    }
+                    for device in devices.read().iter() {
+                        button {
+                            class: if current.camera_device.eq_ignore_ascii_case(&device.id) { "floating-source active" } else { "floating-source" },
+                            title: "{device.name}",
+                            disabled: busy() || !current.recording,
+                            onclick: {
+                                let id = device.id.clone();
+                                move |_| set_camera_source(Some(id.clone()), busy)
+                            },
+                            "{device.name}"
+                        }
+                    }
+                }
+                span { class: "floating-menu-title floating-menu-section-title", "Camera background" }
                 div { class: "floating-source-list",
                     for (kind, label) in [("blur", "Blur"), ("color", "Color"), ("image", "Image")] {
                         button {
@@ -176,6 +226,33 @@ async fn toggle_pause(status: Signal<StatusInfo>, busy: Signal<bool>) {
     .await;
 }
 
+fn show_delete_confirmation() {
+    spawn(async move {
+        let args = serde_wasm_bindgen::to_value(&DeleteConfirmationArgs { open: true }).unwrap();
+        let _ = invoke("set_recording_delete_confirmation", args).await;
+    });
+}
+
+fn close_delete_confirmation(delete: bool) {
+    spawn(async move {
+        if let Some(element) = web_sys::window()
+            .and_then(|window| window.document())
+            .and_then(|document| document.get_element_by_id("recording-delete-confirmation"))
+        {
+            let _ = element.set_attribute("class", "floating-delete-confirmation");
+        }
+        sleep_ms(160).await;
+        set_cursor_suppressed(false).await;
+        if delete {
+            let _ = invoke("delete_recording", JsValue::UNDEFINED).await;
+        } else {
+            let args = serde_wasm_bindgen::to_value(&DeleteConfirmationArgs { open: false })
+                .unwrap();
+            let _ = invoke("set_recording_delete_confirmation", args).await;
+        }
+    });
+}
+
 async fn toggle_audio(command: &'static str, muted: bool, mut busy: Signal<bool>) {
     if busy() {
         return;
@@ -197,6 +274,19 @@ async fn toggle_camera(status: Signal<StatusInfo>, mut busy: Signal<bool>) {
     .unwrap();
     let _ = invoke("set_recording_camera_enabled", args).await;
     busy.set(false);
+}
+
+fn set_camera_source(device: Option<String>, busy: Signal<bool>) {
+    spawn(async move {
+        let mut busy = busy;
+        if busy() {
+            return;
+        }
+        busy.set(true);
+        let args = serde_wasm_bindgen::to_value(&DeviceArgs { device }).unwrap();
+        let _ = invoke("set_recording_camera_device", args).await;
+        busy.set(false);
+    });
 }
 
 async fn set_camera_background_runtime(

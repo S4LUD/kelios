@@ -247,6 +247,7 @@ pub(super) fn EditorWindow(on_projects: EventHandler<()>) -> Element {
                 if let Some(active) = session.read().as_ref() {
                     div { class: "editor-workspace",
                         div { class: "editor-upper-workspace",
+                            EditorToolsPanel {}
                             EditorPreview {
                                 key: "{active.project.project_id}",
                                 project: active.project.clone(),
@@ -255,6 +256,7 @@ pub(super) fn EditorWindow(on_projects: EventHandler<()>) -> Element {
                                 playing: preview_playing,
                                 playhead_seconds: preview_time,
                             }
+                            EditorAiPanel {}
                         }
                         TimelineView {
                             project: active.project.clone(),

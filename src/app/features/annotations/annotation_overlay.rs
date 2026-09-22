@@ -1,6 +1,8 @@
 use super::annotation_toolbar::AnnotationToolbar;
 use super::*;
 
+static ANNOTATION_PENCIL_CURSOR: Asset = asset!("/assets/cursors/pencil.svg");
+
 pub(super) const COLORS: [[u8; 4]; 5] = [
     [255, 91, 105, 255],
     [255, 210, 74, 255],
@@ -105,6 +107,7 @@ pub(super) fn AnnotationOverlay() -> Element {
             svg {
                 id: "annotation-canvas",
                 class: "annotation-canvas",
+                style: "cursor: url('{ANNOTATION_PENCIL_CURSOR}') 3 29, crosshair;",
                 view_box: "0 0 10000 10000",
                 preserve_aspect_ratio: "none",
                 onpointerdown: move |event| {
@@ -137,15 +140,16 @@ pub(super) fn AnnotationOverlay() -> Element {
                         let chosen_tool = tool();
                         let mut rgba = color();
                         if chosen_tool == AnnotationTool::Highlighter { rgba[3] = 92; }
+                        let display_width = if chosen_tool == AnnotationTool::Highlighter {
+                            width().max(3).saturating_mul(3)
+                        } else {
+                            width().max(1)
+                        };
                         next.strokes.push(AnnotationStroke {
                             id: next.revision,
                             tool: chosen_tool,
                             color: rgba,
-                            width_milli: if chosen_tool == AnnotationTool::Highlighter {
-                                width().max(3).saturating_mul(3)
-                            } else {
-                                width().max(1)
-                            },
+                            width_milli: normalized_stroke_width(display_width),
                             points: if matches!(chosen_tool, AnnotationTool::Pen | AnnotationTool::Highlighter) {
                                 vec![point]
                             } else {
@@ -208,7 +212,7 @@ pub(super) fn AnnotationOverlay() -> Element {
                         d: "{stroke_path(stroke)}",
                         fill: "none",
                         stroke: "{css_color(stroke.color)}",
-                        stroke_width: "{stroke.width_milli}",
+                        stroke_width: "{displayed_stroke_width(stroke.width_milli)}",
                         vector_effect: "non-scaling-stroke",
                         stroke_linecap: "round",
                         stroke_linejoin: "round"
@@ -249,6 +253,32 @@ fn normalized_pointer(x: f64, y: f64) -> AnnotationPoint {
         x: ((x - left) / width * 10_000.0).round().clamp(0.0, 10_000.0) as u16,
         y: ((y - top) / height * 10_000.0).round().clamp(0.0, 10_000.0) as u16,
     }
+}
+
+fn annotation_canvas_short_side() -> f64 {
+    web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.get_element_by_id("annotation-canvas"))
+        .map(|canvas| canvas.get_bounding_client_rect())
+        .map(|bounds| bounds.width().min(bounds.height()).max(1.0))
+        .unwrap_or(1_000.0)
+}
+
+fn normalized_stroke_width(display_width: u16) -> u16 {
+    normalize_stroke_width(display_width, annotation_canvas_short_side())
+}
+
+fn displayed_stroke_width(width_milli: u16) -> f64 {
+    f64::from(width_milli) * annotation_canvas_short_side() / 1_000.0
+}
+
+fn normalize_stroke_width(display_width: u16, canvas_short_side: f64) -> u16 {
+    (f64::from(display_width) * 1_000.0 / canvas_short_side.max(1.0))
+        .round()
+        .clamp(
+            1.0,
+            f64::from(kelios_project::MAX_ANNOTATION_WIDTH_MILLI),
+        ) as u16
 }
 
 pub(super) fn publish_scene(scene: AnnotationScene, committed: bool) {
@@ -449,5 +479,28 @@ pub(super) fn stroke_path(stroke: &AnnotationStroke) -> String {
                 first.x, first.y, end.x, end.y, end.x, end.y, a.0, a.1, end.x, end.y, b.0, b.1
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_stroke_width;
+
+    #[test]
+    fn stroke_width_tracks_the_selected_area_size() {
+        let full_display = normalize_stroke_width(30, 1_080.0);
+        let small_area = normalize_stroke_width(30, 300.0);
+
+        assert_eq!(full_display, 28);
+        assert_eq!(small_area, 100);
+        assert!((f64::from(full_display) * 1_080.0 / 1_000.0 - 30.0).abs() < 0.5);
+        assert_eq!(f64::from(small_area) * 300.0 / 1_000.0, 30.0);
+    }
+
+    #[test]
+    fn thick_highlighter_survives_the_minimum_capture_area() {
+        let width = normalize_stroke_width(30, 32.0);
+        assert_eq!(width, 938);
+        assert!((f64::from(width) * 32.0 / 1_000.0 - 30.0).abs() < 0.1);
     }
 }

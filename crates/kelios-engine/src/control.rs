@@ -157,6 +157,12 @@ impl EngineHandle {
         }
     }
 
+    pub fn set_drawing_cursor(&self, active: bool) {
+        if let Some(capture) = self.capture.as_ref() {
+            capture.set_drawing_cursor(active);
+        }
+    }
+
     pub fn replace_annotations(&self, scene: AnnotationScene, committed: bool) -> Result<()> {
         let at_ticks =
             committed.then(|| self.clock.elapsed().as_micros().min(u128::from(u64::MAX)) as u64);

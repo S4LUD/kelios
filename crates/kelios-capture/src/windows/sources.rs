@@ -7,6 +7,10 @@ pub struct CaptureConfig {
     pub fps: u32,
     /// Validated native source selected immediately before recording.
     pub target: CaptureTarget,
+    /// Cursor sampling is required for recordings but not source thumbnails.
+    pub capture_cursor: bool,
+    /// Optional fixed output size for lightweight preview sessions.
+    pub output_size: Option<(u32, u32)>,
 }
 
 impl Default for CaptureConfig {
@@ -14,6 +18,8 @@ impl Default for CaptureConfig {
         Self {
             fps: 30,
             target: CaptureTarget::PrimaryDisplay,
+            capture_cursor: true,
+            output_size: None,
         }
     }
 }
@@ -51,6 +57,15 @@ pub enum CaptureTarget {
 pub enum CaptureSourceKind {
     Display,
     Window,
+}
+
+fn is_system_auxiliary_window(title: &str) -> bool {
+    // WinUI creates visible top-level `PopupHost` surfaces for transient UI
+    // such as menus and flyouts. Program Manager is the desktop shell, while
+    // NVIDIA's overlay is not an independently capturable application window.
+    ["PopupHost", "Program Manager", "NVIDIA GeForce Overlay"]
+        .iter()
+        .any(|excluded| title.eq_ignore_ascii_case(excluded))
 }
 
 /// User-facing source returned by native enumeration.
@@ -141,7 +156,7 @@ unsafe extern "system" fn enum_window(hwnd: HWND, data: LPARAM) -> BOOL {
     }
     title.truncate(copied as usize);
     let name = String::from_utf16_lossy(&title).trim().to_owned();
-    if name.is_empty() {
+    if name.is_empty() || is_system_auxiliary_window(&name) {
         return true.into();
     }
     let sources = unsafe { &mut *(data.0 as *mut Vec<CaptureSource>) };
@@ -153,6 +168,21 @@ unsafe extern "system" fn enum_window(hwnd: HWND, data: LPARAM) -> BOOL {
         primary: false,
     });
     true.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_system_auxiliary_window;
+
+    #[test]
+    fn filters_windows_popup_hosts_only() {
+        assert!(is_system_auxiliary_window("PopupHost"));
+        assert!(is_system_auxiliary_window("popuphost"));
+        assert!(is_system_auxiliary_window("Program Manager"));
+        assert!(is_system_auxiliary_window("NVIDIA GeForce Overlay"));
+        assert!(!is_system_auxiliary_window("PopupHost Studio"));
+        assert!(!is_system_auxiliary_window("Calculator"));
+    }
 }
 
 /// Enumerates viable displays and top-level application windows. Handles can

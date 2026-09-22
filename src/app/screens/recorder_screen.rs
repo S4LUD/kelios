@@ -10,16 +10,13 @@ pub(super) fn RecorderScreen(
     busy: Signal<bool>,
     capture_targets: Signal<Vec<CaptureTargetInfo>>,
     capture_target: Signal<String>,
+    capture_region: Signal<Option<CaptureRegionSelection>>,
     camera_devices: Signal<Vec<CameraDevice>>,
     microphone_devices: Signal<Vec<AudioDevice>>,
     saved_path: Signal<String>,
     preferences: PreferenceSignals,
-    wip_notice: Signal<String>,
-    alert_closing: Signal<bool>,
     on_open_source_picker: EventHandler<String>,
 ) -> Element {
-    let mut wip_notice = wip_notice;
-    let mut alert_closing = alert_closing;
     let actions = RecorderActionState {
         busy,
         error,
@@ -27,6 +24,7 @@ pub(super) fn RecorderScreen(
         format: preferences.format,
         fps: preferences.fps,
         capture_target,
+        capture_region,
         mic: preferences.mic,
         system: preferences.system,
         mic_device: preferences.mic_device,
@@ -54,14 +52,11 @@ pub(super) fn RecorderScreen(
                 busy,
                 capture_target,
                 on_start: move |_| start_recording(actions),
-                on_wip: move |message: String| {
-                    alert_closing.set(false);
-                    wip_notice.set(message);
-                },
             }
             RecorderModeBar {
                 capture_targets,
                 capture_target,
+                capture_region,
                 camera_devices,
                 microphone_devices,
                 camera_device: preferences.camera,
@@ -70,11 +65,8 @@ pub(super) fn RecorderScreen(
                 status,
                 busy,
                 error,
+                actions,
                 on_open_source_picker: mode_picker,
-                on_wip: move |message: String| {
-                    alert_closing.set(false);
-                    wip_notice.set(message);
-                },
             }
             RecorderStats {
                 elapsed: fmt_duration(current.elapsed_ms),
@@ -83,37 +75,10 @@ pub(super) fn RecorderScreen(
                 zoom_scale: current.zoom_scale,
                 zoom_active: current.zoom_active,
             }
-            RecordingSettings { recording: current.recording, busy, capture_targets, capture_target, workspace, on_open_source_picker: target_picker }
+            RecordingSettings { recording: current.recording, busy, error, actions, capture_targets, capture_target, capture_region, workspace, on_open_source_picker: target_picker }
             if !error.read().is_empty() { p { class: "error", "{error}" } }
             if let Some(info) = done.read().as_ref() {
                 RecordingToast { info: info.clone(), done, saved_path, workspace, error }
-            }
-        }
-    }
-}
-
-#[component]
-pub(super) fn RecorderAlert(notice: Signal<String>, closing: Signal<bool>) -> Element {
-    let mut notice = notice;
-    let mut closing = closing;
-    rsx! {
-        div { class: if closing() { "recorder-alert closing" } else { "recorder-alert" }, role: "status",
-            span { class: "recorder-alert-badge", "WIP" }
-            span { "{notice}" }
-            button {
-                aria_label: "Dismiss",
-                onclick: move |_| {
-                    if closing() {
-                        return;
-                    }
-                    closing.set(true);
-                    spawn(async move {
-                        sleep_ms(160).await;
-                        notice.set(String::new());
-                        closing.set(false);
-                    });
-                },
-                X { size: 14, stroke_width: 2 }
             }
         }
     }

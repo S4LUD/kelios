@@ -73,7 +73,7 @@ pub(super) fn run_audio_writer(
 }
 
 pub(super) fn spawn_camera_track(
-    slot: kelios_cam::CamSlot,
+    feed: SharedCamFeed,
     out_dir: PathBuf,
     format: OutputFormat,
     fps: u32,
@@ -85,7 +85,7 @@ pub(super) fn spawn_camera_track(
         .name("kelios-camera-track".into())
         .spawn(move || {
             let first = loop {
-                if let Some(frame) = slot.lock().unwrap().clone() {
+                if let Some(frame) = latest_camera_frame(&feed) {
                     break frame;
                 }
                 if stop.load(Ordering::Relaxed) {
@@ -114,7 +114,7 @@ pub(super) fn spawn_camera_track(
             let mut latest = first;
             let mut frames_sent = 0u64;
             loop {
-                if let Some(frame) = slot.lock().unwrap().clone() {
+                if let Some(frame) = latest_camera_frame(&feed) {
                     latest = frame;
                 }
                 if paused.load(Ordering::Acquire) {
@@ -151,6 +151,18 @@ pub(super) fn spawn_camera_track(
             encoder.finalize().map(Some)
         })
         .context("failed to spawn camera track thread")
+}
+
+fn latest_camera_frame(feed: &SharedCamFeed) -> Option<kelios_cam::CamFrame> {
+    let slot = feed
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()?
+        .slot
+        .clone();
+    slot.lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -276,4 +288,32 @@ pub(super) fn write_float_wav_header(
     header.extend_from_slice(b"data");
     header.extend_from_slice(&data_bytes.to_le_bytes());
     file.write_all(&header)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn camera_slot(sequence: u64) -> kelios_cam::CamSlot {
+        Arc::new(Mutex::new(Some(kelios_cam::CamFrame {
+            data: Arc::from(vec![0u8; 16]),
+            width: 2,
+            height: 2,
+            sequence,
+        })))
+    }
+
+    #[test]
+    fn camera_track_reads_from_the_replacement_feed_slot() {
+        let feed = Arc::new(Mutex::new(Some(CamFeed {
+            slot: camera_slot(1),
+            placement: CameraPlacement::Corner(kelios_focus::PipCorner::BottomRight),
+            pip_width: None,
+            circle: false,
+        })));
+        assert_eq!(latest_camera_frame(&feed).unwrap().sequence, 1);
+
+        feed.lock().unwrap().as_mut().unwrap().slot = camera_slot(2);
+        assert_eq!(latest_camera_frame(&feed).unwrap().sequence, 2);
+    }
 }

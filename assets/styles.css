@@ -27,10 +27,28 @@
     --type-metadata: var(--type-body);
     --space-row-x: 20px;
     --space-row-y: 14px;
+    --control-surface: rgba(255, 255, 255, 0.1);
+    --control-surface-hover: rgba(255, 255, 255, 0.15);
+    --focus-ring: rgba(127, 159, 255, 0.72);
+    --dropdown-trigger: rgba(255, 255, 255, 0.07);
+    --dropdown-trigger-hover: rgba(255, 255, 255, 0.1);
+    --dropdown-surface: rgba(30, 33, 44, 0.98);
+    --dropdown-border: rgba(255, 255, 255, 0.09);
+    --dropdown-option-hover: rgba(127, 159, 255, 0.12);
+    --dropdown-option-selected: rgba(127, 159, 255, 0.17);
+    --dropdown-selected-text: #aec0ff;
+    --dropdown-shadow: 0 14px 34px rgba(0, 0, 0, 0.34);
+    --dropdown-radius: 11px;
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html { background: var(--bg); }
+
+:where(button, input, select, textarea, a[href]):focus { outline: 0; }
+:where(button, input, select, textarea, a[href]):focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+}
 
 * {
     scrollbar-width: thin;
@@ -191,17 +209,18 @@ button.app-back-button {
     flex: 0 0 36px;
     place-items: center;
     color: var(--text-soft);
-    background: rgba(255, 255, 255, 0.065);
+    background: var(--control-surface);
     border: 0;
     border-radius: 50%;
     box-shadow: 0 6px 16px rgba(0, 0, 0, 0.18);
     transition: color 140ms ease, background-color 140ms ease, box-shadow 140ms ease, transform 120ms ease;
 }
-button.app-back-button:hover { color: var(--text); background: rgba(255, 255, 255, 0.1); filter: none; transform: none; }
+button.app-back-button:hover { color: var(--text); background: var(--control-surface-hover); filter: none; transform: none; }
 button.app-back-button:active { transform: scale(0.94); }
 button.app-back-button:focus-visible { outline: 0; box-shadow: 0 0 0 2px rgba(127, 159, 255, 0.5), 0 6px 16px rgba(0, 0, 0, 0.18); }
-:root[data-theme="light"] button.app-back-button { color: #596482; background: rgba(255, 255, 255, 0.48); box-shadow: 0 6px 16px rgba(22, 28, 48, 0.09); }
-:root[data-theme="light"] button.app-back-button:hover { color: #3557ad; background: rgba(255, 255, 255, 0.72); box-shadow: 0 8px 18px rgba(22, 28, 48, 0.12); }
+:root[data-theme="light"] { --control-surface: rgba(255, 255, 255, 0.48); --control-surface-hover: rgba(255, 255, 255, 0.72); --focus-ring: rgba(82, 121, 232, 0.68); --dropdown-trigger: rgba(255,255,255,.57); --dropdown-trigger-hover: rgba(255,255,255,.78); --dropdown-surface: rgba(248,249,253,.98); --dropdown-border: rgba(73,87,130,.1); --dropdown-option-hover: rgba(82,121,232,.09); --dropdown-option-selected: rgba(82,121,232,.12); --dropdown-selected-text: #4268ce; --dropdown-shadow: 0 14px 34px rgba(28,36,64,.2); }
+:root[data-theme="light"] button.app-back-button { color: #596482; box-shadow: 0 6px 16px rgba(22, 28, 48, 0.09); }
+:root[data-theme="light"] button.app-back-button:hover { color: #3557ad; box-shadow: 0 8px 18px rgba(22, 28, 48, 0.12); }
 button.secondary:hover { background: #383a43; }
 button.hidden { display: none; }
 

@@ -122,7 +122,10 @@ pub(super) fn TimelineView(
         }
     }
     let ruler_step_percent = ruler_interval * 100.0 / duration_seconds.max(f64::EPSILON);
-    let timeline_natural_height = (110usize + project.tracks.len() * 48).clamp(238, 330);
+    // The timeline is the editor's primary working surface. Keep the transport,
+    // ruler, and up to five roomy track rows visible before vertical scrolling.
+    // The fixed allowance also covers grid padding and native scrollbar geometry.
+    let timeline_natural_height = (136usize + project.tracks.len() * 56).clamp(296, 416);
 
     rsx! {
         section { class: "editor-timeline",

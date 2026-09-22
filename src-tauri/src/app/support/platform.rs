@@ -50,30 +50,6 @@ fn list_capture_targets() -> Vec<CaptureTargetInfo> {
         .collect()
 }
 
-/// Returns width/height (u32 LE) followed by RGBA pixels for a source card.
-/// WGC initialization is serialized: opening many sessions simultaneously is
-/// expensive on some GPU drivers and can make the picker itself stutter.
-#[tauri::command]
-async fn get_capture_target_preview(id: String) -> tauri::ipc::Response {
-    static PREVIEW_CAPTURE_LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        let lock = PREVIEW_CAPTURE_LOCK.get_or_init(|| Mutex::new(()));
-        let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        kelios_engine::capture_source_thumbnail(&id, 320, 180)
-    })
-    .await;
-    match result {
-        Ok(Ok(frame)) => {
-            let mut payload = Vec::with_capacity(8 + frame.data.len());
-            payload.extend_from_slice(&frame.width.to_le_bytes());
-            payload.extend_from_slice(&frame.height.to_le_bytes());
-            extend_rgba_from_bgra(&mut payload, &frame.data);
-            tauri::ipc::Response::new(payload)
-        }
-        _ => tauri::ipc::Response::new(Vec::<u8>::new()),
-    }
-}
-
 #[tauri::command]
 fn list_audio_devices() -> AudioDeviceLists {
     let (outputs, inputs) = kelios_engine::list_devices();

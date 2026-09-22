@@ -63,21 +63,26 @@ pub fn spawn_capture(
     let cursor = Arc::new(Mutex::new(CursorSample::default()));
     let clicks = Arc::new(Mutex::new(VecDeque::new()));
     let cursor_suppressed = Arc::new(AtomicBool::new(false));
-    spawn_cursor_thread(
-        epoch,
-        cursor_bounds,
-        source_size,
-        cursor.clone(),
-        clicks.clone(),
-        cursor_suppressed.clone(),
-        stop.clone(),
-    );
+    let drawing_cursor = Arc::new(AtomicBool::new(false));
+    if config.capture_cursor {
+        spawn_cursor_thread(
+            epoch,
+            cursor_bounds,
+            source_size,
+            cursor.clone(),
+            clicks.clone(),
+            cursor_suppressed.clone(),
+            drawing_cursor.clone(),
+            stop.clone(),
+        );
+    }
     Ok(CaptureHandle {
         stats,
         cursor,
         clicks,
         source_size,
         cursor_suppressed,
+        drawing_cursor,
         stop,
         failure,
         join: Some(join),

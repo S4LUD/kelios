@@ -7,10 +7,10 @@ use kelios_project::{
 };
 use lucide_dioxus::{
     AppWindow, ArrowLeft, ArrowUpRight, AudioLines, BrushCleaning, Camera, CameraOff, Captions,
-    Check, ChevronDown, ChevronUp, Circle, Clapperboard, Ellipsis, FastForward, Highlighter, Image,
-    Maximize2, Mic, MicOff, Minus, Monitor, Pause, Pencil, Play, Plus, RectangleHorizontal, Redo2,
-    RefreshCw, Rewind, Scan, Scissors, Settings, Sparkles, Square, Trash, Undo2, Volume2, VolumeX,
-    X,
+    Check, ChevronDown, ChevronUp, Circle, Clapperboard, Copy as CopyIcon, Ellipsis, FastForward,
+    Highlighter, Image, Maximize2, Mic, MicOff, Minus, Monitor, Pause, Pencil, Play, Plus,
+    RectangleHorizontal, Redo2, RefreshCw, Rewind, Scan, Scissors, Settings, Sparkles, Square,
+    Trash, Undo2, Volume2, VolumeX, X,
 };
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -31,23 +31,23 @@ extern "C" {
 include!("app/modules.rs");
 
 pub fn App() -> Element {
+    use_future(complete_startup);
     if let Some(window) = auxiliary_window() {
         return window;
     }
-    let workspace = use_signal(|| String::from("recorder"));
+    let mut workspace = use_signal(|| String::from("recorder"));
     let workspace_transition = use_signal(|| WorkspaceTransition::Idle);
     let theme = use_signal(stored_theme_preference);
     let mut status = use_signal(StatusInfo::default);
     let mut done = use_signal(|| None::<RecordingDone>);
     let mut error = use_signal(String::new);
-    let wip_notice = use_signal(String::new);
-    let alert_closing = use_signal(|| false);
     let busy = use_signal(|| false);
     let format = use_signal(|| String::from("mp4"));
     let fps = use_signal(|| String::from("auto"));
     let mut capture_targets = use_signal(Vec::<CaptureTargetInfo>::new);
     let mut capture_target = use_signal(String::new);
-    let mut source_picker_pending = use_signal(|| false);
+    let mut capture_region = use_signal(|| None::<CaptureRegionSelection>);
+    let mut source_picker_kind = use_signal(|| String::from("display"));
     let mic = use_signal(|| false);
     let system = use_signal(|| false);
     let voice_processing = use_signal(|| String::from("standard"));
@@ -63,7 +63,7 @@ pub fn App() -> Element {
     let system_gain = use_signal(|| 100u32);
     let mut cam_devices = use_signal(Vec::<CameraDevice>::new);
     // Empty = camera off; "__default__" = first available camera.
-    let camera_sel = use_signal(String::new);
+    let mut camera_sel = use_signal(String::new);
     let camera_background = use_signal(|| String::from("none"));
     let camera_background_name = use_signal(String::new);
     let camera_background_path = use_signal(String::new);
@@ -113,6 +113,20 @@ pub fn App() -> Element {
         loop {
             let raw = invoke("get_status", JsValue::UNDEFINED).await;
             if let Ok(info) = serde_wasm_bindgen::from_value::<StatusInfo>(raw) {
+                if info.recording {
+                    let selected_camera = if info.camera_enabled {
+                        if info.camera_device.is_empty() {
+                            String::from("__default__")
+                        } else {
+                            info.camera_device.clone()
+                        }
+                    } else {
+                        String::new()
+                    };
+                    if *camera_sel.read() != selected_camera {
+                        camera_sel.set(selected_camera);
+                    }
+                }
                 if let Some(problem) = info.error.clone() {
                     error.set(format!("Recording pipeline failed: {problem}"));
                 } else if let Some(warning) = info.warning.clone() {
@@ -137,6 +151,14 @@ pub fn App() -> Element {
         loop {
             let raw = invoke("list_capture_targets", JsValue::UNDEFINED).await;
             if let Ok(targets) = serde_wasm_bindgen::from_value::<Vec<CaptureTargetInfo>>(raw) {
+                let region_is_missing = capture_region.read().as_ref().is_some_and(|region| {
+                    !targets
+                        .iter()
+                        .any(|target| target.kind == "display" && target.id == region.display_id)
+                });
+                if region_is_missing {
+                    capture_region.set(None);
+                }
                 let selected = capture_target.read().clone();
                 if selected.is_empty() || !targets.iter().any(|target| target.id == selected) {
                     let default_id = targets
@@ -167,52 +189,11 @@ pub fn App() -> Element {
     });
 
     let open_source_picker = move |kind: String| {
-        if source_picker_pending() {
+        if status.read().recording || (kind != "display" && kind != "window") {
             return;
         }
-        source_picker_pending.set(true);
-        let args = serde_wasm_bindgen::to_value(&SourcePickerOpenArgs {
-            kind,
-            selected_id: capture_target.read().clone(),
-        })
-        .unwrap();
-        spawn(async move {
-            let opened = serde_wasm_bindgen::from_value::<Ack>(
-                invoke("open_source_picker_window", args).await,
-            );
-            match opened {
-                Ok(response) if response.ok => {}
-                Ok(response) => {
-                    error.set(
-                        response
-                            .error
-                            .unwrap_or_else(|| String::from("Could not open source picker.")),
-                    );
-                    source_picker_pending.set(false);
-                    return;
-                }
-                Err(_) => {
-                    error.set(String::from("Could not open source picker."));
-                    source_picker_pending.set(false);
-                    return;
-                }
-            }
-            loop {
-                sleep_ms(100).await;
-                let raw = invoke("take_source_picker_result", JsValue::UNDEFINED).await;
-                let Ok(result) = serde_wasm_bindgen::from_value::<SourcePickerPoll>(raw) else {
-                    continue;
-                };
-                if !result.completed {
-                    continue;
-                }
-                if let Some(id) = result.selected_id {
-                    capture_target.set(id);
-                }
-                source_picker_pending.set(false);
-                break;
-            }
-        });
+        source_picker_kind.set(kind);
+        workspace.set(String::from("source-picker"));
     };
 
     // Mic level meter plus floating-bubble ownership: the bubble
@@ -409,12 +390,11 @@ pub fn App() -> Element {
                 ProjectsScreen { workspace, error, transition: workspace_transition }
             } else if workspace.read().as_str() == "settings" {
                 SettingsScreen { workspace, error, busy, recording, preferences, mic_devices, system_devices: sys_devices, camera_devices: cam_devices, camera_background_busy, mic_level, system_level }
+            } else if workspace.read().as_str() == "source-picker" {
+                SourcePicker { workspace, targets: capture_targets, capture_target, capture_region, initial_kind: source_picker_kind, disabled: busy() || recording }
             } else {
-                RecorderScreen { workspace, status, done, error, busy, capture_targets, capture_target, camera_devices: cam_devices, microphone_devices: mic_devices, saved_path, preferences, wip_notice, alert_closing, on_open_source_picker: open_source_picker }
+                RecorderScreen { workspace, status, done, error, busy, capture_targets, capture_target, capture_region, camera_devices: cam_devices, microphone_devices: mic_devices, saved_path, preferences, on_open_source_picker: open_source_picker }
             }
-        }
-        if !wip_notice.read().is_empty() {
-            RecorderAlert { notice: wip_notice, closing: alert_closing }
         }
     }
 }

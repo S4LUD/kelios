@@ -11,6 +11,7 @@ fn install_dev_page_reloader(app: tauri::AppHandle) {
                 "cam-bubble",
                 "countdown-overlay",
                 "recording-controls",
+                "recording-delete-confirmation",
                 "recording-preview",
                 "annotation-overlay",
             ] {

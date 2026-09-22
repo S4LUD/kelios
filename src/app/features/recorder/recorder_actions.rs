@@ -1,6 +1,6 @@
 use super::*;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct RecorderActionState {
     pub(super) busy: Signal<bool>,
     pub(super) error: Signal<String>,
@@ -8,6 +8,7 @@ pub(super) struct RecorderActionState {
     pub(super) format: Signal<String>,
     pub(super) fps: Signal<String>,
     pub(super) capture_target: Signal<String>,
+    pub(super) capture_region: Signal<Option<CaptureRegionSelection>>,
     pub(super) mic: Signal<bool>,
     pub(super) system: Signal<bool>,
     pub(super) mic_device: Signal<String>,
@@ -28,6 +29,10 @@ pub(super) async fn start_recording(mut state: RecorderActionState) {
     state.error.set(String::new());
     state.done.set(None);
     state.saved_path.set(String::new());
+    // Area capture is an immediate, one-shot action. Consume it before the
+    // countdown so later clicks on Record use the persistent display/window.
+    let capture_region = state.capture_region.read().clone();
+    state.capture_region.set(None);
     'countdown: for value in (1..=*state.countdown_seconds.read()).rev() {
         let overlay_args = serde_wasm_bindgen::to_value(&CountdownOverlayArgs { value }).unwrap();
         let overlay_raw = invoke("show_countdown_overlay", overlay_args).await;
@@ -72,6 +77,7 @@ pub(super) async fn start_recording(mut state: RecorderActionState) {
         fps: &state.fps.read().clone(),
         capture_target: (!state.capture_target.read().is_empty())
             .then(|| state.capture_target.read().clone()),
+        capture_region,
         mic: *state.mic.read(),
         system: *state.system.read(),
         mic_device: (!mic_device.is_empty()).then_some(mic_device),

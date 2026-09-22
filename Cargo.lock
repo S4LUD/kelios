@@ -3856,7 +3856,9 @@ dependencies = [
 name = "kelios"
 version = "0.1.0"
 dependencies = [
+ "crossbeam-channel",
  "kelios-cam",
+ "kelios-capture",
  "kelios-encode",
  "kelios-engine",
  "kelios-project",

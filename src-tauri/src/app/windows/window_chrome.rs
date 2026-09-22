@@ -69,6 +69,10 @@ fn sync_main_window_frame(window: &tauri::WebviewWindow) {
         return;
     }
     let maximized = window.is_maximized().unwrap_or(false);
+    set_main_window_frame(window, maximized);
+}
+
+fn set_main_window_frame(window: &tauri::WebviewWindow, maximized: bool) {
     sync_native_window_frame(window, maximized);
     let value = if maximized { "true" } else { "false" };
     let _ = window.eval(format!(
@@ -127,17 +131,21 @@ fn toggle_main_window_maximized(
     if let Err(error) = require_main_window(&window) {
         return error;
     }
-    if !state.19.lock().unwrap().editor_active {
+    if !state.18.lock().unwrap().editor_active {
         return OpResult::err("maximizing is only available in the editor");
     }
-    let result = match window.is_maximized() {
-        Ok(true) => window.unmaximize(),
-        Ok(false) => window.maximize(),
+    let was_maximized = match window.is_maximized() {
+        Ok(maximized) => maximized,
         Err(error) => return OpResult::err(format!("could not read window state: {error}")),
+    };
+    let result = if was_maximized {
+        window.unmaximize()
+    } else {
+        window.maximize()
     };
     match result {
         Ok(()) => {
-            sync_main_window_frame(&window);
+            set_main_window_frame(&window, !was_maximized);
             OpResult::ok(())
         }
         Err(error) => OpResult::err(format!("could not resize Kelios: {error}")),
@@ -149,8 +157,8 @@ fn close_main_window(window: tauri::WebviewWindow) -> OpResult<()> {
     if let Err(error) = require_main_window(&window) {
         return error;
     }
-    match window.close() {
+    match hide_main_window(&window) {
         Ok(()) => OpResult::ok(()),
-        Err(error) => OpResult::err(format!("could not close Kelios: {error}")),
+        Err(error) => OpResult::err(format!("could not hide Kelios: {error}")),
     }
 }

@@ -62,8 +62,15 @@ fn cancel_editor_export(state: State<AppState>) -> OpResult<()> {
 
 #[tauri::command]
 async fn start_editor_export(
+    quality: String,
     state: State<'_, AppState>,
 ) -> Result<OpResult<EditorExportStatus>, String> {
+    let quality = match quality.as_str() {
+        "standard" => kelios_encode::EditorExportQuality::Standard,
+        "high" => kelios_encode::EditorExportQuality::High,
+        "original" => kelios_encode::EditorExportQuality::Original,
+        _ => return Ok(OpResult::err("invalid export quality")),
+    };
     let session = match state.10.lock().unwrap().clone() {
         Some(session) => session,
         None => return Ok(OpResult::err("no editor project is open")),
@@ -129,6 +136,7 @@ async fn start_editor_export(
                     .map(|asset| (asset.asset_id, std::path::PathBuf::from(asset.path)))
                     .collect(),
                 destination,
+                quality,
             };
             let control = kelios_encode::EditorExportControl {
                 cancel,

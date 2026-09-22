@@ -10,6 +10,7 @@ fn main() {
         ("pointer.svg", "cursor_hand.rgba"),
         ("text-cursor.svg", "cursor_ibeam.rgba"),
         ("hand-grab.svg", "cursor_grabbing.rgba"),
+        ("pencil.svg", "cursor_pencil.rgba"),
     ] {
         let source = cursor_dir.join(source);
         println!("cargo:rerun-if-changed={}", source.display());

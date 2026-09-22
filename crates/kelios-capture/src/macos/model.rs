@@ -14,6 +14,7 @@ pub enum CursorKind {
     Arrow,
     Hand,
     Grabbing,
+    Pencil,
     IBeam,
     Hidden,
 }
@@ -68,6 +69,7 @@ pub struct CaptureHandle {
     pub clicks: ClickQueue,
     pub source_size: (u32, u32),
     pub(super) cursor_suppressed: Arc<AtomicBool>,
+    pub(super) drawing_cursor: Arc<AtomicBool>,
     pub(super) stop: Arc<AtomicBool>,
     failure: Arc<Mutex<Option<String>>>,
     join: Option<JoinHandle<()>>,
@@ -76,6 +78,10 @@ pub struct CaptureHandle {
 impl CaptureHandle {
     pub fn set_cursor_suppressed(&self, suppressed: bool) {
         self.cursor_suppressed.store(suppressed, Ordering::Release);
+    }
+
+    pub fn set_drawing_cursor(&self, active: bool) {
+        self.drawing_cursor.store(active, Ordering::Release);
     }
 
     pub fn stop(mut self) -> Result<()> {

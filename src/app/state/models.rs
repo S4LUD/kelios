@@ -17,6 +17,8 @@ pub(super) struct StatusInfo {
     #[serde(default)]
     pub(super) camera_enabled: bool,
     #[serde(default)]
+    pub(super) camera_device: String,
+    #[serde(default)]
     pub(super) camera_background: String,
     #[serde(default)]
     pub(super) live_preview: bool,
@@ -212,47 +214,80 @@ pub(super) struct RecordingMenuSizeArgs {
     pub(super) height: f64,
 }
 
+#[derive(Serialize)]
+pub(super) struct DeleteConfirmationArgs {
+    pub(super) open: bool,
+}
+
+#[derive(Deserialize, Serialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct CaptureRegionSelection {
+    pub(super) display_id: String,
+    pub(super) x: u32,
+    pub(super) y: u32,
+    pub(super) width: u32,
+    pub(super) height: u32,
+}
+
+#[derive(Deserialize, Clone, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AreaPickerRequest {
+    pub(super) active: bool,
+    pub(super) request_id: u64,
+    pub(super) display_width: u32,
+    pub(super) display_height: u32,
+    pub(super) initial_selection: Option<CaptureRegionSelection>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AreaPickerPoll {
+    pub(super) completed: bool,
+    pub(super) request_id: u64,
+    pub(super) selection: Option<CaptureRegionSelection>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct AreaPickerStartResp {
+    pub(super) ok: bool,
+    pub(super) data: Option<u64>,
+    pub(super) error: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AreaPickerRect {
+    pub(super) left: f64,
+    pub(super) top: f64,
+    pub(super) width: f64,
+    pub(super) height: f64,
+    pub(super) viewport_width: f64,
+    pub(super) viewport_height: f64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct CompleteAreaPickerArgs {
+    pub(super) request_id: u64,
+    pub(super) rect: Option<AreaPickerRect>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BeginAreaPickerArgs {
+    pub(super) display_id: Option<String>,
+    pub(super) initial_region: Option<CaptureRegionSelection>,
+}
+
+#[derive(Serialize)]
+pub(super) struct CapturePreviewStartArgs {
+    pub(super) ids: Vec<String>,
+}
+
 #[derive(Deserialize)]
 pub(super) struct StringResp {
     pub(super) ok: bool,
     pub(super) error: Option<String>,
-}
-
-#[derive(Deserialize, Default)]
-pub(super) struct SourcePickerContext {
-    #[serde(default)]
-    pub(super) request_id: u64,
-    #[serde(default)]
-    pub(super) kind: String,
-    #[serde(default)]
-    pub(super) selected_id: String,
-}
-
-#[derive(Deserialize, Default)]
-pub(super) struct SourcePickerPoll {
-    pub(super) completed: bool,
-    #[serde(default)]
-    pub(super) selected_id: Option<String>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct SourcePickerOpenArgs {
-    pub(super) kind: String,
-    pub(super) selected_id: String,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct SourcePickerCompleteArgs {
-    pub(super) kind: String,
-    pub(super) selected_id: Option<String>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct SourcePickerShowArgs {
-    pub(super) request_id: u64,
 }
 
 #[derive(Deserialize)]
@@ -312,6 +347,7 @@ pub(super) struct StartArgs<'a> {
     pub(super) format: &'a str,
     pub(super) fps: &'a str,
     pub(super) capture_target: Option<String>,
+    pub(super) capture_region: Option<CaptureRegionSelection>,
     pub(super) mic: bool,
     pub(super) system: bool,
     pub(super) mic_device: Option<String>,
@@ -405,6 +441,11 @@ pub(super) struct EditorEditArgs {
 pub(super) struct WorkspaceArgs {
     pub(super) editor: bool,
     pub(super) reduced_motion: bool,
+}
+
+#[derive(Serialize)]
+pub(super) struct EditorExportArgs {
+    pub(super) quality: String,
 }
 
 #[derive(Deserialize, Clone, PartialEq)]

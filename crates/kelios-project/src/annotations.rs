@@ -3,6 +3,9 @@ use serde::{Deserialize, Serialize};
 pub const ANNOTATION_COORDINATE_MAX: u16 = 10_000;
 pub const MAX_ANNOTATION_STROKES: usize = 256;
 pub const MAX_ANNOTATION_POINTS: usize = 4_096;
+/// Allows a fixed on-screen brush size to remain visually consistent even
+/// for the minimum supported capture region.
+pub const MAX_ANNOTATION_WIDTH_MILLI: u16 = 1_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnnotationPoint {
@@ -78,7 +81,10 @@ impl AnnotationScene {
         }
         let mut total_points = 0usize;
         for stroke in &self.strokes {
-            if stroke.points.is_empty() || stroke.width_milli == 0 || stroke.width_milli > 100 {
+            if stroke.points.is_empty()
+                || stroke.width_milli == 0
+                || stroke.width_milli > MAX_ANNOTATION_WIDTH_MILLI
+            {
                 return Err("annotation stroke is invalid");
             }
             if stroke.points.iter().any(|point| {

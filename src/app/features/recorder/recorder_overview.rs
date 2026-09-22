@@ -9,7 +9,6 @@ pub(super) fn RecorderOverview(
     busy: Signal<bool>,
     capture_target: Signal<String>,
     on_start: EventHandler<()>,
-    on_wip: EventHandler<String>,
 ) -> Element {
     rsx! {
         section { class: if recording { "recorder-hero live" } else { "recorder-hero" },
@@ -22,14 +21,6 @@ pub(super) fn RecorderOverview(
             }
             h1 {
                 {if paused { "Recording paused" } else if recording { "Recording in progress" } else { "Start recording" }}
-            }
-            if !recording {
-                button {
-                    class: "recorder-shortcut-wip",
-                    title: "Recording hotkey is currently WIP",
-                    onclick: move |_| on_wip.call(String::from("The F6 recording hotkey is currently WIP.")),
-                    "F6"
-                }
             }
             if paused {
                 p { "Paused at {elapsed}" }

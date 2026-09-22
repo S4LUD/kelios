@@ -1,10 +1,6 @@
 use super::*;
 
 pub(super) fn auxiliary_window() -> Option<Element> {
-    if window_hash_is("#source-picker") {
-        set_transparent_document_background();
-        return Some(rsx! { SourcePicker {} });
-    }
     if window_hash_is("#projects") {
         set_transparent_document_background();
         return Some(rsx! { ProjectPicker {} });
@@ -29,6 +25,10 @@ pub(super) fn auxiliary_window() -> Option<Element> {
         set_transparent_document_background();
         return Some(rsx! { MicrophoneControlsMenu {} });
     }
+    if window_hash_is("#recording-delete-confirmation") {
+        set_transparent_document_background();
+        return Some(rsx! { RecordingDeleteConfirmation {} });
+    }
     if window_hash_is("#recording-preview") {
         set_transparent_document_background();
         return Some(rsx! { RecordingPreview {} });
@@ -36,6 +36,10 @@ pub(super) fn auxiliary_window() -> Option<Element> {
     if window_hash_is("#annotations") {
         set_transparent_document_background();
         return Some(rsx! { annotation_overlay::AnnotationOverlay {} });
+    }
+    if window_hash_is("#area-selection") {
+        set_transparent_document_background();
+        return Some(rsx! { AreaSelectionOverlay {} });
     }
     None
 }

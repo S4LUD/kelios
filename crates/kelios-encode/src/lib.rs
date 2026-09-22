@@ -32,7 +32,9 @@ mod finalize;
 mod model;
 mod pipeline;
 
-pub use editor_export::{EditorExportControl, EditorExportRequest, export_editor_project};
+pub use editor_export::{
+    EditorExportControl, EditorExportQuality, EditorExportRequest, export_editor_project,
+};
 use ffmpeg::ffmpeg_command;
 pub use ffmpeg::{MediaProbe, generate_media_thumbnail, probe_media, summarize_media_audio};
 use finalize::*;

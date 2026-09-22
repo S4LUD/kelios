@@ -9,6 +9,32 @@ pub struct EditorExportRequest {
     pub project: ProjectManifest,
     pub assets: Vec<(String, PathBuf)>,
     pub destination: PathBuf,
+    pub quality: EditorExportQuality,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditorExportQuality {
+    Standard,
+    High,
+    Original,
+}
+
+impl EditorExportQuality {
+    fn maximum_size(self) -> Option<(u32, u32)> {
+        match self {
+            Self::Standard => Some((1_280, 720)),
+            Self::High => Some((1_920, 1_080)),
+            Self::Original => None,
+        }
+    }
+
+    fn crf(self) -> &'static str {
+        match self {
+            Self::Standard => "24",
+            Self::High => "20",
+            Self::Original => "18",
+        }
+    }
 }
 
 pub struct EditorExportControl {
@@ -45,8 +71,9 @@ pub fn export_editor_project(
         .and_then(|clip| asset_map.get(&clip.asset_id))
         .context("first screen asset is unavailable")?;
     let probe = probe_media(first_asset)?;
-    let width = (probe.width.context("could not determine export width")? & !1).max(2);
-    let height = (probe.height.context("could not determine export height")? & !1).max(2);
+    let source_width = probe.width.context("could not determine export width")?;
+    let source_height = probe.height.context("could not determine export height")?;
+    let (width, height) = export_dimensions(source_width, source_height, request.quality);
     let fps = request.project.frame_rate.numerator.max(1) as f64
         / request.project.frame_rate.denominator.max(1) as f64;
     let duration = request.project.duration_seconds();
@@ -96,7 +123,7 @@ pub fn export_editor_project(
         "-preset",
         "medium",
         "-crf",
-        "18",
+        request.quality.crf(),
         "-pix_fmt",
         "yuv420p",
         "-r",
@@ -166,6 +193,20 @@ pub fn export_editor_project(
     Ok(())
 }
 
+fn export_dimensions(width: u32, height: u32, quality: EditorExportQuality) -> (u32, u32) {
+    let width = width.max(2);
+    let height = height.max(2);
+    let Some((maximum_width, maximum_height)) = quality.maximum_size() else {
+        return ((width & !1).max(2), (height & !1).max(2));
+    };
+    let scale = (maximum_width as f64 / width as f64)
+        .min(maximum_height as f64 / height as f64)
+        .min(1.0);
+    let scaled_width = ((width as f64 * scale).floor() as u32 & !1).max(2);
+    let scaled_height = ((height as f64 * scale).floor() as u32 & !1).max(2);
+    (scaled_width, scaled_height)
+}
+
 #[cfg(test)]
 #[allow(clippy::items_after_test_module)]
 mod tests {
@@ -217,6 +258,7 @@ mod tests {
                     (String::from("asset-embedded_audio"), source),
                 ],
                 destination: output.clone(),
+                quality: EditorExportQuality::Original,
             },
             EditorExportControl {
                 cancel: Arc::new(AtomicBool::new(false)),
@@ -293,6 +335,7 @@ mod tests {
                     (String::from("asset-camera"), source),
                 ],
                 destination: output.clone(),
+                quality: EditorExportQuality::Original,
             },
             EditorExportControl {
                 cancel: Arc::new(AtomicBool::new(false)),
@@ -363,6 +406,7 @@ mod tests {
                     (String::from("asset-annotations"), annotations),
                 ],
                 destination: output.clone(),
+                quality: EditorExportQuality::Original,
             },
             EditorExportControl {
                 cancel: Arc::new(AtomicBool::new(false)),
@@ -390,6 +434,26 @@ mod tests {
         assert!(pixel.stdout.len() >= 3);
         assert!(pixel.stdout[0] > 150 && pixel.stdout[0] > pixel.stdout[1] * 2);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn export_quality_downscales_without_upscaling() {
+        assert_eq!(
+            export_dimensions(3_840, 2_160, EditorExportQuality::Standard),
+            (1_280, 720)
+        );
+        assert_eq!(
+            export_dimensions(3_840, 2_160, EditorExportQuality::High),
+            (1_920, 1_080)
+        );
+        assert_eq!(
+            export_dimensions(1_366, 768, EditorExportQuality::High),
+            (1_366, 768)
+        );
+        assert_eq!(
+            export_dimensions(1_081, 1_921, EditorExportQuality::Original),
+            (1_080, 1_920)
+        );
     }
 }
 

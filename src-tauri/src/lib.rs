@@ -63,17 +63,20 @@ include!("app/commands/workspace.rs");
 
 // Native window lifecycle and positioning.
 include!("app/windows/window_chrome.rs");
-include!("app/windows/source_picker.rs");
 include!("app/windows/project_picker.rs");
 include!("app/windows/controls_menu.rs");
 include!("app/windows/controls.rs");
 include!("app/windows/annotation_window.rs");
+include!("app/windows/area_picker.rs");
 include!("app/windows/bubble_layout.rs");
 include!("app/windows/bubble_window.rs");
+include!("app/windows/splashscreen.rs");
+include!("app/windows/system_tray.rs");
 
 // Camera preview and binary frame IPC.
 include!("app/media/camera.rs");
 include!("app/media/frames.rs");
+include!("app/media/source_previews.rs");
 
 // Debug-only Dioxus page recovery.
 include!("app/support/dev_reload.rs");
@@ -86,6 +89,8 @@ pub fn run() {
         .manage(AppState::default())
         .setup(|app| {
             install_dev_page_reloader(app.handle().clone());
+            install_system_tray(app)?;
+            install_startup_fallback(app.handle().clone());
             #[cfg(target_os = "windows")]
             if let Err(err) = register_windows_notification_identity() {
                 eprintln!("could not register Kelios notification identity: {err}");
@@ -95,24 +100,9 @@ pub fn run() {
                 set_window_capture_excluded(&main, true);
                 sync_main_window_frame(&main);
             }
-            if let Some(bubble) = app.get_webview_window("cam-bubble") {
-                // Idle bubble includes UI controls; recording startup lifts
-                // this only after the camera-only layout is painted.
-                set_window_capture_excluded(&bubble, true);
-            }
-            for label in [
-                "countdown-overlay",
-                "recording-controls",
-                "recording-preview",
-                "annotation-overlay",
-            ] {
-                if let Some(window) = app.get_webview_window(label) {
-                    configure_floating_window(&window);
-                    set_window_capture_excluded(&window, true);
-                }
-            }
-            if let Some(bubble) = app.get_webview_window("cam-bubble") {
-                configure_floating_window(&bubble);
+            if let Some(splash) = app.get_webview_window("splashscreen") {
+                use_default_native_window_border(&splash);
+                sync_native_window_frame(&splash, false);
             }
             Ok(())
         })
@@ -122,25 +112,19 @@ pub fn run() {
                     sync_main_window_frame(&main);
                 }
             }
-            // Finalize the recording on window close so the MP4 is remuxed.
             if window.label() == "main" {
-                if let tauri::WindowEvent::CloseRequested { .. } = event {
-                    let state: State<AppState> = window.app_handle().state();
-                    let mut guard = state.0.lock().unwrap();
-                    let handle = guard.take();
-                    drop(guard);
-                    if let Some(handle) = handle {
-                        let _ = handle.stop();
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    if !application_exit_requested() {
+                        api.prevent_close();
+                        if let Some(main) = window.app_handle().get_webview_window("main") {
+                            if let Err(error) = hide_main_window(&main) {
+                                eprintln!("could not hide Kelios in the system tray: {error}");
+                            }
+                        }
                     }
-                    state.2.lock().unwrap().pause();
-                    state.11.lock().unwrap().pause();
-                    if let Some(export) = state.14.lock().unwrap().as_ref() {
-                        export.cancel.store(true, Ordering::Release);
-                    }
-                    stop_preview_inner(&state);
                 }
             }
-            if window.label() == "source-picker" {
+            if window.label() == "project-picker" {
                 if let tauri::WindowEvent::Destroyed = event {
                     let state: State<AppState> = window.app_handle().state();
                     let mut picker = state.17.lock().unwrap();
@@ -154,46 +138,32 @@ pub fn run() {
                     }
                 }
             }
-            if window.label() == "project-picker" {
-                if let tauri::WindowEvent::Destroyed = event {
-                    let state: State<AppState> = window.app_handle().state();
-                    let mut picker = state.18.lock().unwrap();
-                    if picker.outcome.is_none() {
-                        picker.outcome = Some(None);
-                    }
-                    drop(picker);
-                    if let Some(main) = window.app_handle().get_webview_window("main") {
-                        let _ = main.set_enabled(true);
-                        let _ = main.set_focus();
-                    }
-                }
-            }
-            // The hidden bubble window outlives the main window and would
-            // keep the process running invisibly (locking the exe on the
-            // next build), so exiting the main window exits the app.
-            if window.label() == "main" {
-                if let tauri::WindowEvent::Destroyed = event {
-                    window.app_handle().exit(0);
-                }
-            }
         })
         .invoke_handler(tauri::generate_handler![
             start_recording,
             stop_recording,
+            delete_recording,
             pause_recording,
             resume_recording,
             set_recording_microphone_muted,
             set_recording_system_audio_muted,
             set_recording_microphone_device,
             set_recording_camera_enabled,
+            set_recording_camera_device,
             set_recording_live_preview,
             set_recording_zoom,
             toggle_annotation_mode,
             close_annotation_mode,
             set_annotation_scene,
+            begin_area_selection,
+            get_area_selection_request,
+            complete_area_selection,
+            take_area_selection_result,
+            dismiss_area_selection_boundary,
             set_recording_cursor_suppressed,
             start_recording_controls_drag,
             set_recording_controls_menu,
+            set_recording_delete_confirmation,
             resize_recording_controls_menu,
             show_countdown_overlay,
             hide_countdown_overlay,
@@ -215,6 +185,7 @@ pub fn run() {
             get_editor_export_status,
             cancel_editor_export,
             set_main_workspace,
+            complete_startup,
             minimize_main_window,
             toggle_main_window_maximized,
             close_main_window,
@@ -222,17 +193,14 @@ pub fn run() {
             get_platform,
             list_audio_devices,
             list_capture_targets,
-            open_source_picker_window,
-            show_source_picker_window,
-            get_source_picker_context,
-            complete_source_picker,
-            take_source_picker_result,
             open_project_picker_window,
             get_project_picker_request_id,
             show_project_picker_window,
             complete_project_picker,
             take_project_picker_result,
-            get_capture_target_preview,
+            start_capture_previews,
+            stop_capture_previews,
+            get_capture_preview_frame,
             list_cameras,
             configure_mic_meter,
             get_mic_level,

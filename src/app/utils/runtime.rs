@@ -152,3 +152,19 @@ pub(super) async fn next_animation_frame() {
     });
     let _ = JsFuture::from(promise).await;
 }
+
+/// Reveals the native main window only after Dioxus has committed and the
+/// WebView has had an opportunity to paint. The separate static splash window
+/// remains visible during WASM startup, so users never see an empty main view.
+pub(super) async fn complete_startup() {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    if window.location().hash().is_ok_and(|hash| !hash.is_empty()) {
+        return;
+    }
+
+    next_animation_frame().await;
+    next_animation_frame().await;
+    let _ = invoke("complete_startup", JsValue::UNDEFINED).await;
+}

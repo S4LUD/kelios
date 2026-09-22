@@ -7,7 +7,11 @@ fn set_recording_controls_menu(
     let Some(controls) = app.get_webview_window("recording-controls") else {
         return OpResult::err("recording controls unavailable");
     };
-    for label in ["camera-controls-menu", "microphone-controls-menu"] {
+    for label in [
+        "camera-controls-menu",
+        "microphone-controls-menu",
+        "recording-delete-confirmation",
+    ] {
         if let Some(window) = app.get_webview_window(label) {
             let _ = window.hide();
         }
@@ -38,7 +42,7 @@ fn resize_recording_controls_menu(
     window: tauri::WebviewWindow,
 ) -> OpResult<()> {
     let maximum = match window.label() {
-        "camera-controls-menu" => 160.0,
+        "camera-controls-menu" => 320.0,
         "microphone-controls-menu" => 210.0,
         _ => return OpResult::err("invalid recording controls menu"),
     };

@@ -3,7 +3,8 @@ use super::*;
 #[component]
 pub(super) fn RecorderModeBar(
     capture_targets: Signal<Vec<CaptureTargetInfo>>,
-    capture_target: Signal<String>,
+    mut capture_target: Signal<String>,
+    capture_region: Signal<Option<CaptureRegionSelection>>,
     camera_devices: Signal<Vec<CameraDevice>>,
     microphone_devices: Signal<Vec<AudioDevice>>,
     mut camera_device: Signal<String>,
@@ -12,8 +13,8 @@ pub(super) fn RecorderModeBar(
     status: Signal<StatusInfo>,
     busy: Signal<bool>,
     mut error: Signal<String>,
+    actions: RecorderActionState,
     on_open_source_picker: EventHandler<String>,
-    on_wip: EventHandler<String>,
 ) -> Element {
     let mut menu_open = use_signal(String::new);
     let source_busy = use_signal(|| false);
@@ -36,15 +37,16 @@ pub(super) fn RecorderModeBar(
     };
     let open_display_picker = on_open_source_picker;
     let open_window_picker = on_open_source_picker;
+    let area_active = capture_region.read().is_some();
 
     rsx! {
         nav { class: if menu_open.read().is_empty() { "recorder-mode-bar" } else { "recorder-mode-bar menu-open" }, aria_label: "Recording sources",
             if !menu_open.read().is_empty() {
                 button { class: "recorder-source-menu-dismiss", aria_label: "Close source menu", onclick: move |_| menu_open.set(String::new()) }
             }
-            ModeButton { label: "Choose display", active: selected_kind == "display", disabled: busy(), onclick: move |_| { menu_open.set(String::new()); open_display_picker.call(String::from("display")); }, Monitor { size: 27, stroke_width: 2 } }
-            ModeButton { label: "Choose window", active: selected_kind == "window", disabled: busy(), onclick: move |_| { menu_open.set(String::new()); open_window_picker.call(String::from("window")); }, AppWindow { size: 27, stroke_width: 2 } }
-            ModeButton { label: "Choose area", active: false, disabled: busy(), onclick: move |_| { menu_open.set(String::new()); on_wip.call(String::from("Area capture is currently WIP.")); }, Scan { size: 27, stroke_width: 2 } }
+            ModeButton { label: "Choose display", active: !area_active && selected_kind == "display", disabled: busy(), onclick: move |_| { menu_open.set(String::new()); open_display_picker.call(String::from("display")); }, Monitor { size: 27, stroke_width: 2 } }
+            ModeButton { label: "Choose window", active: !area_active && selected_kind == "window", disabled: busy(), onclick: move |_| { menu_open.set(String::new()); open_window_picker.call(String::from("window")); }, AppWindow { size: 27, stroke_width: 2 } }
+            ModeButton { label: "Choose area", active: area_active, disabled: busy(), onclick: move |_| { menu_open.set(String::new()); select_recording_area(capture_targets, capture_target, capture_region, busy, error, actions); }, Scan { size: 27, stroke_width: 2 } }
             SourceModeButton {
                 kind: "camera",
                 label: if camera_active { "Turn camera off" } else { "Turn camera on" },
@@ -55,11 +57,15 @@ pub(super) fn RecorderModeBar(
                 icon: rsx! { if camera_active { Camera { size: 28, stroke_width: 2 } } else { CameraOff { size: 28, stroke_width: 2 } } },
                 menu: rsx! { SourceMenu {
                     title: "Camera source", kind: "camera",
-                    disabled: current.recording || source_busy(), selected: camera_device,
+                    disabled: source_busy(), selected: camera_device,
                     camera_devices, microphone_devices,
                     on_select: move |value| {
-                        camera_device.set(value);
-                        error.set(String::new());
+                        if current.recording {
+                            set_recorder_camera_source(value, camera_device, source_busy, error);
+                        } else {
+                            camera_device.set(value);
+                            error.set(String::new());
+                        }
                         menu_open.set(String::new());
                     }
                 } }
@@ -86,6 +92,85 @@ pub(super) fn RecorderModeBar(
             }
         }
     }
+}
+
+pub(super) fn select_recording_area(
+    capture_targets: Signal<Vec<CaptureTargetInfo>>,
+    capture_target: Signal<String>,
+    mut capture_region: Signal<Option<CaptureRegionSelection>>,
+    mut busy: Signal<bool>,
+    mut error: Signal<String>,
+    actions: RecorderActionState,
+) {
+    if busy() {
+        return;
+    }
+    capture_region.set(None);
+    let initial_region = None;
+    let selected_display = capture_targets
+        .read()
+        .iter()
+        .find(|target| target.id == *capture_target.read() && target.kind == "display")
+        .map(|target| target.id.clone());
+    let display_id = selected_display;
+    busy.set(true);
+    error.set(String::new());
+    spawn(async move {
+        let args = serde_wasm_bindgen::to_value(&BeginAreaPickerArgs {
+            display_id,
+            initial_region,
+        })
+        .unwrap();
+        let raw = invoke("begin_area_selection", args).await;
+        let request_id = match serde_wasm_bindgen::from_value::<AreaPickerStartResp>(raw) {
+            Ok(response) if response.ok => match response.data {
+                Some(request_id) => request_id,
+                None => {
+                    error.set(String::from("Area selector did not return a request."));
+                    busy.set(false);
+                    return;
+                }
+            },
+            Ok(response) => {
+                error.set(
+                    response
+                        .error
+                        .unwrap_or_else(|| String::from("Could not open the area selector.")),
+                );
+                busy.set(false);
+                return;
+            }
+            Err(_) => {
+                error.set(String::from("Unexpected area selector response."));
+                busy.set(false);
+                return;
+            }
+        };
+
+        let start_after_selection = loop {
+            sleep_ms(50).await;
+            let raw = invoke("take_area_selection_result", JsValue::UNDEFINED).await;
+            let Ok(result) = serde_wasm_bindgen::from_value::<AreaPickerPoll>(raw) else {
+                error.set(String::from("Could not read the selected area."));
+                break false;
+            };
+            if !result.completed || result.request_id != request_id {
+                continue;
+            }
+            let should_start = result.selection.is_some();
+            if let Some(selection) = result.selection {
+                capture_region.set(Some(selection));
+            }
+            break should_start;
+        };
+        busy.set(false);
+        if start_after_selection {
+            start_recording(actions).await;
+            if !actions.error.read().is_empty() {
+                let _ = invoke("dismiss_area_selection_boundary", JsValue::UNDEFINED).await;
+            }
+        }
+    });
 }
 
 #[component]
@@ -242,4 +327,35 @@ fn apply_source_result(raw: JsValue, mut error: Signal<String>) {
         ),
         Err(_) => error.set(String::from("Unexpected recording source response.")),
     }
+}
+
+fn set_recorder_camera_source(
+    device: String,
+    mut camera_device: Signal<String>,
+    mut busy: Signal<bool>,
+    mut error: Signal<String>,
+) {
+    spawn(async move {
+        if busy() {
+            return;
+        }
+        busy.set(true);
+        let requested = (device != "__default__").then_some(device.clone());
+        let args = serde_wasm_bindgen::to_value(&DeviceArgs { device: requested }).unwrap();
+        match serde_wasm_bindgen::from_value::<Ack>(
+            invoke("set_recording_camera_device", args).await,
+        ) {
+            Ok(response) if response.ok => {
+                camera_device.set(device);
+                error.set(String::new());
+            }
+            Ok(response) => error.set(
+                response
+                    .error
+                    .unwrap_or_else(|| String::from("Could not change the camera source.")),
+            ),
+            Err(_) => error.set(String::from("Unexpected camera source response.")),
+        }
+        busy.set(false);
+    });
 }
