@@ -170,21 +170,6 @@ unsafe extern "system" fn enum_window(hwnd: HWND, data: LPARAM) -> BOOL {
     true.into()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::is_system_auxiliary_window;
-
-    #[test]
-    fn filters_windows_popup_hosts_only() {
-        assert!(is_system_auxiliary_window("PopupHost"));
-        assert!(is_system_auxiliary_window("popuphost"));
-        assert!(is_system_auxiliary_window("Program Manager"));
-        assert!(is_system_auxiliary_window("NVIDIA GeForce Overlay"));
-        assert!(!is_system_auxiliary_window("PopupHost Studio"));
-        assert!(!is_system_auxiliary_window("Calculator"));
-    }
-}
-
 /// Enumerates viable displays and top-level application windows. Handles can
 /// disappear at any time, so callers must pass the selected ID through
 /// [`resolve_capture_target`] again when recording starts.
@@ -275,4 +260,19 @@ pub fn resolve_region_target(
             height,
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_system_auxiliary_window;
+
+    #[test]
+    fn filters_windows_popup_hosts_only() {
+        assert!(is_system_auxiliary_window("PopupHost"));
+        assert!(is_system_auxiliary_window("popuphost"));
+        assert!(is_system_auxiliary_window("Program Manager"));
+        assert!(is_system_auxiliary_window("NVIDIA GeForce Overlay"));
+        assert!(!is_system_auxiliary_window("PopupHost Studio"));
+        assert!(!is_system_auxiliary_window("Calculator"));
+    }
 }

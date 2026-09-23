@@ -388,8 +388,8 @@ fn runtime_camera_config(
     let slot = state.1.lock().unwrap().as_ref()?.slot.clone();
     let target = state.16.lock().unwrap().unwrap_or_else(|| monitor_bounds_near(0, 0));
     let bubble = state.3.lock().unwrap();
-    let (pip_width, _) = bubble_dimensions(bubble.size_index, bubble.circle);
-    let circle = bubble.circle;
+    let (pip_width, _) = bubble_dimensions(bubble.size_index, bubble.shape);
+    let shape = bubble.shape.engine();
     drop(bubble);
     let window = app.get_webview_window("cam-bubble")?;
     let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
@@ -401,7 +401,7 @@ fn runtime_camera_config(
             x: position.x - target.0,
             y: position.y - target.1,
         },
-        circle,
+        shape,
     })
 }
 

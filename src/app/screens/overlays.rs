@@ -197,7 +197,7 @@ pub(super) fn RecordingPreview() -> Element {
 
 pub(super) fn Bubble() -> Element {
     let mut live = use_signal(|| false);
-    let mut circle = use_signal(|| true);
+    let mut shape = use_signal(|| String::from("circle"));
     let mut menu_open = use_signal(|| false);
 
     use_future(move || async move {
@@ -205,7 +205,7 @@ pub(super) fn Bubble() -> Element {
             if let Ok(appearance) = serde_wasm_bindgen::from_value::<BubbleAppearance>(
                 invoke("get_bubble_appearance", JsValue::UNDEFINED).await,
             ) {
-                circle.set(appearance.circle);
+                shape.set(appearance.shape);
             }
             sleep_ms(500).await;
         }
@@ -244,7 +244,11 @@ pub(super) fn Bubble() -> Element {
         div {
             class: "bubble-shell",
             div {
-                class: if circle() { "bubble-preview bubble-circle" } else { "bubble-preview bubble-rectangle" },
+                class: match shape().as_str() {
+                    "circle" => "bubble-preview bubble-circle",
+                    "portrait" => "bubble-preview bubble-rectangle bubble-portrait",
+                    _ => "bubble-preview bubble-rectangle",
+                },
                 "data-tauri-drag-region": true,
                 canvas {
                     id: "cam-preview",
@@ -275,8 +279,16 @@ pub(super) fn Bubble() -> Element {
                     }
                     button {
                         class: "bubble-control-button bubble-shape-button",
-                        title: if circle() { "Switch to rectangle" } else { "Switch to circle" },
-                        aria_label: if circle() { "Switch camera preview to rectangle" } else { "Switch camera preview to circle" },
+                        title: match shape().as_str() {
+                            "circle" => "Switch to landscape rectangle",
+                            "rectangle" => "Switch to portrait rectangle",
+                            _ => "Switch to circle",
+                        },
+                        aria_label: match shape().as_str() {
+                            "circle" => "Switch camera preview to landscape rectangle",
+                            "rectangle" => "Switch camera preview to portrait rectangle",
+                            _ => "Switch camera preview to circle",
+                        },
                         tabindex: if menu_open() { "0" } else { "-1" },
                         onclick: move |_| async move {
                             let raw = invoke("toggle_camera_shape", JsValue::UNDEFINED).await;
@@ -284,11 +296,13 @@ pub(super) fn Bubble() -> Element {
                                 && response.ok
                                 && let Some(appearance) = response.data
                             {
-                                circle.set(appearance.circle);
+                                shape.set(appearance.shape);
                             }
                         },
-                        if circle() {
+                        if shape() == "circle" {
                             RectangleHorizontal { class: "bubble-control-icon", size: 14, stroke_width: 3 }
+                        } else if shape() == "rectangle" {
+                            RectangleVertical { class: "bubble-control-icon", size: 14, stroke_width: 3 }
                         } else {
                             Circle { class: "bubble-control-icon", size: 14, stroke_width: 3 }
                         }
@@ -312,9 +326,9 @@ pub(super) fn Bubble() -> Element {
                         aria_expanded: menu_open(),
                         onclick: move |_| menu_open.toggle(),
                         if menu_open() {
-                            X { class: "bubble-menu-glyph", size: 14, stroke_width: 3 }
+                            X { class: "bubble-menu-icon", size: 14, stroke_width: 3 }
                         } else {
-                            Ellipsis { class: "bubble-menu-glyph", size: 14, stroke_width: 3 }
+                            Ellipsis { class: "bubble-menu-icon", size: 14, stroke_width: 3 }
                         }
                     }
                 }

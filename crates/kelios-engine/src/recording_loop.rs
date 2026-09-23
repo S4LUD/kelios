@@ -165,13 +165,11 @@ pub(super) fn run_transform(
                 let raw = feed.slot.lock().unwrap().clone();
                 if let Some(raw) = raw {
                     if let Some(requested_width) = feed.pip_width {
-                        let max_width = (source.0 * 2 / 5).max(64);
-                        let width = requested_width.clamp(64, max_width);
-                        let height = if feed.circle {
-                            width
-                        } else {
-                            (width * 9 / 16).max(36)
-                        };
+                        let (width, height) = crate::camera_composition::camera_dimensions(
+                            requested_width,
+                            feed.shape,
+                            source,
+                        );
                         let stale = prepared_cam.as_ref().is_none_or(|frame| {
                             frame.sequence != raw.sequence
                                 || frame.width != width
@@ -222,7 +220,11 @@ pub(super) fn run_transform(
                         py as u32,
                         cf.width,
                         cf.height,
-                        if feed.circle { cf.width / 2 } else { 16 },
+                        if feed.shape == CameraShape::Circle {
+                            cf.width / 2
+                        } else {
+                            16
+                        },
                         3,
                     );
                 }

@@ -20,7 +20,7 @@ pub(super) struct PreferenceSignals {
     pub(super) camera_background_name: Signal<String>,
     pub(super) camera_background_path: Signal<String>,
     pub(super) camera_corner: Signal<String>,
-    pub(super) camera_circle: Signal<bool>,
+    pub(super) camera_shape: Signal<String>,
     pub(super) camera_size_index: Signal<usize>,
     pub(super) notifications: Signal<bool>,
     pub(super) minimize: Signal<bool>,
@@ -52,7 +52,7 @@ impl PreferenceSignals {
         self.camera_background_path
             .set(preferences.camera_background_path);
         self.camera_corner.set(preferences.camera_corner);
-        self.camera_circle.set(preferences.camera_circle);
+        self.camera_shape.set(preferences.camera_shape);
         self.camera_size_index
             .set(preferences.camera_size_index.min(2));
         self.notifications.set(preferences.notifications_enabled);
@@ -79,7 +79,7 @@ impl PreferenceSignals {
             camera_background_name: self.camera_background_name.read().clone(),
             camera_background_path: self.camera_background_path.read().clone(),
             camera_corner: self.camera_corner.read().clone(),
-            camera_circle: *self.camera_circle.read(),
+            camera_shape: self.camera_shape.read().clone(),
             camera_size_index: *self.camera_size_index.read(),
             notifications_enabled: *self.notifications.read(),
             minimize_while_recording: *self.minimize.read(),

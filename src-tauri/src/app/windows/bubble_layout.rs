@@ -1,29 +1,36 @@
 /// Logical widths for the small, medium, and large camera preview.
 const CIRCLE_SIZES: [f64; 3] = [180.0, 240.0, 320.0];
 const RECTANGLE_SIZES: [f64; 3] = [240.0, 320.0, 480.0];
-const BUBBLE_CONTROLLER_HEIGHT: f64 = 52.0;
+const BUBBLE_CONTROLLER_HEIGHT: f64 = 56.0;
 
 #[derive(Serialize)]
 struct BubbleAppearance {
-    circle: bool,
+    shape: CameraShape,
     size_index: usize,
     width: u32,
     height: u32,
 }
 
-fn bubble_dimensions(size_index: usize, circle: bool) -> (f64, f64) {
+fn bubble_dimensions(size_index: usize, shape: CameraShape) -> (f64, f64) {
     let index = size_index.min(CIRCLE_SIZES.len() - 1);
-    if circle {
-        let diameter = CIRCLE_SIZES[index];
-        (diameter, diameter)
-    } else {
-        let width = RECTANGLE_SIZES[index];
-        (width, width * 9.0 / 16.0)
+    match shape {
+        CameraShape::Circle => {
+            let diameter = CIRCLE_SIZES[index];
+            (diameter, diameter)
+        }
+        CameraShape::Rectangle => {
+            let width = RECTANGLE_SIZES[index];
+            (width, width * 9.0 / 16.0)
+        }
+        CameraShape::Portrait => {
+            let height = RECTANGLE_SIZES[index];
+            (height * 9.0 / 16.0, height)
+        }
     }
 }
 
 fn bubble_window_dimensions(state: &BubbleState) -> (f64, f64) {
-    let (width, preview_height) = bubble_dimensions(state.size_index, state.circle);
+    let (width, preview_height) = bubble_dimensions(state.size_index, state.shape);
     let controller_height = if state.controls_visible {
         BUBBLE_CONTROLLER_HEIGHT
     } else {
@@ -34,9 +41,9 @@ fn bubble_window_dimensions(state: &BubbleState) -> (f64, f64) {
 
 fn bubble_appearance(state: &BubbleState) -> BubbleAppearance {
     let index = state.size_index.min(CIRCLE_SIZES.len() - 1);
-    let (width, height) = bubble_dimensions(index, state.circle);
+    let (width, height) = bubble_dimensions(index, state.shape);
     BubbleAppearance {
-        circle: state.circle,
+        shape: state.shape,
         size_index: index,
         width: width.round() as u32,
         height: height.round() as u32,
@@ -50,7 +57,7 @@ mod bubble_tests {
     #[test]
     fn circle_sizes_are_square() {
         for (index, expected_width) in CIRCLE_SIZES.iter().enumerate() {
-            let (width, height) = bubble_dimensions(index, true);
+            let (width, height) = bubble_dimensions(index, CameraShape::Circle);
             assert_eq!(width, height);
             assert_eq!(width, *expected_width);
         }
@@ -59,16 +66,25 @@ mod bubble_tests {
     #[test]
     fn rectangle_sizes_are_sixteen_by_nine() {
         for (index, expected_width) in RECTANGLE_SIZES.iter().enumerate() {
-            let (width, height) = bubble_dimensions(index, false);
+            let (width, height) = bubble_dimensions(index, CameraShape::Rectangle);
             assert_eq!(width, *expected_width);
             assert!((width / height - 16.0 / 9.0).abs() < f64::EPSILON);
         }
     }
 
     #[test]
+    fn portrait_rectangle_sizes_are_rotated_sixteen_by_nine() {
+        for (index, expected_height) in RECTANGLE_SIZES.iter().enumerate() {
+            let (width, height) = bubble_dimensions(index, CameraShape::Portrait);
+            assert_eq!(height, *expected_height);
+            assert!((height / width - 16.0 / 9.0).abs() < f64::EPSILON);
+        }
+    }
+
+    #[test]
     fn controls_live_below_the_preview_only_while_idle() {
         let mut state = BubbleState::default();
-        let (_, preview_height) = bubble_dimensions(state.size_index, state.circle);
+        let (_, preview_height) = bubble_dimensions(state.size_index, state.shape);
         assert_eq!(
             bubble_window_dimensions(&state).1,
             preview_height + BUBBLE_CONTROLLER_HEIGHT

@@ -79,7 +79,15 @@ pub struct ExternalCameraConfig {
     pub slot: kelios_cam::CamSlot,
     pub pip_width: u32,
     pub placement: CameraPlacement,
-    pub circle: bool,
+    pub shape: CameraShape,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CameraShape {
+    #[default]
+    Circle,
+    Rectangle,
+    Portrait,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -94,7 +102,7 @@ struct CamFeed {
     slot: kelios_cam::CamSlot,
     placement: CameraPlacement,
     pip_width: Option<u32>,
-    circle: bool,
+    shape: CameraShape,
 }
 
 type SharedCamFeed = Arc<Mutex<Option<CamFeed>>>;

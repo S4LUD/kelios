@@ -84,7 +84,7 @@ pub(super) struct AppPreferences {
     pub(super) camera_background_name: String,
     pub(super) camera_background_path: String,
     pub(super) camera_corner: String,
-    pub(super) camera_circle: bool,
+    pub(super) camera_shape: String,
     pub(super) camera_size_index: usize,
     pub(super) notifications_enabled: bool,
     pub(super) minimize_while_recording: bool,
@@ -111,7 +111,7 @@ impl Default for AppPreferences {
             camera_background_name: String::new(),
             camera_background_path: String::new(),
             camera_corner: String::from("br"),
-            camera_circle: true,
+            camera_shape: String::from("circle"),
             camera_size_index: 1,
             notifications_enabled: true,
             minimize_while_recording: true,
@@ -323,13 +323,13 @@ pub(super) struct BubbleResizeArgs {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct BubbleAppearanceArgs {
-    pub(super) circle: bool,
+    pub(super) shape: String,
     pub(super) size_index: usize,
 }
 
 #[derive(Deserialize)]
 pub(super) struct BubbleAppearance {
-    pub(super) circle: bool,
+    pub(super) shape: String,
     #[serde(default)]
     pub(super) size_index: usize,
 }

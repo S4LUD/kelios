@@ -150,9 +150,36 @@ struct EditorExportStatus {
     error: Option<String>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum CameraShape {
+    #[default]
+    Circle,
+    Rectangle,
+    Portrait,
+}
+
+impl CameraShape {
+    fn next(self) -> Self {
+        match self {
+            Self::Circle => Self::Rectangle,
+            Self::Rectangle => Self::Portrait,
+            Self::Portrait => Self::Circle,
+        }
+    }
+
+    fn engine(self) -> kelios_engine::CameraShape {
+        match self {
+            Self::Circle => kelios_engine::CameraShape::Circle,
+            Self::Rectangle => kelios_engine::CameraShape::Rectangle,
+            Self::Portrait => kelios_engine::CameraShape::Portrait,
+        }
+    }
+}
+
 struct BubbleState {
     size_index: usize,
-    circle: bool,
+    shape: CameraShape,
     controls_visible: bool,
 }
 
@@ -160,7 +187,7 @@ impl Default for BubbleState {
     fn default() -> Self {
         Self {
             size_index: 1,
-            circle: true,
+            shape: CameraShape::Circle,
             controls_visible: true,
         }
     }

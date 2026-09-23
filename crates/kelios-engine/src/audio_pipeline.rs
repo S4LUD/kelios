@@ -309,7 +309,7 @@ mod tests {
             slot: camera_slot(1),
             placement: CameraPlacement::Corner(kelios_focus::PipCorner::BottomRight),
             pip_width: None,
-            circle: false,
+            shape: CameraShape::Rectangle,
         })));
         assert_eq!(latest_camera_frame(&feed).unwrap().sequence, 1);
 

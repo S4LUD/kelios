@@ -66,7 +66,7 @@ fn record_camera_layout_change(
     let pip_width = (f64::from(appearance.width) * scale).round().max(1.0) as u32;
     if let Some(recording) = state.0.lock().unwrap().as_mut() {
         recording.update_external_camera_layout(
-            appearance.circle,
+            appearance.shape.engine(),
             pip_width,
             (position.x, position.y),
         );
@@ -311,7 +311,7 @@ fn resize_camera_bubble(
     OpResult::ok(appearance)
 }
 
-/// Switches between a circular center crop and a native 16:9 rectangle.
+/// Cycles through circle, landscape rectangle, and portrait rectangle.
 #[tauri::command]
 fn toggle_camera_shape(
     app: tauri::AppHandle,
@@ -321,7 +321,7 @@ fn toggle_camera_shape(
         return OpResult::err("camera bubble window is unavailable");
     };
     let mut bubble = state.3.lock().unwrap();
-    bubble.circle = !bubble.circle;
+    bubble.shape = bubble.shape.next();
     let new_dimensions = bubble_window_dimensions(&bubble);
     let appearance = bubble_appearance(&bubble);
     drop(bubble);
@@ -329,7 +329,7 @@ fn toggle_camera_shape(
     apply_bubble_shape_dimensions(&win, new_dimensions);
     record_camera_layout_change(&win, &state, &appearance);
     let mut preferences = state.15.lock().unwrap();
-    preferences.camera_circle = appearance.circle;
+    preferences.camera_shape = appearance.shape;
     let _ = write_preferences(&app, &preferences);
     OpResult::ok(appearance)
 }
@@ -341,7 +341,7 @@ fn get_bubble_appearance(state: State<AppState>) -> BubbleAppearance {
 
 #[tauri::command]
 fn set_camera_bubble_appearance(
-    circle: bool,
+    shape: CameraShape,
     size_index: usize,
     app: tauri::AppHandle,
     state: State<AppState>,
@@ -351,8 +351,8 @@ fn set_camera_bubble_appearance(
     };
     let mut bubble = state.3.lock().unwrap();
     let old_dimensions = bubble_window_dimensions(&bubble);
-    let shape_changed = bubble.circle != circle;
-    bubble.circle = circle;
+    let shape_changed = bubble.shape != shape;
+    bubble.shape = shape;
     bubble.size_index = size_index.min(CIRCLE_SIZES.len() - 1);
     let new_dimensions = bubble_window_dimensions(&bubble);
     let appearance = bubble_appearance(&bubble);

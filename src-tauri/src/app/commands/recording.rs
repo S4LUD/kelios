@@ -113,7 +113,7 @@ fn start_recording(
             .map(|preview| preview.slot.clone());
         slot.map(|slot| {
             let bubble = state.3.lock().unwrap();
-            let (pip_width, _) = bubble_dimensions(bubble.size_index, bubble.circle);
+            let (pip_width, _) = bubble_dimensions(bubble.size_index, bubble.shape);
             let bubble_window = app.get_webview_window("cam-bubble");
             let scale = bubble_window
                 .as_ref()
@@ -139,7 +139,7 @@ fn start_recording(
                 slot,
                 pip_width: (pip_width * scale).round().max(64.0) as u32,
                 placement,
-                circle: bubble.circle,
+                shape: bubble.shape.engine(),
             }
         })
     };

@@ -38,7 +38,7 @@ impl CameraLayoutTimeline {
     pub fn update(
         &mut self,
         at_ticks: u64,
-        circle: bool,
+        shape: CameraShape,
         pip_width: u32,
         desktop_position: (i32, i32),
     ) {
@@ -48,14 +48,14 @@ impl CameraLayoutTimeline {
                 x: desktop_position.0 - self.bounds.x,
                 y: desktop_position.1 - self.bounds.y,
             },
-            circle,
+            shape,
             self.source,
             self.bounds,
         );
         let next = CameraLayoutKeyframe {
             at_ticks,
             enabled: self.keyframes.last().is_none_or(|state| state.enabled),
-            mask: if circle {
+            mask: if shape == CameraShape::Circle {
                 VisualMask::Circle
             } else {
                 VisualMask::None
@@ -169,7 +169,7 @@ mod tests {
         };
         let mut timeline =
             CameraLayoutTimeline::new((1920, 1080), bounds, VisualMask::Circle, initial);
-        timeline.update(750_000, false, 320, (1500, 760));
+        timeline.update(750_000, CameraShape::Rectangle, 320, (1500, 760));
         let mut project = ProjectManifest::new("layout-test", 2.0, 30);
         project.add_recording_track(TrackKind::Camera, "camera.mp4");
         project.set_camera_mask(VisualMask::Circle);

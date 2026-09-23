@@ -322,7 +322,7 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
                 slot,
                 placement: CameraPlacement::Corner(cfg.position),
                 pip_width: None,
-                circle: false,
+                shape: CameraShape::Rectangle,
             })
         })
     });
@@ -351,7 +351,7 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
     };
     let camera_mask = cam_feed
         .as_ref()
-        .filter(|feed| feed.circle)
+        .filter(|feed| feed.shape == CameraShape::Circle)
         .map(|_| VisualMask::Circle)
         .unwrap_or_default();
     let camera_layout_timeline = camera_composition.map(|composition| {

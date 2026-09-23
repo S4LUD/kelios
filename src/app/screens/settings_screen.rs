@@ -21,7 +21,7 @@ pub(super) fn SettingsScreen(
     let mut countdown = preferences.countdown_seconds;
     let notifications = preferences.notifications;
     let minimize = preferences.minimize;
-    let camera_circle = preferences.camera_circle;
+    let camera_shape = preferences.camera_shape;
     let camera_size = preferences.camera_size_index;
     use_effect(move || apply_theme_preference(&theme.read(), true));
 
@@ -94,14 +94,15 @@ pub(super) fn SettingsScreen(
                 div { class: "panel-heading", h3 { "Camera appearance" } p { "Default shape and size; drag the preview to set its position" } }
                 div { class: "format-row", span { class: "format-label", "Shape" }
                     div { class: "segmented",
-                        button { class: if camera_circle() { "seg active" } else { "seg" }, disabled: busy() || recording, onclick: move |_| update_camera_appearance(true, camera_size(), camera_circle, camera_size, error), "Circle" }
-                        button { class: if !camera_circle() { "seg active" } else { "seg" }, disabled: busy() || recording, onclick: move |_| update_camera_appearance(false, camera_size(), camera_circle, camera_size, error), "Rectangle" }
+                        button { class: if camera_shape() == "circle" { "seg active" } else { "seg" }, disabled: busy() || recording, onclick: move |_| update_camera_appearance(String::from("circle"), camera_size(), camera_shape, camera_size, error), "Circle" }
+                        button { class: if camera_shape() == "rectangle" { "seg active" } else { "seg" }, disabled: busy() || recording, onclick: move |_| update_camera_appearance(String::from("rectangle"), camera_size(), camera_shape, camera_size, error), "Rectangle" }
+                        button { class: if camera_shape() == "portrait" { "seg active" } else { "seg" }, disabled: busy() || recording, onclick: move |_| update_camera_appearance(String::from("portrait"), camera_size(), camera_shape, camera_size, error), "Portrait" }
                     }
                 }
                 div { class: "format-row", span { class: "format-label", "Size" }
                     div { class: "segmented",
                         for (index, label) in ["Small", "Medium", "Large"].into_iter().enumerate() {
-                            button { class: if camera_size() == index { "seg active" } else { "seg" }, disabled: busy() || recording, onclick: move |_| update_camera_appearance(camera_circle(), index, camera_circle, camera_size, error), "{label}" }
+                            button { class: if camera_size() == index { "seg active" } else { "seg" }, disabled: busy() || recording, onclick: move |_| update_camera_appearance(camera_shape(), index, camera_shape, camera_size, error), "{label}" }
                         }
                     }
                 }
@@ -118,19 +119,23 @@ pub(super) fn SettingsScreen(
 }
 
 async fn update_camera_appearance(
-    circle: bool,
+    shape: String,
     size_index: usize,
-    mut camera_circle: Signal<bool>,
+    mut camera_shape: Signal<String>,
     mut camera_size: Signal<usize>,
     mut error: Signal<String>,
 ) {
-    let args = serde_wasm_bindgen::to_value(&BubbleAppearanceArgs { circle, size_index }).unwrap();
+    let args = serde_wasm_bindgen::to_value(&BubbleAppearanceArgs {
+        shape,
+        size_index,
+    })
+    .unwrap();
     match serde_wasm_bindgen::from_value::<BubbleAppearanceResp>(
         invoke("set_camera_bubble_appearance", args).await,
     ) {
         Ok(response) if response.ok => {
             if let Some(appearance) = response.data {
-                camera_circle.set(appearance.circle);
+                camera_shape.set(appearance.shape);
                 camera_size.set(appearance.size_index);
             }
         }

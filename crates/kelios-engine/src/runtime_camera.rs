@@ -82,7 +82,7 @@ impl EngineHandle {
                 }
             }
         }
-        let mask = if config.circle {
+        let mask = if config.shape == CameraShape::Circle {
             VisualMask::Circle
         } else {
             VisualMask::None
@@ -103,7 +103,7 @@ impl EngineHandle {
 
     pub fn update_external_camera_layout(
         &mut self,
-        circle: bool,
+        shape: CameraShape,
         pip_width: u32,
         desktop_position: (i32, i32),
     ) -> bool {
@@ -111,7 +111,7 @@ impl EngineHandle {
             return false;
         };
         let at_ticks = self.clock.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
-        timeline.update(at_ticks, circle, pip_width, desktop_position);
+        timeline.update(at_ticks, shape, pip_width, desktop_position);
         true
     }
 

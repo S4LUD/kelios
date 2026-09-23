@@ -9,8 +9,8 @@ use lucide_dioxus::{
     AppWindow, ArrowLeft, ArrowUpRight, AudioLines, BrushCleaning, Camera, CameraOff, Captions,
     Check, ChevronDown, ChevronUp, Circle, Clapperboard, Copy as CopyIcon, Ellipsis, FastForward,
     Highlighter, Image, Maximize2, Mic, MicOff, Minus, Monitor, Pause, Pencil, Play, Plus,
-    RectangleHorizontal, Redo2, RefreshCw, Rewind, Scan, Scissors, Settings, Sparkles, Square,
-    Trash, Undo2, Volume2, VolumeX, X,
+    RectangleHorizontal, RectangleVertical, Redo2, RefreshCw, Rewind, Scan, Scissors, Settings,
+    Sparkles, Square, Trash, Undo2, Volume2, VolumeX, X,
 };
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -69,7 +69,7 @@ pub fn App() -> Element {
     let camera_background_path = use_signal(String::new);
     let camera_background_busy = use_signal(|| false);
     let corner = use_signal(|| String::from("br"));
-    let camera_circle = use_signal(|| true);
+    let camera_shape = use_signal(|| String::from("circle"));
     let camera_size_index = use_signal(|| 1usize);
     let notifications = use_signal(|| true);
     let minimize_while_recording = use_signal(|| true);
@@ -102,7 +102,7 @@ pub fn App() -> Element {
         camera_background_name,
         camera_background_path,
         camera_corner: corner,
-        camera_circle,
+        camera_shape,
         camera_size_index,
         notifications,
         minimize: minimize_while_recording,

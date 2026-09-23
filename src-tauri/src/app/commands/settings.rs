@@ -19,7 +19,7 @@ struct AppPreferences {
     camera_background_name: String,
     camera_background_path: String,
     camera_corner: String,
-    camera_circle: bool,
+    camera_shape: CameraShape,
     camera_size_index: usize,
     notifications_enabled: bool,
     minimize_while_recording: bool,
@@ -46,7 +46,7 @@ impl Default for AppPreferences {
             camera_background_name: String::new(),
             camera_background_path: String::new(),
             camera_corner: String::from("br"),
-            camera_circle: true,
+            camera_shape: CameraShape::Circle,
             camera_size_index: 1,
             notifications_enabled: true,
             minimize_while_recording: true,
@@ -136,7 +136,7 @@ fn write_preferences(app: &tauri::AppHandle, preferences: &AppPreferences) -> Re
 fn apply_preferences(state: &State<AppState>, preferences: &AppPreferences) {
     *state.15.lock().unwrap() = preferences.clone();
     let mut bubble = state.3.lock().unwrap();
-    bubble.circle = preferences.camera_circle;
+    bubble.shape = preferences.camera_shape;
     bubble.size_index = preferences.camera_size_index;
 }
 
