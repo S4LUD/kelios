@@ -182,14 +182,34 @@ fn retire_preview(mut preview: CamPreview) {
 async fn set_camera_background(
     kind: String,
     path: Option<String>,
+    color: Option<String>,
     app: tauri::AppHandle,
 ) -> OpResult<String> {
     match tauri::async_runtime::spawn_blocking(move || {
-        let selected_path = path.filter(|value| !value.is_empty());
+        let requested_path = path.filter(|value| !value.is_empty());
+        let selected_path = if kind == "image" {
+            requested_path.or_else(|| {
+                let state: State<AppState> = app.state();
+                let saved = state.15.lock().unwrap().camera_background_path.clone();
+                (!saved.is_empty()).then_some(saved)
+            })
+        } else {
+            requested_path
+        };
         let effect = match kind.as_str() {
             "none" => kelios_cam::BackgroundEffect::None,
             "blur" => kelios_cam::BackgroundEffect::Blur,
-            "color" => kelios_cam::BackgroundEffect::Color([77, 66, 145]),
+            "color" => {
+                let selected_color = color.clone().unwrap_or_else(|| {
+                    let state: State<AppState> = app.state();
+                    let value = state.15.lock().unwrap().camera_background_color.clone();
+                    value
+                });
+                let Some(rgb) = parse_camera_color(&selected_color) else {
+                    return OpResult::err("camera background color is invalid");
+                };
+                kelios_cam::BackgroundEffect::Color(rgb)
+            }
             "image" => {
                 let Some(path) = selected_path.as_deref() else {
                     return OpResult::err("camera background image is unavailable");
@@ -204,11 +224,17 @@ async fn set_camera_background(
             other => return OpResult::err(format!("unknown camera background: {other}")),
         };
         let state: State<AppState> = app.state();
-        *state.6.write().unwrap() = effect;
+        state.6.write().unwrap().background = effect;
         let mut preferences = state.15.lock().unwrap();
         preferences.camera_background.clone_from(&kind);
+        if let Some(color) = color.filter(|value| parse_camera_color(value).is_some()) {
+            preferences.camera_background_color = color;
+        }
         if let Some(path) = selected_path {
             preferences.camera_background_path = path;
+        }
+        if let Err(error) = write_preferences(&app, &preferences) {
+            return OpResult::err(error);
         }
         OpResult::ok(kind)
     })
@@ -237,7 +263,7 @@ async fn choose_camera_background(app: tauri::AppHandle) -> OpResult<BackgroundC
             Err(err) => return OpResult::err(format!("could not load background: {err:#}")),
         };
         let state: State<AppState> = app.state();
-        *state.6.write().unwrap() = kelios_cam::BackgroundEffect::Image(image);
+        state.6.write().unwrap().background = kelios_cam::BackgroundEffect::Image(image);
         let mut preferences = state.15.lock().unwrap();
         preferences.camera_background = String::from("image");
         preferences.camera_background_name = path
@@ -246,6 +272,9 @@ async fn choose_camera_background(app: tauri::AppHandle) -> OpResult<BackgroundC
             .to_string_lossy()
             .into_owned();
         preferences.camera_background_path = path.to_string_lossy().into_owned();
+        if let Err(error) = write_preferences(&app, &preferences) {
+            return OpResult::err(error);
+        }
         OpResult::ok(BackgroundChoice {
             name: path.file_name()
                 .unwrap_or_default()
@@ -258,6 +287,21 @@ async fn choose_camera_background(app: tauri::AppHandle) -> OpResult<BackgroundC
     {
         Ok(result) => result,
         Err(err) => OpResult::err(format!("background picker failed: {err}")),
+    }
+}
+
+#[tauri::command]
+fn set_camera_mirror(
+    enabled: bool,
+    app: tauri::AppHandle,
+    state: State<AppState>,
+) -> OpResult<()> {
+    state.6.write().unwrap().mirror = enabled;
+    let mut preferences = state.15.lock().unwrap();
+    preferences.camera_mirror = enabled;
+    match write_preferences(&app, &preferences) {
+        Ok(()) => OpResult::ok(()),
+        Err(error) => OpResult::err(error),
     }
 }
 

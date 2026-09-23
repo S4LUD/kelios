@@ -19,13 +19,13 @@
         "width": 500,
         "height": 640,
         "decorations": false,
-        "transparent": true,
+        "transparent": false,
         "resizable": false,
         "maximizable": false,
         "shadow": true,
         "center": true,
         "visible": false,
-        "backgroundColor": "#00000000"
+        "backgroundColor": "#191b27"
       },
       {
         "label": "splashscreen",

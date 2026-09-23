@@ -52,6 +52,8 @@ pub(super) fn run_transform(
     status_scale: Arc<Mutex<f32>>,
     cursor: Arc<Mutex<CursorSample>>,
     clicks: kelios_capture::ClickQueue,
+    keyboard_activity_ms: Arc<AtomicU64>,
+    interactions: Arc<Mutex<Vec<kelios_project::InteractionEvent>>>,
     cam: SharedCamFeed,
     camera_enabled: Arc<AtomicBool>,
     composite_camera: bool,
@@ -62,6 +64,7 @@ pub(super) fn run_transform(
     annotations: SharedAnnotationScene,
     annotation_view_box: SharedAnnotationViewBox,
     burn_annotations: bool,
+    burn_pointer: bool,
 ) -> Result<()> {
     let mut transformer = transform::WgpuTransformer::new(source.0, source.1)?;
     let (src_w, src_h) = (source.0 as f32, source.1 as f32);
@@ -81,6 +84,9 @@ pub(super) fn run_transform(
     let mut source_disconnected = false;
     let mut preview_sequence = 0u64;
     let mut last_preview_ms = 0u64;
+    let mut last_interaction_position: Option<(u16, u16)> = None;
+    let mut last_cursor_appearance = None;
+    let mut last_keyboard_activity_ms = 0u64;
 
     loop {
         if paused.load(Ordering::Acquire) {
@@ -90,6 +96,7 @@ pub(super) fn run_transform(
                 Err(RecvTimeoutError::Disconnected) => source_disconnected = true,
             }
             clicks.lock().unwrap().clear();
+            last_keyboard_activity_ms = keyboard_activity_ms.load(Ordering::Acquire);
             if stop.load(Ordering::Relaxed) || source_disconnected {
                 break;
             }
@@ -129,6 +136,44 @@ pub(super) fn run_transform(
         // timestamps caused freeze-while-idle then snap-on-move stutter.
         let sample = *cursor.lock().unwrap();
         if sample.updated_ms > 0 {
+            let position = normalized_interaction_position(sample.x, sample.y, source);
+            let appearance = recorded_cursor(sample.kind);
+            // This loop is paced by output presentation frames. Persist its
+            // latest cursor sample whenever that frame observes a change,
+            // giving the editor/exporter frame-rate motion data without
+            // accumulating redundant samples while the pointer is idle.
+            let moved = last_interaction_position != Some(position);
+            if moved || last_cursor_appearance != Some(appearance) {
+                push_interaction(
+                    &interactions,
+                    kelios_project::InteractionEvent {
+                        at_ticks: now.saturating_mul(1_000),
+                        kind: kelios_project::InteractionKind::CursorMove,
+                        x: position.0,
+                        y: position.1,
+                        cursor: appearance,
+                    },
+                );
+                last_interaction_position = Some(position);
+                last_cursor_appearance = Some(appearance);
+            }
+        }
+        let keyboard_ms = keyboard_activity_ms.load(Ordering::Acquire);
+        if keyboard_ms > last_keyboard_activity_ms && sample.updated_ms > 0 {
+            let position = normalized_interaction_position(sample.x, sample.y, source);
+            push_interaction(
+                &interactions,
+                kelios_project::InteractionEvent {
+                    at_ticks: now.saturating_mul(1_000),
+                    kind: kelios_project::InteractionKind::TypingActivity,
+                    x: position.0,
+                    y: position.1,
+                    cursor: recorded_cursor(sample.kind),
+                },
+            );
+            last_keyboard_activity_ms = keyboard_ms;
+        }
+        if burn_pointer && sample.updated_ms > 0 {
             let dt = match last_advance_ms {
                 Some(prev) => now.saturating_sub(prev).clamp(1, 100) as f32,
                 None => 16.0,
@@ -238,7 +283,7 @@ pub(super) fn run_transform(
         // Crisp cursor overlay (reference behavior): capture hides the OS
         // cursor, so this vector arrow — scaled with the zoom — is the only
         // cursor in the recording. Skipped until the first cursor sample.
-        if sample.updated_ms > 0 {
+        if burn_pointer && sample.updated_ms > 0 {
             // The overlay is drawn at the raw sample: the cursor is the
             // truth and must sit exactly on the real mouse. Only the camera
             // (the crop rect, via `focus` above) trails with a delay.
@@ -268,17 +313,30 @@ pub(super) fn run_transform(
                 // Capture timestamps use wall time; normalize new clicks to
                 // the pause-aware media clock before adding them to output.
                 e.pressed_ms = now;
+                let position = normalized_interaction_position(e.x, e.y, source);
+                push_interaction(
+                    &interactions,
+                    kelios_project::InteractionEvent {
+                        at_ticks: now.saturating_mul(1_000),
+                        kind: kelios_project::InteractionKind::Click,
+                        x: position.0,
+                        y: position.1,
+                        cursor: recorded_cursor(sample.kind),
+                    },
+                );
                 if now.saturating_sub(e.pressed_ms) <= transform::RIPPLE_DURATION_MS {
                     ripples.push(e);
                 }
             }
         }
         ripples.retain(|e| now.saturating_sub(e.pressed_ms) <= transform::RIPPLE_DURATION_MS);
-        for e in &ripples {
-            let rp = cursor_output_pos(src_w, src_h, crop, kelios_focus::Vec2::new(e.x, e.y));
-            let progress =
-                now.saturating_sub(e.pressed_ms) as f32 / transform::RIPPLE_DURATION_MS as f32;
-            transform::overlay_ripple(&mut out, source.0, source.1, rp.x, rp.y, progress);
+        if burn_pointer {
+            for e in &ripples {
+                let rp = cursor_output_pos(src_w, src_h, crop, kelios_focus::Vec2::new(e.x, e.y));
+                let progress =
+                    now.saturating_sub(e.pressed_ms) as f32 / transform::RIPPLE_DURATION_MS as f32;
+                transform::overlay_ripple(&mut out, source.0, source.1, rp.x, rp.y, progress);
+            }
         }
         // Monitoring is deliberately capped independently from recording.
         // This keeps binary IPC and canvas uploads bounded while displaying
@@ -289,12 +347,47 @@ pub(super) fn run_transform(
         {
             preview_sequence = preview_sequence.wrapping_add(1);
             let annotated_preview;
-            let preview_source = if burn_annotations {
+            let preview_source = if burn_annotations && burn_pointer {
                 &out
             } else {
                 annotated_preview = {
                     let mut frame = out.clone();
-                    overlay_annotations(&mut frame, source.0, source.1, crop, &annotations);
+                    if !burn_annotations {
+                        overlay_annotations(&mut frame, source.0, source.1, crop, &annotations);
+                    }
+                    if !burn_pointer {
+                        if sample.updated_ms > 0 {
+                            let pos = cursor_output_pos(
+                                src_w,
+                                src_h,
+                                crop,
+                                kelios_focus::Vec2::new(sample.x, sample.y),
+                            );
+                            transform::overlay_cursor(
+                                &mut frame,
+                                source.0,
+                                source.1,
+                                pos.x,
+                                pos.y,
+                                scale,
+                                sample.pixel_scale,
+                                sample.kind,
+                            );
+                        }
+                        for event in &ripples {
+                            let position = cursor_output_pos(
+                                src_w,
+                                src_h,
+                                crop,
+                                kelios_focus::Vec2::new(event.x, event.y),
+                            );
+                            let progress = now.saturating_sub(event.pressed_ms) as f32
+                                / transform::RIPPLE_DURATION_MS as f32;
+                            transform::overlay_ripple(
+                                &mut frame, source.0, source.1, position.x, position.y, progress,
+                            );
+                        }
+                    }
                     frame
                 };
                 &annotated_preview
@@ -336,6 +429,43 @@ pub(super) fn run_transform(
         stats.frames_dropped_transform.load(Ordering::Relaxed)
     );
     Ok(())
+}
+
+const MAX_INTERACTION_EVENTS: usize = 1_000_000;
+
+fn normalized_interaction_position(x: f32, y: f32, source: (u32, u32)) -> (u16, u16) {
+    let normalized = |value: f32, extent: u32| {
+        if extent <= 1 || !value.is_finite() {
+            return 0;
+        }
+        (value.clamp(0.0, extent.saturating_sub(1) as f32) * 10_000.0
+            / extent.saturating_sub(1) as f32)
+            .round() as u16
+    };
+    (normalized(x, source.0), normalized(y, source.1))
+}
+
+fn push_interaction(
+    interactions: &Arc<Mutex<Vec<kelios_project::InteractionEvent>>>,
+    event: kelios_project::InteractionEvent,
+) {
+    let mut events = interactions
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if events.len() < MAX_INTERACTION_EVENTS {
+        events.push(event);
+    }
+}
+
+fn recorded_cursor(kind: kelios_capture::CursorKind) -> kelios_project::CursorAppearance {
+    match kind {
+        kelios_capture::CursorKind::Arrow => kelios_project::CursorAppearance::Arrow,
+        kelios_capture::CursorKind::Hand => kelios_project::CursorAppearance::Hand,
+        kelios_capture::CursorKind::Grabbing => kelios_project::CursorAppearance::Grabbing,
+        kelios_capture::CursorKind::Pencil => kelios_project::CursorAppearance::Pencil,
+        kelios_capture::CursorKind::IBeam => kelios_project::CursorAppearance::IBeam,
+        kelios_capture::CursorKind::Hidden => kelios_project::CursorAppearance::Hidden,
+    }
 }
 
 pub(super) fn make_recording_preview(

@@ -7,10 +7,10 @@ use kelios_project::{
 };
 use lucide_dioxus::{
     AppWindow, ArrowLeft, ArrowUpRight, AudioLines, BrushCleaning, Camera, CameraOff, Captions,
-    Check, ChevronDown, ChevronUp, Circle, Clapperboard, Copy as CopyIcon, Ellipsis, FastForward,
-    Highlighter, Image, Maximize2, Mic, MicOff, Minus, Monitor, Pause, Pencil, Play, Plus,
-    RectangleHorizontal, RectangleVertical, Redo2, RefreshCw, Rewind, Scan, Scissors, Settings,
-    Sparkles, Square, Trash, Undo2, Volume2, VolumeX, X,
+    Check, ChevronDown, ChevronUp, Circle, Clapperboard, Clock3, Copy as CopyIcon, Ellipsis,
+    FastForward, Highlighter, Image, Maximize2, Mic, MicOff, Minus, Monitor, Pause, Pencil, Play,
+    Plus, RectangleHorizontal, RectangleVertical, Redo2, RefreshCw, Rewind, Scan, Scissors,
+    Settings, Sparkles, Square, Trash, Undo2, Volume2, VolumeX, X,
 };
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -48,11 +48,14 @@ pub fn App() -> Element {
     let mut capture_target = use_signal(String::new);
     let mut capture_region = use_signal(|| None::<CaptureRegionSelection>);
     let mut source_picker_kind = use_signal(|| String::from("display"));
-    let mic = use_signal(|| false);
+    let mut mic = use_signal(|| false);
     let system = use_signal(|| false);
     let voice_processing = use_signal(|| String::from("standard"));
     let separate_media = use_signal(|| true);
     let live_preview = use_signal(|| false);
+    let auto_zoom_enabled = use_signal(|| true);
+    let auto_zoom_intensity = use_signal(|| String::from("balanced"));
+    let auto_zoom_motion = use_signal(|| String::from("smooth"));
     let countdown_seconds = use_signal(|| 3u64);
     let mut mic_devices = use_signal(Vec::<AudioDevice>::new);
     let mut sys_devices = use_signal(Vec::<AudioDevice>::new);
@@ -67,6 +70,8 @@ pub fn App() -> Element {
     let camera_background = use_signal(|| String::from("none"));
     let camera_background_name = use_signal(String::new);
     let camera_background_path = use_signal(String::new);
+    let camera_background_color = use_signal(|| String::from("#4d4291"));
+    let camera_mirror = use_signal(|| false);
     let camera_background_busy = use_signal(|| false);
     let corner = use_signal(|| String::from("br"));
     let camera_shape = use_signal(|| String::from("circle"));
@@ -89,6 +94,9 @@ pub fn App() -> Element {
         fps,
         separate_media,
         live_preview,
+        auto_zoom_enabled,
+        auto_zoom_intensity,
+        auto_zoom_motion,
         countdown_seconds,
         mic,
         mic_device,
@@ -101,6 +109,8 @@ pub fn App() -> Element {
         camera_background,
         camera_background_name,
         camera_background_path,
+        camera_background_color,
+        camera_mirror,
         camera_corner: corner,
         camera_shape,
         camera_size_index,
@@ -113,6 +123,10 @@ pub fn App() -> Element {
         loop {
             let raw = invoke("get_status", JsValue::UNDEFINED).await;
             if let Ok(info) = serde_wasm_bindgen::from_value::<StatusInfo>(raw) {
+                let previous = status.read().clone();
+                if previous.recording && !info.recording {
+                    mic.set(info.mic_enabled);
+                }
                 if info.recording {
                     let selected_camera = if info.camera_enabled {
                         if info.camera_device.is_empty() {

@@ -111,6 +111,12 @@ fn transition_window_bounds(
         .outer_position()
         .map_err(|error| format!("could not read the current window position: {error}"))?;
 
+    // WebView2 repaints after each native resize. Repeatedly growing a
+    // transparent, borderless window exposes the desktop at its right and
+    // bottom edges until the next web frame. Keep the content fade, but make
+    // the native Windows bounds change a single operation from this layer.
+    let animate = animate && !cfg!(target_os = "windows");
+
     if !animate {
         window
             .set_position(target_position)

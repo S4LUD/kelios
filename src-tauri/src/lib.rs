@@ -209,6 +209,7 @@ pub fn run() {
             start_camera_preview,
             stop_camera_preview,
             set_camera_background,
+            set_camera_mirror,
             choose_camera_background,
             get_camera_frame,
             get_recording_preview_frame,

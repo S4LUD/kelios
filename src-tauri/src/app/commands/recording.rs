@@ -19,6 +19,9 @@ fn start_recording(
     corner: Option<String>,
     separate_media: Option<bool>,
     live_preview: Option<bool>,
+    auto_zoom_enabled: Option<bool>,
+    auto_zoom_intensity: Option<String>,
+    auto_zoom_motion: Option<String>,
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> OpResult<StartInfo> {
@@ -99,8 +102,23 @@ fn start_recording(
         ),
         _ => preview_target_bounds,
     };
-    let separate_media = separate_media.unwrap_or(true);
+    // Auto-Zoom must keep screen, camera, and annotations independently
+    // compositable. A combined recording would bake overlays into the source
+    // and make a later screen-only camera move impossible.
+    let separate_media = separate_media.unwrap_or(true) || auto_zoom_enabled.unwrap_or(true);
     let live_preview = live_preview.unwrap_or(false);
+    let auto_zoom_enabled = auto_zoom_enabled.unwrap_or(true);
+    let auto_zoom_intensity = match auto_zoom_intensity.as_deref() {
+        None | Some("balanced") => kelios_project::AutoZoomIntensity::Balanced,
+        Some("subtle") => kelios_project::AutoZoomIntensity::Subtle,
+        Some("close") => kelios_project::AutoZoomIntensity::Close,
+        Some(other) => return OpResult::err(format!("unknown Auto-Zoom intensity: {other}")),
+    };
+    let auto_zoom_motion = match auto_zoom_motion.as_deref() {
+        None | Some("smooth") => kelios_project::AutoZoomMotion::Smooth,
+        Some("responsive") => kelios_project::AutoZoomMotion::Responsive,
+        Some(other) => return OpResult::err(format!("unknown Auto-Zoom motion: {other}")),
+    };
     // Keep the contextual camera controls available. The entire native bubble
     // remains capture-excluded while the engine records the shared camera feed.
     set_bubble_controls_visible(&app, &state, true);
@@ -160,6 +178,11 @@ fn start_recording(
         format,
         separate_media,
         live_preview,
+        auto_zoom: kelios_project::AutoZoomSettings {
+            enabled: auto_zoom_enabled,
+            intensity: auto_zoom_intensity,
+            motion: auto_zoom_motion,
+        },
         transition_ms: 250.0,
         follow_smoothing: 0.25,
         dead_zone_px: 20.0,
@@ -175,7 +198,13 @@ fn start_recording(
         // capture-excluded preview controls never appear in the recording.
         camera: None,
         external_camera,
-        toggles: ToggleSource::Hotkeys,
+        // Auto-Zoom keeps the source untouched; legacy live hotkey zoom stays
+        // available when the feature is disabled.
+        toggles: if auto_zoom_enabled {
+            ToggleSource::None
+        } else {
+            ToggleSource::Hotkeys
+        },
     };
     // The recorder publishes a level from its own microphone stream. Pause
     // the idle preview meter so the same endpoint is never opened twice.

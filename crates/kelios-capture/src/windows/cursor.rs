@@ -44,11 +44,16 @@ pub(super) fn monitor_rect(monitor: HMONITOR) -> Result<(i32, i32, i32, i32)> {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "cursor worker receives explicit shared capture channels and controls"
+)]
 pub(super) fn spawn_cursor_thread(
     epoch: Instant,
     target: CaptureTarget,
     cursor: Arc<Mutex<CursorSample>>,
     clicks: ClickQueue,
+    keyboard_activity_ms: Arc<AtomicU64>,
     suppressed: Arc<AtomicBool>,
     drawing_cursor: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
@@ -69,6 +74,8 @@ pub(super) fn spawn_cursor_thread(
             let mut last_pos: Option<(i32, i32)> = None;
             let (mut prev_lb, mut prev_rb) = (false, false);
             let mut dragging = false;
+            let mut previous_keys = [false; 256];
+            let mut last_keyboard_poll = Instant::now() - Duration::from_millis(20);
             let own_process_id = unsafe { GetCurrentProcessId() };
             while !stop.load(Ordering::Relaxed) {
                 let base_kind = if suppressed.load(Ordering::Acquire) {
@@ -81,6 +88,15 @@ pub(super) fn spawn_cursor_thread(
                 // Rising-edge click detection for the ripple overlay.
                 let lb = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
                 let rb = unsafe { GetAsyncKeyState(VK_RBUTTON.0 as i32) } < 0;
+                if last_keyboard_poll.elapsed() >= Duration::from_millis(20) {
+                    if typing_key_pressed(&mut previous_keys)
+                        && !foreground_is_owned_by_process(own_process_id)
+                    {
+                        keyboard_activity_ms
+                            .store(epoch.elapsed().as_millis() as u64, Ordering::Release);
+                    }
+                    last_keyboard_poll = Instant::now();
+                }
                 unsafe {
                     if GetCursorPos(&mut point).is_ok() {
                         let moved = last_pos.is_some_and(|last| last != (point.x, point.y));
@@ -142,6 +158,35 @@ pub(super) fn spawn_cursor_thread(
             }
         })
         .expect("failed to spawn cursor thread");
+}
+
+/// Detects only that a text-producing/editing key had a rising edge. The
+/// virtual-key identity is discarded immediately and never leaves this loop.
+fn typing_key_pressed(previous: &mut [bool; 256]) -> bool {
+    let mut pressed = false;
+    for key in (8u8..=13)
+        .chain(32..=32)
+        .chain(48..=90)
+        .chain(96..=111)
+        .chain(186..=226)
+    {
+        let down = unsafe { GetAsyncKeyState(i32::from(key)) } < 0;
+        pressed |= down && !previous[usize::from(key)];
+        previous[usize::from(key)] = down;
+    }
+    pressed
+}
+
+fn foreground_is_owned_by_process(process_id: u32) -> bool {
+    unsafe {
+        let window = GetForegroundWindow();
+        if window.0.is_null() {
+            return false;
+        }
+        let mut owner_process_id = 0u32;
+        let _ = GetWindowThreadProcessId(window, Some(&mut owner_process_id));
+        owner_process_id == process_id
+    }
 }
 
 /// Returns true when the pointer is over a top-level window owned by this

@@ -34,7 +34,7 @@ use windows::{
 #[path = "background.rs"]
 mod background;
 pub use background::{
-    BackgroundEffect, BackgroundImage, BackgroundSettings, load_background_image,
+    BackgroundEffect, BackgroundImage, BackgroundSettings, CameraEffects, load_background_image,
     spawn_background_pipeline,
 };
 

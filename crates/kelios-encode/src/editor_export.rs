@@ -111,7 +111,14 @@ pub fn export_editor_project(
         }
         command.arg("-i").arg(input);
     }
-    command.args(["-filter_complex", &filter, "-map", &video_label]);
+    // Auto-Zoom plans can contain many focus points. A script avoids the
+    // Windows command-line length limit while keeping the graph deterministic.
+    let filter_script = generated_assets.path.join("editor-filter.ffscript");
+    std::fs::write(&filter_script, filter.as_bytes())?;
+    command
+        .arg("-filter_complex_script")
+        .arg(&filter_script)
+        .args(["-map", &video_label]);
     if let Some(audio) = audio_label.as_deref() {
         command.args(["-map", audio, "-c:a", "aac", "-b:a", "192k"]);
     } else {
@@ -250,6 +257,34 @@ mod tests {
         let mut project = ProjectManifest::new("export-test", 1.0, 30);
         project.add_recording_track(TrackKind::Screen, "source.mp4");
         project.add_embedded_audio_track("source.mp4", None);
+        project.pointer_overlay = true;
+        // A real recording can contain hundreds of pointer samples in only a
+        // few seconds. Keep this dense enough to catch FFmpeg expression-depth
+        // regressions in the cursor overlay graph.
+        project
+            .interactions
+            .extend((0_u64..187).map(|index| kelios_project::InteractionEvent {
+                at_ticks: 100_000 + index * 4_000,
+                kind: kelios_project::InteractionKind::CursorMove,
+                x: 2_000 + ((index * 31) % 6_000) as u16,
+                y: 2_000 + ((index * 17) % 6_000) as u16,
+                cursor: kelios_project::CursorAppearance::Arrow,
+            }));
+        project.interactions.push(kelios_project::InteractionEvent {
+            at_ticks: 250_000,
+            kind: kelios_project::InteractionKind::Click,
+            x: 7_500,
+            y: 2_500,
+            cursor: kelios_project::CursorAppearance::Arrow,
+        });
+        project
+            .interactions
+            .sort_by_key(|interaction| interaction.at_ticks);
+        project.auto_zoom = kelios_project::AutoZoomPlan::generate(
+            kelios_project::AutoZoomSettings::default(),
+            &project.interactions,
+            project.duration_ticks,
+        );
         export_editor_project(
             EditorExportRequest {
                 project,

@@ -23,7 +23,33 @@ pub(super) fn SettingsScreen(
     let minimize = preferences.minimize;
     let camera_shape = preferences.camera_shape;
     let camera_size = preferences.camera_size_index;
+    let mut separate_media = preferences.separate_media;
+    let auto_zoom = preferences.auto_zoom_enabled;
     use_effect(move || apply_theme_preference(&theme.read(), true));
+    use_effect(move || {
+        if auto_zoom() && !separate_media() {
+            separate_media.set(true);
+        }
+    });
+    let set_camera_mirror = move |enabled: bool| {
+        let mut camera_mirror = preferences.camera_mirror;
+        let mut error = error;
+        async move {
+            let args = serde_wasm_bindgen::to_value(&RecordingToggleArgs { enabled }).unwrap();
+            match serde_wasm_bindgen::from_value::<Ack>(invoke("set_camera_mirror", args).await) {
+                Ok(response) if response.ok => {
+                    camera_mirror.set(enabled);
+                    error.set(String::new());
+                }
+                Ok(response) => error.set(
+                    response
+                        .error
+                        .unwrap_or_else(|| String::from("Could not change camera mirroring.")),
+                ),
+                Err(_) => error.set(String::from("Unexpected camera mirror response.")),
+            }
+        }
+    };
 
     rsx! {
         main { class: "settings-page",
@@ -62,6 +88,7 @@ pub(super) fn SettingsScreen(
                         span { class: "settings-saved", "{saved}" }
                     }
                     button {
+                        class: "app-primary-action",
                         disabled: busy() || recording,
                         onclick: move |_| persist_preferences(preferences, saved, error),
                         "Save settings"
@@ -77,8 +104,13 @@ pub(super) fn SettingsScreen(
                 div { class: "panel-heading", h3 { "Recording defaults" } p { "Output and monitoring defaults for new sessions" } }
                 ChoiceRow { label: "Output format", values: vec![("mp4", "MP4"), ("mkv", "MKV")], selected: preferences.format, disabled: busy() || recording }
                 ChoiceRow { label: "Frame rate", values: vec![("auto", "Auto"), ("24", "24"), ("30", "30"), ("60", "60")], selected: preferences.fps, disabled: busy() || recording }
-                ToggleRow { label: "Save separate media tracks", note: "Recommended for editing screen, camera, and audio independently.", value: preferences.separate_media, disabled: busy() || recording }
+                ToggleRow { label: "Save separate media tracks", note: if *preferences.auto_zoom_enabled.read() { "Required while Auto-Zoom is enabled." } else { "Recommended for editing screen, camera, and audio independently." }, value: preferences.separate_media, disabled: busy() || recording || *preferences.auto_zoom_enabled.read() }
                 ToggleRow { label: "Live recording preview", note: "Show a draggable view of the exact recorded output.", value: preferences.live_preview, disabled: busy() || recording }
+                ToggleRow { label: "Auto-Zoom", note: "Follow clicks and typing with smooth camera motion. Original media stays untouched.", value: preferences.auto_zoom_enabled, disabled: busy() || recording }
+                if *preferences.auto_zoom_enabled.read() {
+                    ChoiceRow { label: "Zoom intensity", values: vec![("subtle", "Subtle"), ("balanced", "Balanced"), ("close", "Close")], selected: preferences.auto_zoom_intensity, disabled: busy() || recording }
+                    ChoiceRow { label: "Zoom motion", values: vec![("smooth", "Smooth"), ("responsive", "Responsive")], selected: preferences.auto_zoom_motion, disabled: busy() || recording }
+                }
                 div { class: "format-row",
                     div { class: "setting-copy", span { class: "format-label", "Countdown" } span { class: "setting-note", "Delay before recording begins" } }
                     div { class: "segmented",
@@ -89,7 +121,7 @@ pub(super) fn SettingsScreen(
                 }
             }
             AudioSettings { recording, busy, mic: preferences.mic, mic_devices, mic_device: preferences.mic_device, mic_level, mic_gain: preferences.mic_gain, voice_processing: preferences.voice_processing, system: preferences.system, sys_devices: system_devices, system_device: preferences.system_device, system_level, system_gain: preferences.system_gain }
-            CameraSettings { recording, busy, cam_devices: camera_devices, camera_sel: preferences.camera, camera_background: preferences.camera_background, camera_background_name: preferences.camera_background_name, camera_background_path: preferences.camera_background_path, camera_background_busy, corner: preferences.camera_corner, show_corner: true, error }
+            CameraSettings { recording, busy, cam_devices: camera_devices, camera_sel: preferences.camera, camera_background: preferences.camera_background, camera_background_name: preferences.camera_background_name, camera_background_path: preferences.camera_background_path, camera_background_color: preferences.camera_background_color, camera_background_busy, corner: preferences.camera_corner, show_corner: true, error }
             section { class: "settings-panel",
                 div { class: "panel-heading", h3 { "Camera appearance" } p { "Default shape and size; drag the preview to set its position" } }
                 div { class: "format-row", span { class: "format-label", "Shape" }
@@ -104,6 +136,16 @@ pub(super) fn SettingsScreen(
                         for (index, label) in ["Small", "Medium", "Large"].into_iter().enumerate() {
                             button { class: if camera_size() == index { "seg active" } else { "seg" }, disabled: busy() || recording, onclick: move |_| update_camera_appearance(camera_shape(), index, camera_shape, camera_size, error), "{label}" }
                         }
+                    }
+                }
+                div { class: "format-row",
+                    div { class: "setting-copy",
+                        span { class: "format-label", "Mirror camera" }
+                        span { class: "setting-note", "Flip the preview and recorded camera track horizontally" }
+                    }
+                    div { class: "segmented",
+                        button { class: if (preferences.camera_mirror)() { "seg active" } else { "seg" }, disabled: busy() || recording, onclick: move |_| set_camera_mirror(true), "On" }
+                        button { class: if !(preferences.camera_mirror)() { "seg active" } else { "seg" }, disabled: busy() || recording, onclick: move |_| set_camera_mirror(false), "Off" }
                     }
                 }
             }

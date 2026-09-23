@@ -115,6 +115,7 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
     };
     let recording_preview: RecordingPreviewSlot = Arc::new(Mutex::new(None));
     let annotations = AnnotationRuntime::new();
+    let interactions = Arc::new(Mutex::new(Vec::new()));
 
     // Toggle source: global hotkeys or a scripted demo schedule.
     let (toggle_tx, toggle_rx) = bounded::<kelios_hotkeys::HotkeyEvent>(16);
@@ -380,6 +381,8 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
     let transform_status_scale = zoom_status.scale.clone();
     let transform_cursor = capture.cursor.clone();
     let transform_clicks = capture.clicks.clone();
+    let transform_keyboard_activity = capture.keyboard_activity_ms.clone();
+    let transform_interactions = interactions.clone();
     let transform_camera_feed = camera_feed.clone();
     let camera_enabled = Arc::new(AtomicBool::new(cam_feed.is_some()));
     let transform_camera_enabled = camera_enabled.clone();
@@ -394,6 +397,7 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
     let transform_annotations = annotations.scene.clone();
     let transform_annotation_view_box = annotations.view_box.clone();
     let burn_annotations = !config.separate_media;
+    let burn_pointer = !config.auto_zoom.enabled;
     let transform_follow = FollowParams {
         smoothing: config.follow_smoothing,
         dead_zone_px: config.dead_zone_px,
@@ -412,6 +416,8 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
                 transform_status_scale,
                 transform_cursor,
                 transform_clicks,
+                transform_keyboard_activity,
+                transform_interactions,
                 transform_camera_feed,
                 transform_camera_enabled,
                 composite_camera,
@@ -422,6 +428,7 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
                 transform_annotations,
                 transform_annotation_view_box,
                 burn_annotations,
+                burn_pointer,
             );
             // Transform failures are logged; the encoder still gets a clean
             // channel close so the recording finalizes with what was made.
@@ -444,6 +451,8 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
         preview: recording_preview,
         live_preview_enabled,
         annotations,
+        interactions,
+        auto_zoom: config.auto_zoom,
         epoch,
         clock,
         paused,

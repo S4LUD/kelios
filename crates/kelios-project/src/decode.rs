@@ -60,10 +60,20 @@ pub fn decode_manifest(
     let value: serde_json::Value = serde_json::from_slice(bytes)?;
     if value.get("schema_version").is_some() {
         let mut manifest: ProjectManifest = serde_json::from_value(value)?;
-        // Versions 2 through 5 use serde defaults for newer non-destructive
+        // Versions 2 through 6 use serde defaults for newer non-destructive
         // clip, track, and camera-mask controls, so migration needs no rewrite.
-        if matches!(manifest.schema_version, 2..=5) {
+        if matches!(manifest.schema_version, 2..=6) {
             manifest.schema_version = CURRENT_SCHEMA_VERSION;
+        }
+        if let Some(previous) = manifest.auto_zoom.as_ref()
+            && previous.algorithm_version != AUTO_ZOOM_ALGORITHM_VERSION
+        {
+            manifest.baked_cursor = manifest.pointer_overlay;
+            manifest.auto_zoom = AutoZoomPlan::generate(
+                previous.settings,
+                &manifest.interactions,
+                manifest.duration_ticks,
+            );
         }
         manifest.validate()?;
         return Ok(manifest);

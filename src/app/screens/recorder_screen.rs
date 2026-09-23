@@ -36,6 +36,9 @@ pub(super) fn RecorderScreen(
         corner: preferences.camera_corner,
         separate_media: preferences.separate_media,
         live_preview: preferences.live_preview,
+        auto_zoom_enabled: preferences.auto_zoom_enabled,
+        auto_zoom_intensity: preferences.auto_zoom_intensity,
+        auto_zoom_motion: preferences.auto_zoom_motion,
         countdown_seconds: preferences.countdown_seconds,
         saved_path,
     };
@@ -76,7 +79,7 @@ pub(super) fn RecorderScreen(
                 zoom_active: current.zoom_active,
             }
             RecordingSettings { recording: current.recording, busy, error, actions, capture_targets, capture_target, capture_region, workspace, on_open_source_picker: target_picker }
-            if !error.read().is_empty() { p { class: "error", "{error}" } }
+            if !error.read().is_empty() { p { class: "recorder-error", role: "alert", "{error}" } }
             if let Some(info) = done.read().as_ref() {
                 RecordingToast { info: info.clone(), done, saved_path, workspace, error }
             }

@@ -93,6 +93,10 @@ fn main() -> anyhow::Result<()> {
         format,
         separate_media: false,
         live_preview: false,
+        auto_zoom: kelios_project::AutoZoomSettings {
+            enabled: false,
+            ..Default::default()
+        },
         transition_ms: 250.0,
         follow_smoothing: 0.25,
         dead_zone_px: 20.0,

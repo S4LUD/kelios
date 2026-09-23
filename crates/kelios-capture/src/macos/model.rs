@@ -67,6 +67,9 @@ pub struct CaptureHandle {
     pub stats: CaptureStats,
     pub cursor: Arc<Mutex<CursorSample>>,
     pub clicks: ClickQueue,
+    /// Reserved for privacy-safe typing activity; native collection is
+    /// currently implemented by the Windows backend.
+    pub keyboard_activity_ms: Arc<AtomicU64>,
     pub source_size: (u32, u32),
     pub(super) cursor_suppressed: Arc<AtomicBool>,
     pub(super) drawing_cursor: Arc<AtomicBool>,

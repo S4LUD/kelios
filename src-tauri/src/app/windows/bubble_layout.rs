@@ -131,11 +131,17 @@ mod bubble_tests {
         let mut history = EditorHistory::default();
         history.reset("first-project");
         for index in 0..=MAX_EDITOR_HISTORY {
-            history.push_undo(ProjectManifest::new(format!("edit-{index}"), 1.0, 30));
+            history.push_undo(EditorHistoryEntry {
+                project: ProjectManifest::new(format!("edit-{index}"), 1.0, 30),
+                label: format!("Edit {index}"),
+            });
         }
         assert_eq!(history.undo.len(), MAX_EDITOR_HISTORY);
-        assert_eq!(history.undo.first().unwrap().project_id, "edit-1");
-        history.push_redo(ProjectManifest::new("redo", 1.0, 30));
+        assert_eq!(history.undo.first().unwrap().project.project_id, "edit-1");
+        history.push_redo(EditorHistoryEntry {
+            project: ProjectManifest::new("redo", 1.0, 30),
+            label: String::from("Redo edit"),
+        });
 
         history.ensure_project("second-project");
         assert_eq!(history.output_path, "second-project");

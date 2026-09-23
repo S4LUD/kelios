@@ -25,6 +25,7 @@ use kelios_project::{AudioWaveform, DEFAULT_WAVEFORM_POINTS_PER_SECOND, Waveform
 mod editor_annotation_export;
 mod editor_export;
 mod editor_export_graph;
+mod editor_pointer_export;
 /// Windows creation flag that keeps the ffmpeg console window from flashing
 /// over the UI (the encoder is spawned from a windowed app).
 mod ffmpeg;

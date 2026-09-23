@@ -16,6 +16,46 @@ impl ProjectManifest {
         if self.frame_rate.numerator == 0 || self.frame_rate.denominator == 0 {
             return Err(ProjectValidationError::InvalidFrameRate);
         }
+        if self.interactions.len() > 1_000_000
+            || self.interactions.iter().any(|event| {
+                event.at_ticks > self.duration_ticks || event.x > 10_000 || event.y > 10_000
+            })
+            || self
+                .interactions
+                .windows(2)
+                .any(|pair| pair[0].at_ticks > pair[1].at_ticks)
+        {
+            return Err(ProjectValidationError::InvalidInteractions);
+        }
+        if let Some(plan) = &self.auto_zoom
+            && (plan.algorithm_version != AUTO_ZOOM_ALGORITHM_VERSION
+                || !plan.settings.enabled
+                || plan.segments.len() > 100_000
+                || plan
+                    .segments
+                    .windows(2)
+                    .any(|pair| pair[0].end_ticks >= pair[1].start_ticks)
+                || plan.segments.iter().any(|segment| {
+                    segment.start_ticks > segment.enter_until_ticks
+                        || segment.enter_until_ticks > segment.hold_until_ticks
+                        || segment.hold_until_ticks > segment.end_ticks
+                        || segment.end_ticks > self.duration_ticks
+                        || !(1_000..=4_000).contains(&segment.scale_milli)
+                        || segment.focus.is_empty()
+                        || segment
+                            .focus
+                            .windows(2)
+                            .any(|pair| pair[0].at_ticks >= pair[1].at_ticks)
+                        || segment.focus.iter().any(|point| {
+                            point.at_ticks < segment.start_ticks
+                                || point.at_ticks > segment.end_ticks
+                                || point.x > 10_000
+                                || point.y > 10_000
+                        })
+                }))
+        {
+            return Err(ProjectValidationError::InvalidAutoZoomPlan);
+        }
 
         let mut asset_ids = HashSet::new();
         for asset in &self.assets {
@@ -126,6 +166,8 @@ pub enum ProjectValidationError {
     EmptyProjectId,
     InvalidTimebase,
     InvalidFrameRate,
+    InvalidInteractions,
+    InvalidAutoZoomPlan,
     DuplicateOrEmptyAssetId(String),
     DuplicateOrEmptyTrackId(String),
     DuplicateOrEmptyClipId(String),
@@ -150,6 +192,8 @@ impl std::fmt::Display for ProjectValidationError {
             Self::EmptyProjectId => formatter.write_str("project ID is empty"),
             Self::InvalidTimebase => formatter.write_str("timeline timebase must be non-zero"),
             Self::InvalidFrameRate => formatter.write_str("frame rate must be non-zero"),
+            Self::InvalidInteractions => formatter.write_str("interaction metadata is invalid"),
+            Self::InvalidAutoZoomPlan => formatter.write_str("Auto-Zoom plan is invalid"),
             Self::DuplicateOrEmptyAssetId(id) => write!(formatter, "invalid asset ID `{id}`"),
             Self::DuplicateOrEmptyTrackId(id) => write!(formatter, "invalid track ID `{id}`"),
             Self::DuplicateOrEmptyClipId(id) => write!(formatter, "invalid clip ID `{id}`"),

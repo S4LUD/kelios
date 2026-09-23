@@ -170,7 +170,10 @@ fn resume_recording(state: State<AppState>) -> OpResult<()> {
 }
 
 #[tauri::command]
-fn set_recording_microphone_muted(muted: bool, state: State<AppState>) -> OpResult<()> {
+fn set_recording_microphone_muted(
+    muted: bool,
+    state: State<AppState>,
+) -> OpResult<()> {
     let mut guard = state.0.lock().unwrap();
     match guard.as_mut() {
         Some(handle) => {

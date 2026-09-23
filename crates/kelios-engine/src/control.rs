@@ -1,6 +1,17 @@
 use super::*;
 use crate::camera_timeline::CameraLayoutTimeline;
 
+fn attach_auto_zoom(
+    project: &mut ProjectManifest,
+    settings: kelios_project::AutoZoomSettings,
+    interactions: Vec<kelios_project::InteractionEvent>,
+) {
+    project.pointer_overlay = settings.enabled;
+    project.auto_zoom =
+        kelios_project::AutoZoomPlan::generate(settings, &interactions, project.duration_ticks);
+    project.interactions = interactions;
+}
+
 #[derive(Clone)]
 pub(super) struct MediaClock {
     pub(super) epoch: Instant,
@@ -81,6 +92,8 @@ pub struct EngineHandle {
     pub preview: RecordingPreviewSlot,
     pub(super) live_preview_enabled: Arc<AtomicBool>,
     pub(super) annotations: AnnotationRuntime,
+    pub(super) interactions: Arc<Mutex<Vec<kelios_project::InteractionEvent>>>,
+    pub(super) auto_zoom: kelios_project::AutoZoomSettings,
     pub epoch: Instant,
     pub(super) clock: MediaClock,
     pub(super) paused: Arc<AtomicBool>,
@@ -339,6 +352,15 @@ impl EngineHandle {
         let screen = encoder
             .finalize()
             .map_err(|encoder_error| capture_error.or(pipeline_error).unwrap_or(encoder_error))?;
+        let duration_ticks = kelios_project::seconds_to_ticks(screen.duration_s);
+        let interactions = self
+            .interactions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .copied()
+            .filter(|event| event.at_ticks <= duration_ticks)
+            .collect::<Vec<_>>();
         if !self.separate_media {
             let project_root = screen
                 .output_path
@@ -350,6 +372,7 @@ impl EngineHandle {
                 .and_then(|name| name.to_str())
                 .unwrap_or("kelios-recording");
             let mut project = ProjectManifest::new(project_id, screen.duration_s, screen.fps);
+            attach_auto_zoom(&mut project, self.auto_zoom, interactions.clone());
             add_manifest_track(
                 &mut project,
                 TrackKind::Screen,
@@ -403,6 +426,7 @@ impl EngineHandle {
             .and_then(|name| name.to_str())
             .unwrap_or("kelios-project");
         let mut manifest = ProjectManifest::new(project_id, screen.duration_s, screen.fps);
+        attach_auto_zoom(&mut manifest, self.auto_zoom, interactions);
         add_manifest_track(
             &mut manifest,
             TrackKind::Screen,

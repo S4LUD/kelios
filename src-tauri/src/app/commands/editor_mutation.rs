@@ -300,6 +300,33 @@ fn persist_editor_project(
     }
 }
 
+fn editor_edit_label(operation: &EditOperation) -> String {
+    match operation {
+        EditOperation::TrimStart { .. } => String::from("Trimmed clip start"),
+        EditOperation::TrimEnd { .. } => String::from("Trimmed clip end"),
+        EditOperation::Split { .. } => String::from("Split clip"),
+        EditOperation::Move { .. } => String::from("Moved clip"),
+        EditOperation::DeleteClip { .. } => String::from("Deleted clip"),
+        EditOperation::StitchTrack { .. } => String::from("Closed track gaps"),
+        EditOperation::SetCrop { .. } => String::from("Changed clip crop"),
+        EditOperation::SetVisual { .. } => String::from("Changed clip appearance"),
+        EditOperation::SetAudio { muted, .. } => {
+            if *muted {
+                String::from("Muted clip audio")
+            } else {
+                String::from("Changed clip audio")
+            }
+        }
+        EditOperation::SetTrackMuted { muted, .. } => {
+            if *muted {
+                String::from("Muted track")
+            } else {
+                String::from("Unmuted track")
+            }
+        }
+    }
+}
+
 #[tauri::command]
 fn apply_editor_edit(
     operation: EditOperation,
@@ -312,6 +339,7 @@ fn apply_editor_edit(
     };
     let mut history = state.12.lock().unwrap();
     history.ensure_project(&current.output_path);
+    let label = editor_edit_label(&operation);
     let original = current.project;
     let mut edited = original.clone();
     if let Err(error) = edited.apply_edit(operation) {
@@ -321,7 +349,10 @@ fn apply_editor_edit(
     if let Err(error) = persist_editor_project(&app, &output_path, &edited) {
         return OpResult::err(error);
     }
-    history.push_undo(original);
+    history.push_undo(EditorHistoryEntry {
+        project: original,
+        label,
+    });
     history.redo.clear();
     *state.10.lock().unwrap() = Some(make_editor_session(output_path, edited.clone()));
     OpResult::ok(EditorEditResult {
@@ -337,6 +368,8 @@ fn get_editor_history_state(state: State<AppState>) -> EditorHistoryState {
         return EditorHistoryState {
             can_undo: false,
             can_redo: false,
+            undo: Vec::new(),
+            redo: Vec::new(),
         };
     };
     let mut history = state.12.lock().unwrap();
@@ -368,7 +401,7 @@ fn restore_editor_history(
         });
     };
     let output_path = std::path::PathBuf::from(&current.output_path);
-    if let Err(error) = persist_editor_project(app, &output_path, &target) {
+    if let Err(error) = persist_editor_project(app, &output_path, &target.project) {
         if undo {
             history.undo.push(target);
         } else {
@@ -376,17 +409,24 @@ fn restore_editor_history(
         }
         return OpResult::err(error);
     }
+    let label = target.label.clone();
     if undo {
-        history.push_redo(current.project);
+        history.push_redo(EditorHistoryEntry {
+            project: current.project,
+            label,
+        });
     } else {
-        history.push_undo(current.project);
+        history.push_undo(EditorHistoryEntry {
+            project: current.project,
+            label,
+        });
     }
     let result = EditorEditResult {
-        project: target.clone(),
+        project: target.project.clone(),
         can_undo: !history.undo.is_empty(),
         can_redo: !history.redo.is_empty(),
     };
-    *state.10.lock().unwrap() = Some(make_editor_session(output_path, target));
+    *state.10.lock().unwrap() = Some(make_editor_session(output_path, target.project));
     OpResult::ok(result)
 }
 

@@ -60,12 +60,12 @@ pub(super) fn EditorExportControl(project_path: String) -> Element {
     rsx! {
         div { class: "editor-export-control",
             if current.state == "running" {
-                button { class: "editor-export-start", disabled: true, "Exporting…" }
+                button { class: "app-primary-action editor-export-start", disabled: true, "Exporting…" }
             } else if current.state == "busy_other" {
-                button { class: "editor-export-start", disabled: true, "Export busy" }
+                button { class: "app-primary-action editor-export-start", disabled: true, "Export busy" }
             } else {
                 button {
-                    class: "editor-export-start",
+                    class: "app-primary-action editor-export-start",
                     disabled: export_starting(),
                     onclick: move |_| show_quality_picker.set(true),
                     "Export"

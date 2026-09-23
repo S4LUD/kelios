@@ -44,9 +44,9 @@ pub(super) fn RecorderModeBar(
             if !menu_open.read().is_empty() {
                 button { class: "recorder-source-menu-dismiss", aria_label: "Close source menu", onclick: move |_| menu_open.set(String::new()) }
             }
-            ModeButton { label: "Choose display", active: !area_active && selected_kind == "display", disabled: busy(), onclick: move |_| { menu_open.set(String::new()); open_display_picker.call(String::from("display")); }, Monitor { size: 27, stroke_width: 2 } }
-            ModeButton { label: "Choose window", active: !area_active && selected_kind == "window", disabled: busy(), onclick: move |_| { menu_open.set(String::new()); open_window_picker.call(String::from("window")); }, AppWindow { size: 27, stroke_width: 2 } }
-            ModeButton { label: "Choose area", active: area_active, disabled: busy(), onclick: move |_| { menu_open.set(String::new()); select_recording_area(capture_targets, capture_target, capture_region, busy, error, actions); }, Scan { size: 27, stroke_width: 2 } }
+            ModeButton { label: "Choose display", active: !area_active && selected_kind == "display", disabled: busy() || current.recording, onclick: move |_| { menu_open.set(String::new()); open_display_picker.call(String::from("display")); }, Monitor { size: 27, stroke_width: 2 } }
+            ModeButton { label: "Choose window", active: !area_active && selected_kind == "window", disabled: busy() || current.recording, onclick: move |_| { menu_open.set(String::new()); open_window_picker.call(String::from("window")); }, AppWindow { size: 27, stroke_width: 2 } }
+            ModeButton { label: "Choose area", active: area_active, disabled: busy() || current.recording, onclick: move |_| { menu_open.set(String::new()); select_recording_area(current.recording, capture_targets, capture_target, capture_region, busy, error, actions); }, Scan { size: 27, stroke_width: 2 } }
             SourceModeButton {
                 kind: "camera",
                 label: if camera_active { "Turn camera off" } else { "Turn camera on" },
@@ -95,6 +95,7 @@ pub(super) fn RecorderModeBar(
 }
 
 pub(super) fn select_recording_area(
+    recording: bool,
     capture_targets: Signal<Vec<CaptureTargetInfo>>,
     capture_target: Signal<String>,
     mut capture_region: Signal<Option<CaptureRegionSelection>>,
@@ -102,7 +103,7 @@ pub(super) fn select_recording_area(
     mut error: Signal<String>,
     actions: RecorderActionState,
 ) {
-    if busy() {
+    if recording || busy() {
         return;
     }
     capture_region.set(None);

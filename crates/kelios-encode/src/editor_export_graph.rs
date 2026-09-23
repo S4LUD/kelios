@@ -110,6 +110,27 @@ pub(super) fn build_export_graph(
         project.duration_seconds()
     ));
     video_label = String::from("screenpadded");
+    if let Some(plan) = project
+        .auto_zoom
+        .as_ref()
+        .filter(|plan| !plan.segments.is_empty())
+    {
+        let (zoom, x, y, _, _) = auto_zoom_expressions(plan, fps);
+        graph.push(format!(
+            "[{video_label}]zoompan=z='{zoom}':x='{x}':y='{y}':d=1:s={width}x{height}:fps={fps:.6}[screenzoomed]"
+        ));
+        video_label = String::from("screenzoomed");
+    }
+    if project.pointer_overlay {
+        append_pointer_overlays(
+            project,
+            fps,
+            generated_assets,
+            &mut inputs,
+            &mut graph,
+            &mut video_label,
+        )?;
+    }
     for (sequence, clip) in project
         .tracks
         .iter()
@@ -219,9 +240,355 @@ pub(super) fn build_export_graph(
     ))
 }
 
+fn auto_zoom_expressions(
+    plan: &kelios_project::AutoZoomPlan,
+    fps: f64,
+) -> (String, String, String, String, String) {
+    let time = format!("(on/{:.9})", fps.max(1.0));
+    let (zoom, focus_x, focus_y) = auto_zoom_state_expressions(plan, &time);
+    let x = format!(r"iw*({focus_x})*(1-1/zoom)");
+    let y = format!(r"ih*({focus_y})*(1-1/zoom)");
+    (zoom, x, y, focus_x, focus_y)
+}
+
+fn auto_zoom_state_expressions(
+    plan: &kelios_project::AutoZoomPlan,
+    time: &str,
+) -> (String, String, String) {
+    let mut zoom = String::from("1");
+    let mut focus_x = String::from("0.5");
+    let mut focus_y = String::from("0.5");
+    for segment in plan.segments.iter().rev() {
+        let start = ticks_seconds(segment.start_ticks);
+        let enter_until = ticks_seconds(segment.enter_until_ticks);
+        let hold = ticks_seconds(segment.hold_until_ticks);
+        let end = ticks_seconds(segment.end_ticks);
+        let enter = normalized_expression(time, start, enter_until);
+        let exit = normalized_expression(time, hold, end);
+        let enter_eased = motion_easing_expression(&enter, plan.settings.motion);
+        let exit_eased = format!(
+            "1-({})",
+            motion_easing_expression(&exit, plan.settings.motion)
+        );
+        let eased = format!(
+            r"if(lt({time}\,{enter_until:.9})\,{enter_eased}\,if(gt({time}\,{hold:.9})\,{exit_eased}\,1))"
+        );
+        let target = f64::from(segment.scale_milli) / 1_000.0;
+        zoom = format!(
+            r"if(between({time}\,{start:.9}\,{end:.9})\,1+{:.6}*({eased})\,{zoom})",
+            target - 1.0
+        );
+        let segment_x =
+            auto_zoom_focus_expression(&segment.focus, time, true, plan.settings.motion);
+        let segment_y =
+            auto_zoom_focus_expression(&segment.focus, time, false, plan.settings.motion);
+        focus_x = format!(r"if(between({time}\,{start:.9}\,{end:.9})\,{segment_x}\,{focus_x})");
+        focus_y = format!(r"if(between({time}\,{start:.9}\,{end:.9})\,{segment_y}\,{focus_y})");
+    }
+    (zoom, focus_x, focus_y)
+}
+
+fn append_pointer_overlays(
+    project: &ProjectManifest,
+    fps: f64,
+    generated_assets: &Path,
+    inputs: &mut Vec<PathBuf>,
+    graph: &mut Vec<String>,
+    video_label: &mut String,
+) -> Result<()> {
+    let cursor_events = project
+        .interactions
+        .iter()
+        .filter(|event| event.kind == kelios_project::InteractionKind::CursorMove)
+        .collect::<Vec<_>>();
+    if cursor_events.is_empty() {
+        return Ok(());
+    }
+    let time = String::from("t");
+    let (zoom, focus_x, focus_y) = project
+        .auto_zoom
+        .as_ref()
+        .map(|plan| auto_zoom_state_expressions(plan, &time))
+        .unwrap_or_else(|| (String::from("1"), String::from("0.5"), String::from("0.5")));
+    // Click feedback is generated at export resolution after the screen zoom,
+    // so its circular edge never passes through the screen resampler.
+    for (sequence, click) in project
+        .interactions
+        .iter()
+        .filter(|event| event.kind == kelios_project::InteractionKind::Click)
+        .enumerate()
+    {
+        let start = ticks_seconds(click.at_ticks);
+        let end = (start + 0.45).min(project.duration_seconds());
+        if end <= start {
+            continue;
+        }
+        let source = format!("ripple-source-{sequence}");
+        let next = format!("pointer-ripple-{sequence}");
+        let progress = format!("N/{:.6}", fps.max(1.0) * 0.45);
+        let eased = format!(r"1-pow(1-({progress})\,3)");
+        let radius = format!("10+34*({eased})");
+        let distance = format!(r"abs(hypot(X-48\,Y-48)-({radius}))");
+        let alpha = format!(r"230*(1-({progress}))*max(0\,min(1\,3.25-({distance})))");
+        graph.push(format!(
+            r"color=c=black@0.0:s=96x96:r={fps:.6}:d=0.45,format=rgba,geq=r='if(lte({distance}\,1.75)\,255\,10)':g='if(lte({distance}\,1.75)\,255\,10)':b='if(lte({distance}\,1.75)\,255\,10)':a='{alpha}',setpts=PTS+{start:.9}/TB[{source}]"
+        ));
+        let raw_x = f64::from(click.x) / 10_000.0;
+        let raw_y = f64::from(click.y) / 10_000.0;
+        let mapped_x = format!("({focus_x})+({raw_x:.6}-({focus_x}))*({zoom})");
+        let mapped_y = format!("({focus_y})+({raw_y:.6}-({focus_y}))*({zoom})");
+        graph.push(format!(
+            r"[{video_label}][{source}]overlay=x='main_w*({mapped_x})-48':y='main_h*({mapped_y})-48':enable='between(t\,{start:.9}\,{end:.9})':eof_action=pass[{next}]"
+        ));
+        *video_label = next;
+    }
+
+    if project.baked_cursor {
+        return Ok(());
+    }
+
+    let cursor_assets = super::editor_pointer_export::prepare_cursor_assets(
+        generated_assets,
+        cursor_events.iter().map(|event| event.cursor),
+    )?;
+    for (sequence, appearance) in [
+        kelios_project::CursorAppearance::Arrow,
+        kelios_project::CursorAppearance::Hand,
+        kelios_project::CursorAppearance::Grabbing,
+        kelios_project::CursorAppearance::Pencil,
+        kelios_project::CursorAppearance::IBeam,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let Some(path) = cursor_assets.get(&appearance) else {
+            continue;
+        };
+        let chunks = cursor_chunks(&cursor_events, appearance, project.duration_ticks);
+        if chunks.is_empty() {
+            continue;
+        }
+        let input = inputs.len();
+        inputs.push(path.clone());
+        let cursor_source = format!("pointer-cursor-source-{sequence}");
+        graph.push(format!(
+            "[{input}:v:0]format=rgba,loop=loop=-1:size=1:start=0,setpts=N/{fps:.6}/TB,scale=w='32*({zoom})':h='32*({zoom})':eval=frame[{cursor_source}]"
+        ));
+        let cursor_labels = if chunks.len() == 1 {
+            vec![cursor_source]
+        } else {
+            let labels = (0..chunks.len())
+                .map(|chunk| format!("pointer-cursor-source-{sequence}-{chunk}"))
+                .collect::<Vec<_>>();
+            graph.push(format!(
+                "[{}]split={}{}",
+                cursor_source,
+                labels.len(),
+                labels
+                    .iter()
+                    .map(|label| format!("[{label}]"))
+                    .collect::<String>()
+            ));
+            labels
+        };
+        let (hotspot_x, hotspot_y) = cursor_hotspot(appearance);
+        for (chunk_sequence, (chunk, cursor)) in chunks.into_iter().zip(cursor_labels).enumerate() {
+            let cursor_points = cursor_events[chunk.start..chunk.point_end]
+                .iter()
+                .map(|event| kelios_project::AutoZoomFocusPoint {
+                    at_ticks: event.at_ticks,
+                    x: event.x,
+                    y: event.y,
+                })
+                .collect::<Vec<_>>();
+            let cursor_x = focus_expression(&cursor_points, &time, true);
+            let cursor_y = focus_expression(&cursor_points, &time, false);
+            let mapped_x = format!("({focus_x})+(({cursor_x})-({focus_x}))*({zoom})");
+            let mapped_y = format!("({focus_y})+(({cursor_y})-({focus_y}))*({zoom})");
+            let next = format!("pointer-cursor-{sequence}-{chunk_sequence}");
+            graph.push(format!(
+                "[{video_label}][{cursor}]overlay=x='main_w*({mapped_x})-{hotspot_x}*({zoom})':y='main_h*({mapped_y})-{hotspot_y}*({zoom})':enable='{}':eof_action=pass[{next}]",
+                chunk.intervals.join("+")
+            ));
+            *video_label = next;
+        }
+    }
+    Ok(())
+}
+
+const MAX_CURSOR_EVENTS_PER_EXPRESSION: usize = 24;
+
+struct CursorChunk {
+    start: usize,
+    point_end: usize,
+    intervals: Vec<String>,
+}
+
+fn cursor_chunks(
+    events: &[&kelios_project::InteractionEvent],
+    appearance: kelios_project::CursorAppearance,
+    duration_ticks: u64,
+) -> Vec<CursorChunk> {
+    (0..events.len())
+        .step_by(MAX_CURSOR_EVENTS_PER_EXPRESSION)
+        .filter_map(|start| {
+            let end = (start + MAX_CURSOR_EVENTS_PER_EXPRESSION).min(events.len());
+            let intervals = events[start..end]
+                .iter()
+                .enumerate()
+                .filter(|(_, event)| event.cursor == appearance)
+                .map(|(offset, event)| {
+                    let index = start + offset;
+                    let interval_end = events
+                        .get(index + 1)
+                        .map_or(duration_ticks, |next| next.at_ticks)
+                        .max(event.at_ticks);
+                    format!(
+                        "gte(t\\,{:.9})*lt(t\\,{:.9})",
+                        ticks_seconds(event.at_ticks),
+                        ticks_seconds(interval_end)
+                    )
+                })
+                .collect::<Vec<_>>();
+            (!intervals.is_empty()).then_some(CursorChunk {
+                start,
+                // One look-ahead point keeps interpolation continuous at the
+                // boundary while bounding each FFmpeg expression's depth.
+                point_end: (end + 1).min(events.len()),
+                intervals,
+            })
+        })
+        .collect()
+}
+
+fn cursor_hotspot(appearance: kelios_project::CursorAppearance) -> (u8, u8) {
+    match appearance {
+        kelios_project::CursorAppearance::Arrow => (5, 5),
+        kelios_project::CursorAppearance::Hand => (11, 3),
+        kelios_project::CursorAppearance::Grabbing => (16, 16),
+        kelios_project::CursorAppearance::Pencil => (3, 29),
+        kelios_project::CursorAppearance::IBeam => (16, 16),
+        kelios_project::CursorAppearance::Hidden => (0, 0),
+    }
+}
+
+fn normalized_expression(time: &str, start: f64, end: f64) -> String {
+    if end <= start {
+        return String::from("1");
+    }
+    format!(r"max(0\,min(1\,({time}-{start:.9})/{:.9}))", end - start)
+}
+
+fn motion_easing_expression(progress: &str, motion: kelios_project::AutoZoomMotion) -> String {
+    match motion {
+        kelios_project::AutoZoomMotion::Smooth => {
+            format!("({progress})*({progress})*(3-2*({progress}))")
+        }
+        kelios_project::AutoZoomMotion::Responsive => {
+            let omega = 9.0_f64;
+            let end = 1.0 - (1.0 + omega) * (-omega).exp();
+            format!("(1-(1+{omega:.3}*({progress}))*exp(-{omega:.3}*({progress})))/{end:.9}")
+        }
+    }
+}
+
+fn focus_expression(
+    points: &[kelios_project::AutoZoomFocusPoint],
+    time: &str,
+    horizontal: bool,
+) -> String {
+    let Some(first) = points.first() else {
+        return String::from("0.5");
+    };
+    let coordinate = |point: &kelios_project::AutoZoomFocusPoint| {
+        f64::from(if horizontal { point.x } else { point.y }) / 10_000.0
+    };
+    let mut expression = format!("{:.6}", coordinate(points.last().unwrap_or(first)));
+    for pair in points.windows(2).rev() {
+        let left = pair[0];
+        let right = pair[1];
+        let start = ticks_seconds(left.at_ticks);
+        let end = ticks_seconds(right.at_ticks);
+        let left_value = coordinate(&left);
+        let interpolation = if right.at_ticks.saturating_sub(left.at_ticks)
+            <= kelios_project::MAX_CURSOR_INTERPOLATION_TICKS
+        {
+            let progress = normalized_expression(time, start, end);
+            let delta = coordinate(&right) - left_value;
+            format!("{left_value:.6}+{delta:.6}*({progress})")
+        } else {
+            format!("{left_value:.6}")
+        };
+        expression = format!(r"if(lt({time}\,{end:.9})\,{interpolation}\,{expression})");
+    }
+    format!(
+        r"if(lt({time}\,{:.9})\,{:.6}\,{expression})",
+        ticks_seconds(first.at_ticks),
+        coordinate(first)
+    )
+}
+
+fn auto_zoom_focus_expression(
+    points: &[kelios_project::AutoZoomFocusPoint],
+    time: &str,
+    horizontal: bool,
+    motion: kelios_project::AutoZoomMotion,
+) -> String {
+    let Some(first) = points.first() else {
+        return String::from("0.5");
+    };
+    let coordinate = |point: &kelios_project::AutoZoomFocusPoint| {
+        f64::from(if horizontal { point.x } else { point.y }) / 10_000.0
+    };
+    let glide_seconds = ticks_seconds(motion.focus_glide_ticks());
+    let mut expression = format!("{:.6}", coordinate(first));
+    for pair in points.windows(2) {
+        let left = pair[0];
+        let right = pair[1];
+        let start = ticks_seconds(right.at_ticks);
+        let progress = normalized_expression(time, start, start + glide_seconds);
+        let eased = motion_easing_expression(&progress, motion);
+        let left_value = coordinate(&left);
+        let delta = coordinate(&right) - left_value;
+        let interpolation = format!("{left_value:.6}+{delta:.6}*({eased})");
+        expression = format!(r"if(lt({time}\,{start:.9})\,{expression}\,{interpolation})");
+    }
+    expression
+}
+
+fn ticks_seconds(ticks: u64) -> f64 {
+    ticks as f64 / f64::from(kelios_project::TIMELINE_TICKS_PER_SECOND)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursor_expression_interpolates_motion_and_holds_idle_gaps() {
+        let short_motion = [
+            kelios_project::AutoZoomFocusPoint {
+                at_ticks: 0,
+                x: 1_000,
+                y: 1_000,
+            },
+            kelios_project::AutoZoomFocusPoint {
+                at_ticks: 50_000,
+                x: 9_000,
+                y: 9_000,
+            },
+        ];
+        let idle_gap = [
+            short_motion[0],
+            kelios_project::AutoZoomFocusPoint {
+                at_ticks: 500_000,
+                ..short_motion[1]
+            },
+        ];
+
+        assert!(focus_expression(&short_motion, "t", true).contains("+0.800000*"));
+        assert!(!focus_expression(&idle_gap, "t", true).contains("+0.800000*"));
+    }
 
     #[test]
     fn camera_scaling_preserves_aspect_ratio_before_cropping() {
@@ -253,5 +620,36 @@ mod tests {
 
         assert!(graph.contains("force_original_aspect_ratio=increase,crop=78:78"));
         assert!(!graph.contains("scale=78:78,format=rgba"));
+    }
+
+    #[test]
+    fn auto_zoom_is_composited_before_camera_overlays() {
+        let mut project = ProjectManifest::new("zoom-graph", 3.0, 30);
+        project.add_recording_track(TrackKind::Screen, "screen.mp4");
+        project.auto_zoom = kelios_project::AutoZoomPlan::generate(
+            kelios_project::AutoZoomSettings::default(),
+            &[kelios_project::InteractionEvent {
+                at_ticks: 1_000_000,
+                kind: kelios_project::InteractionKind::Click,
+                x: 7_500,
+                y: 2_500,
+                cursor: kelios_project::CursorAppearance::Arrow,
+            }],
+            project.duration_ticks,
+        );
+        let assets = HashMap::from([(String::from("asset-screen"), PathBuf::from("screen.mp4"))]);
+        let temporary = std::env::temp_dir().join("kelios-auto-zoom-graph-test");
+        let (_, graph, _, _) = build_export_graph(ExportGraphContext {
+            project: &project,
+            assets: &assets,
+            size: (320, 180),
+            fps: 30.0,
+            generated_assets: &temporary,
+            cancel: &AtomicBool::new(false),
+            progress_milli: &AtomicU64::new(0),
+        })
+        .unwrap();
+        assert!(graph.contains("[screenpadded]zoompan="));
+        assert!(graph.contains("[screenzoomed]"));
     }
 }

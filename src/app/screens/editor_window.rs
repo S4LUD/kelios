@@ -247,7 +247,14 @@ pub(super) fn EditorWindow(on_projects: EventHandler<()>) -> Element {
                 if let Some(active) = session.read().as_ref() {
                     div { class: "editor-workspace",
                         div { class: "editor-upper-workspace",
-                            EditorToolsPanel {}
+                            EditorToolsPanel {
+                                session,
+                                busy: edit_busy,
+                                error,
+                                can_undo,
+                                can_redo,
+                                selected_clip,
+                            }
                             EditorPreview {
                                 key: "{active.project.project_id}",
                                 project: active.project.clone(),

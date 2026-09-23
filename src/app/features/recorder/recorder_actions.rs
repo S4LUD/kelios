@@ -20,6 +20,9 @@ pub(super) struct RecorderActionState {
     pub(super) corner: Signal<String>,
     pub(super) separate_media: Signal<bool>,
     pub(super) live_preview: Signal<bool>,
+    pub(super) auto_zoom_enabled: Signal<bool>,
+    pub(super) auto_zoom_intensity: Signal<String>,
+    pub(super) auto_zoom_motion: Signal<String>,
     pub(super) countdown_seconds: Signal<u64>,
     pub(super) saved_path: Signal<String>,
 }
@@ -72,6 +75,8 @@ pub(super) async fn start_recording(mut state: RecorderActionState) {
     let system_device = state.system_device.read().clone();
     let camera_device = state.camera_device.read().clone();
     let voice_processing = state.voice_processing.read().clone();
+    let auto_zoom_intensity = state.auto_zoom_intensity.read().clone();
+    let auto_zoom_motion = state.auto_zoom_motion.read().clone();
     let args = serde_wasm_bindgen::to_value(&StartArgs {
         format: &state.format.read().clone(),
         fps: &state.fps.read().clone(),
@@ -89,6 +94,9 @@ pub(super) async fn start_recording(mut state: RecorderActionState) {
         corner: state.corner.read().clone(),
         separate_media: *state.separate_media.read(),
         live_preview: *state.live_preview.read(),
+        auto_zoom_enabled: *state.auto_zoom_enabled.read(),
+        auto_zoom_intensity: &auto_zoom_intensity,
+        auto_zoom_motion: &auto_zoom_motion,
     })
     .unwrap();
     let raw = invoke("start_recording", args).await;

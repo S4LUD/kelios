@@ -3,7 +3,7 @@
 use std::io::Cursor;
 use std::path::Path;
 use std::sync::{
-    Arc, Mutex, RwLock,
+    Arc, Mutex, OnceLock, RwLock,
     atomic::{AtomicBool, Ordering},
 };
 use std::thread::JoinHandle;
@@ -36,11 +36,19 @@ pub enum BackgroundEffect {
     Image(BackgroundImage),
 }
 
-pub type BackgroundSettings = Arc<RwLock<BackgroundEffect>>;
+#[derive(Clone, Default)]
+pub struct CameraEffects {
+    pub background: BackgroundEffect,
+    pub mirror: bool,
+}
+
+pub type BackgroundSettings = Arc<RwLock<CameraEffects>>;
 
 #[derive(Clone)]
 struct PersonMask {
-    alpha: Arc<[f32]>,
+    alpha: Arc<[u8]>,
+    width: u32,
+    height: u32,
     sequence: u64,
 }
 
@@ -112,32 +120,46 @@ fn build_model() -> TractResult<Arc<TypedRunnableModel>> {
         .into_runnable()
 }
 
+fn shared_model() -> TractResult<Arc<TypedRunnableModel>> {
+    static MODEL: OnceLock<Arc<TypedRunnableModel>> = OnceLock::new();
+    if let Some(model) = MODEL.get() {
+        return Ok(model.clone());
+    }
+    let model = build_model()?;
+    Ok(MODEL.get_or_init(|| model).clone())
+}
+
 fn run_inference(
     raw: CamSlot,
     masks: Arc<Mutex<Option<PersonMask>>>,
     settings: BackgroundSettings,
     stop: Arc<AtomicBool>,
 ) {
-    let mut model = None;
+    // Model construction is intentionally performed on this background
+    // worker as soon as the camera starts. Selecting Blur/Color/Image later
+    // can then take effect on the next frame instead of paying a cold-start
+    // compilation delay after the user's click.
+    let model = match shared_model() {
+        Ok(loaded) => {
+            info!("camera background segmentation model ready");
+            Some(loaded)
+        }
+        Err(err) => {
+            warn!("camera background model unavailable: {err:#}");
+            None
+        }
+    };
     let mut last_sequence = 0u64;
     let mut previous = Vec::<f32>::new();
     while !stop.load(Ordering::Acquire) {
-        if matches!(*settings.read().unwrap(), BackgroundEffect::None) {
+        if matches!(settings.read().unwrap().background, BackgroundEffect::None) {
             std::thread::sleep(Duration::from_millis(40));
             continue;
         }
-        if model.is_none() {
-            match build_model() {
-                Ok(loaded) => {
-                    info!("camera background segmentation model ready");
-                    model = Some(loaded);
-                }
-                Err(err) => {
-                    warn!("camera background model unavailable: {err:#}");
-                    return;
-                }
-            }
-        }
+        let Some(model) = model.as_ref() else {
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        };
         let frame = raw.lock().unwrap().clone();
         let Some(frame) = frame.filter(|frame| frame.sequence != last_sequence) else {
             std::thread::sleep(Duration::from_millis(5));
@@ -152,7 +174,7 @@ fn run_inference(
                 return;
             }
         };
-        let result = model.as_ref().unwrap().run(tvec!(tensor.into()));
+        let result = model.run(tvec!(tensor.into()));
         let Ok(outputs) = result else {
             warn!(
                 "camera background inference failed: {:#}",
@@ -173,7 +195,9 @@ fn run_inference(
             }
         }
         *masks.lock().unwrap() = Some(PersonMask {
-            alpha: previous.clone().into(),
+            alpha: resize_mask(&previous, frame.width, frame.height).into(),
+            width: frame.width,
+            height: frame.height,
             sequence: frame.sequence,
         });
     }
@@ -182,6 +206,36 @@ fn run_inference(
 fn clean_alpha(value: f32) -> f32 {
     let x = ((value - 0.08) / 0.84).clamp(0.0, 1.0);
     x * x * (3.0 - 2.0 * x)
+}
+
+/// Upscale a segmentation result once per inference result. The compositor
+/// can then blend every camera frame with cheap integer arithmetic instead of
+/// repeating bilinear mask sampling for every output pixel and video frame.
+fn resize_mask(mask: &[f32], width: u32, height: u32) -> Vec<u8> {
+    let (width, height) = (width as usize, height as usize);
+    let mut output = vec![0u8; width.saturating_mul(height)];
+    if width == 0 || height == 0 || mask.len() != MODEL_WIDTH * MODEL_HEIGHT {
+        return output;
+    }
+    for y in 0..height {
+        let gy = (y as f32 + 0.5) * MODEL_HEIGHT as f32 / height as f32 - 0.5;
+        let y0 = gy.floor().max(0.0) as usize;
+        let y1 = (y0 + 1).min(MODEL_HEIGHT - 1);
+        let fy = (gy - y0 as f32).clamp(0.0, 1.0);
+        for x in 0..width {
+            let gx = (x as f32 + 0.5) * MODEL_WIDTH as f32 / width as f32 - 0.5;
+            let x0 = gx.floor().max(0.0) as usize;
+            let x1 = (x0 + 1).min(MODEL_WIDTH - 1);
+            let fx = (gx - x0 as f32).clamp(0.0, 1.0);
+            let top = mask[y0 * MODEL_WIDTH + x0] * (1.0 - fx) + mask[y0 * MODEL_WIDTH + x1] * fx;
+            let bottom =
+                mask[y1 * MODEL_WIDTH + x0] * (1.0 - fx) + mask[y1 * MODEL_WIDTH + x1] * fx;
+            output[y * width + x] = ((top * (1.0 - fy) + bottom * fy) * 255.0)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+    }
+    output
 }
 
 fn preprocess(frame: &CamFrame) -> Vec<f32> {
@@ -219,27 +273,36 @@ fn run_compositor(
             continue;
         };
         last_sequence = frame.sequence;
-        let effect = settings.read().unwrap().clone();
+        let effects = settings.read().unwrap().clone();
+        let effect = effects.background;
         if matches!(effect, BackgroundEffect::None) {
-            *output.lock().unwrap() = Some(frame);
+            *output.lock().unwrap() = Some(if effects.mirror {
+                mirrored_frame(&frame)
+            } else {
+                frame
+            });
             continue;
         }
         let mask = masks.lock().unwrap().clone();
-        let Some(mask) = mask.filter(|mask| frame.sequence.saturating_sub(mask.sequence) <= 30)
-        else {
-            *output.lock().unwrap() = Some(frame);
+        let Some(mask) = mask.filter(|mask| {
+            mask.width == frame.width
+                && mask.height == frame.height
+                && frame.sequence.saturating_sub(mask.sequence) <= 8
+        }) else {
+            *output.lock().unwrap() = Some(if effects.mirror {
+                mirrored_frame(&frame)
+            } else {
+                frame
+            });
             continue;
         };
-        let background = match effect {
+        let mut pixels = match effect {
             BackgroundEffect::None => unreachable!(),
-            BackgroundEffect::Blur => box_blur(&frame.data, frame.width, frame.height, 9),
-            BackgroundEffect::Color(rgb) => {
-                let mut pixels = vec![0u8; frame.data.len()];
-                for px in pixels.as_chunks_mut::<4>().0 {
-                    px.copy_from_slice(&[rgb[2], rgb[1], rgb[0], 255]);
-                }
-                pixels
+            BackgroundEffect::Blur => {
+                let background = box_blur(&frame.data, frame.width, frame.height, 9);
+                composite(&frame, &background, &mask.alpha)
             }
+            BackgroundEffect::Color(rgb) => composite_color(&frame, rgb, &mask.alpha),
             BackgroundEffect::Image(image) => {
                 let key = (
                     Arc::as_ptr(&image.pixels) as *const u8 as usize,
@@ -250,10 +313,12 @@ fn run_compositor(
                     cached_image = scale_cover(&image, frame.width, frame.height);
                     cached_image_key = key;
                 }
-                cached_image.clone()
+                composite(&frame, &cached_image, &mask.alpha)
             }
         };
-        let pixels = composite(&frame, &background, &mask.alpha);
+        if effects.mirror {
+            mirror_bgra_in_place(&mut pixels, frame.width, frame.height);
+        }
         *output.lock().unwrap() = Some(CamFrame {
             data: pixels.into(),
             width: frame.width,
@@ -263,33 +328,63 @@ fn run_compositor(
     }
 }
 
-fn composite(frame: &CamFrame, background: &[u8], mask: &[f32]) -> Vec<u8> {
-    let (w, h) = (frame.width as usize, frame.height as usize);
-    let mut out = vec![0u8; frame.data.len()];
-    for y in 0..h {
-        let gy = (y as f32 + 0.5) * MODEL_HEIGHT as f32 / h as f32 - 0.5;
-        let my0 = gy.floor().max(0.0) as usize;
-        let my1 = (my0 + 1).min(MODEL_HEIGHT - 1);
-        let fy = (gy - my0 as f32).clamp(0.0, 1.0);
-        for x in 0..w {
-            let gx = (x as f32 + 0.5) * MODEL_WIDTH as f32 / w as f32 - 0.5;
-            let mx0 = gx.floor().max(0.0) as usize;
-            let mx1 = (mx0 + 1).min(MODEL_WIDTH - 1);
-            let fx = (gx - mx0 as f32).clamp(0.0, 1.0);
-            let top =
-                mask[my0 * MODEL_WIDTH + mx0] * (1.0 - fx) + mask[my0 * MODEL_WIDTH + mx1] * fx;
-            let bottom =
-                mask[my1 * MODEL_WIDTH + mx0] * (1.0 - fx) + mask[my1 * MODEL_WIDTH + mx1] * fx;
-            let alpha = top * (1.0 - fy) + bottom * fy;
-            let inv = 1.0 - alpha;
-            let offset = (y * w + x) * 4;
-            for c in 0..3 {
-                out[offset + c] = (frame.data[offset + c] as f32 * alpha
-                    + background[offset + c] as f32 * inv)
-                    .round() as u8;
+fn mirrored_frame(frame: &CamFrame) -> CamFrame {
+    let mut pixels = frame.data.to_vec();
+    mirror_bgra_in_place(&mut pixels, frame.width, frame.height);
+    CamFrame {
+        data: pixels.into(),
+        width: frame.width,
+        height: frame.height,
+        sequence: frame.sequence,
+    }
+}
+
+fn mirror_bgra_in_place(pixels: &mut [u8], width: u32, height: u32) {
+    let (width, height) = (width as usize, height as usize);
+    if pixels.len() != width.saturating_mul(height).saturating_mul(4) {
+        return;
+    }
+    for row in pixels.chunks_exact_mut(width * 4) {
+        for x in 0..(width / 2) {
+            let opposite = width - 1 - x;
+            for channel in 0..4 {
+                row.swap(x * 4 + channel, opposite * 4 + channel);
             }
-            out[offset + 3] = 255;
         }
+    }
+}
+
+fn composite(frame: &CamFrame, background: &[u8], mask: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8; frame.data.len()];
+    for (index, alpha) in mask.iter().copied().enumerate() {
+        let inverse = 255u16 - u16::from(alpha);
+        let alpha = u16::from(alpha);
+        let offset = index * 4;
+        for channel in 0..3 {
+            out[offset + channel] = ((u16::from(frame.data[offset + channel]) * alpha
+                + u16::from(background[offset + channel]) * inverse
+                + 127)
+                / 255) as u8;
+        }
+        out[offset + 3] = 255;
+    }
+    out
+}
+
+fn composite_color(frame: &CamFrame, rgb: [u8; 3], mask: &[u8]) -> Vec<u8> {
+    let background = [rgb[2], rgb[1], rgb[0]];
+    let mut out = vec![0u8; frame.data.len()];
+    for (index, alpha) in mask.iter().copied().enumerate() {
+        let inverse = 255u16 - u16::from(alpha);
+        let alpha = u16::from(alpha);
+        let offset = index * 4;
+        for channel in 0..3 {
+            out[offset + channel] = ((u16::from(frame.data[offset + channel]) * alpha
+                + u16::from(background[channel]) * inverse
+                + 127)
+                / 255) as u8;
+        }
+        out[offset + 3] = 255;
     }
     out
 }
@@ -406,12 +501,12 @@ mod tests {
             sequence: 1,
         };
         let background = [100, 110, 120, 255];
-        let mut mask = vec![0.0; MODEL_WIDTH * MODEL_HEIGHT];
+        let mut mask = vec![0u8; 1];
         assert_eq!(
             &composite(&frame, &background, &mask)[..3],
             &background[..3]
         );
-        mask.fill(1.0);
+        mask.fill(255);
         assert_eq!(
             &composite(&frame, &background, &mask)[..3],
             &frame.data[..3]
@@ -422,5 +517,15 @@ mod tests {
     fn blur_preserves_constant_pixels() {
         let pixels = [20, 40, 80, 255].repeat(25);
         assert_eq!(box_blur(&pixels, 5, 5, 2), pixels);
+    }
+
+    #[test]
+    fn mirror_reverses_each_row_without_changing_channels() {
+        let mut pixels = vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+        mirror_bgra_in_place(&mut pixels, 2, 2);
+        assert_eq!(
+            pixels,
+            vec![5, 6, 7, 8, 1, 2, 3, 4, 13, 14, 15, 16, 9, 10, 11, 12]
+        );
     }
 }

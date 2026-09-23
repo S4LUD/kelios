@@ -4,6 +4,18 @@ pub(super) fn RecordingControls() -> Element {
     let mut status = use_signal(StatusInfo::default);
     let mut busy = use_signal(|| false);
     let mut menu_open = use_signal(String::new);
+    use_effect(move || {
+        let listener = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+            menu_open.set(String::new());
+        });
+        if let Some(window) = web_sys::window() {
+            let _ = window.add_event_listener_with_callback(
+                "kelios-controls-menu-closed",
+                listener.as_ref().unchecked_ref(),
+            );
+        }
+        listener.forget();
+    });
     use_future(move || async move {
         super::overlays::set_transparent_document_background();
         loop {
@@ -66,6 +78,8 @@ pub(super) fn CameraControlsMenu() -> Element {
     let status = use_signal(StatusInfo::default);
     let mut devices = use_signal(Vec::<CameraDevice>::new);
     let busy = use_signal(|| false);
+    let mut selected_color = use_signal(|| String::from("#4d4291"));
+    let color_revision = use_signal(|| 0u64);
     use_future(move || poll_recording_status(status));
     use_future(fit_recording_menu_to_content);
     use_future(move || async move {
@@ -77,6 +91,21 @@ pub(super) fn CameraControlsMenu() -> Element {
     use_effect(move || {
         let _device_count = devices.read().len();
         spawn(fit_recording_menu_to_content());
+    });
+    use_effect(move || {
+        let current = status.read();
+        let _layout_state = (
+            current.camera_background.clone(),
+            current.camera_mirror,
+        );
+        drop(current);
+        spawn(fit_recording_menu_to_content());
+    });
+    use_effect(move || {
+        let color = status.read().camera_background_color.clone();
+        if color_revision() == 0 && !color.is_empty() && color != selected_color() {
+            selected_color.set(color);
+        }
     });
     let current = status.read().clone();
     rsx! {
@@ -112,11 +141,31 @@ pub(super) fn CameraControlsMenu() -> Element {
                             disabled: busy() || !current.recording,
                             onclick: {
                                 let selected = current.camera_background.clone();
-                                move |_| set_camera_background_runtime(kind, selected.clone(), busy)
+                                let color = selected_color();
+                                move |_| set_camera_background_runtime(kind, selected.clone(), color.clone(), busy)
                             },
                             "{label}"
                         }
                     }
+                }
+                if current.camera_background == "color" {
+                    label { class: "floating-camera-color",
+                        span { "Background color" }
+                        input {
+                            r#type: "color",
+                            aria_label: "Camera background color",
+                            value: "{selected_color}",
+                            disabled: !current.recording,
+                            oninput: move |event| set_camera_color_runtime(event.value(), selected_color, color_revision)
+                        }
+                    }
+                }
+                span { class: "floating-menu-title floating-menu-section-title", "Camera orientation" }
+                button {
+                    class: if current.camera_mirror { "floating-source active" } else { "floating-source" },
+                    disabled: busy() || !current.recording,
+                    onclick: move |_| set_camera_mirror_runtime(!current.camera_mirror, busy),
+                    if current.camera_mirror { "Mirrored" } else { "Mirror camera" }
                 }
             }
         }
@@ -292,6 +341,7 @@ fn set_camera_source(device: Option<String>, busy: Signal<bool>) {
 async fn set_camera_background_runtime(
     kind: &'static str,
     selected: String,
+    color: String,
     mut busy: Signal<bool>,
 ) {
     if busy() {
@@ -305,11 +355,51 @@ async fn set_camera_background_runtime(
         let args = serde_wasm_bindgen::to_value(&CameraBackgroundArgs {
             kind: String::from(next),
             path: None,
+            color: (next == "color").then_some(color),
         })
         .unwrap();
         let _ = invoke("set_camera_background", args).await;
     }
     busy.set(false);
+}
+
+fn set_camera_mirror_runtime(enabled: bool, busy: Signal<bool>) {
+    spawn(async move {
+        let mut busy = busy;
+        if busy() {
+            return;
+        }
+        busy.set(true);
+        let args = serde_wasm_bindgen::to_value(&RecordingToggleArgs { enabled }).unwrap();
+        let _ = invoke("set_camera_mirror", args).await;
+        busy.set(false);
+    });
+}
+
+fn set_camera_color_runtime(
+    value: String,
+    mut selected_color: Signal<String>,
+    mut revision: Signal<u64>,
+) {
+    selected_color.set(value.clone());
+    let request = revision().wrapping_add(1);
+    revision.set(request);
+    spawn(async move {
+        sleep_ms(100).await;
+        if revision() != request {
+            return;
+        }
+        let args = serde_wasm_bindgen::to_value(&CameraBackgroundArgs {
+            kind: String::from("color"),
+            path: None,
+            color: Some(value),
+        })
+        .unwrap();
+        let _ = invoke("set_camera_background", args).await;
+        if revision() == request {
+            revision.set(0);
+        }
+    });
 }
 
 async fn set_microphone_source(device: Option<String>, mut busy: Signal<bool>) {

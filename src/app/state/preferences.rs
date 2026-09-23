@@ -7,6 +7,9 @@ pub(super) struct PreferenceSignals {
     pub(super) fps: Signal<String>,
     pub(super) separate_media: Signal<bool>,
     pub(super) live_preview: Signal<bool>,
+    pub(super) auto_zoom_enabled: Signal<bool>,
+    pub(super) auto_zoom_intensity: Signal<String>,
+    pub(super) auto_zoom_motion: Signal<String>,
     pub(super) countdown_seconds: Signal<u64>,
     pub(super) mic: Signal<bool>,
     pub(super) mic_device: Signal<String>,
@@ -19,6 +22,8 @@ pub(super) struct PreferenceSignals {
     pub(super) camera_background: Signal<String>,
     pub(super) camera_background_name: Signal<String>,
     pub(super) camera_background_path: Signal<String>,
+    pub(super) camera_background_color: Signal<String>,
+    pub(super) camera_mirror: Signal<bool>,
     pub(super) camera_corner: Signal<String>,
     pub(super) camera_shape: Signal<String>,
     pub(super) camera_size_index: Signal<usize>,
@@ -35,8 +40,13 @@ impl PreferenceSignals {
         self.theme.set(theme);
         self.format.set(preferences.format);
         self.fps.set(preferences.fps);
-        self.separate_media.set(preferences.separate_media);
+        self.separate_media
+            .set(preferences.separate_media || preferences.auto_zoom_enabled);
         self.live_preview.set(preferences.live_preview);
+        self.auto_zoom_enabled.set(preferences.auto_zoom_enabled);
+        self.auto_zoom_intensity
+            .set(preferences.auto_zoom_intensity);
+        self.auto_zoom_motion.set(preferences.auto_zoom_motion);
         self.countdown_seconds.set(preferences.countdown_seconds);
         self.mic.set(preferences.microphone_enabled);
         self.mic_device.set(preferences.microphone_device);
@@ -51,6 +61,9 @@ impl PreferenceSignals {
             .set(preferences.camera_background_name);
         self.camera_background_path
             .set(preferences.camera_background_path);
+        self.camera_background_color
+            .set(preferences.camera_background_color);
+        self.camera_mirror.set(preferences.camera_mirror);
         self.camera_corner.set(preferences.camera_corner);
         self.camera_shape.set(preferences.camera_shape);
         self.camera_size_index
@@ -64,8 +77,11 @@ impl PreferenceSignals {
             theme: self.theme.read().clone(),
             format: self.format.read().clone(),
             fps: self.fps.read().clone(),
-            separate_media: *self.separate_media.read(),
+            separate_media: *self.separate_media.read() || *self.auto_zoom_enabled.read(),
             live_preview: *self.live_preview.read(),
+            auto_zoom_enabled: *self.auto_zoom_enabled.read(),
+            auto_zoom_intensity: self.auto_zoom_intensity.read().clone(),
+            auto_zoom_motion: self.auto_zoom_motion.read().clone(),
             countdown_seconds: *self.countdown_seconds.read(),
             microphone_enabled: *self.mic.read(),
             microphone_device: self.mic_device.read().clone(),
@@ -78,6 +94,8 @@ impl PreferenceSignals {
             camera_background: self.camera_background.read().clone(),
             camera_background_name: self.camera_background_name.read().clone(),
             camera_background_path: self.camera_background_path.read().clone(),
+            camera_background_color: self.camera_background_color.read().clone(),
+            camera_mirror: *self.camera_mirror.read(),
             camera_corner: self.camera_corner.read().clone(),
             camera_shape: self.camera_shape.read().clone(),
             camera_size_index: *self.camera_size_index.read(),
@@ -105,13 +123,21 @@ pub(super) async fn load_preferences(state: PreferenceSignals, mut error: Signal
         }) => {
             let background = preferences.camera_background.clone();
             let background_path = preferences.camera_background_path.clone();
+            let background_color = preferences.camera_background_color.clone();
+            let camera_mirror = preferences.camera_mirror;
             state.apply(preferences);
             let args = serde_wasm_bindgen::to_value(&CameraBackgroundArgs {
                 kind: background.clone(),
                 path: (background == "image").then_some(background_path),
+                color: (background == "color").then_some(background_color),
             })
             .unwrap();
             let _ = invoke("set_camera_background", args).await;
+            let args = serde_wasm_bindgen::to_value(&RecordingToggleArgs {
+                enabled: camera_mirror,
+            })
+            .unwrap();
+            let _ = invoke("set_camera_mirror", args).await;
         }
         Ok(response) => {
             error.set(

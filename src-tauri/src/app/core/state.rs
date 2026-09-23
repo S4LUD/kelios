@@ -77,8 +77,14 @@ const MAX_EDITOR_HISTORY: usize = 100;
 #[derive(Default)]
 struct EditorHistory {
     output_path: String,
-    undo: Vec<ProjectManifest>,
-    redo: Vec<ProjectManifest>,
+    undo: Vec<EditorHistoryEntry>,
+    redo: Vec<EditorHistoryEntry>,
+}
+
+#[derive(Clone)]
+struct EditorHistoryEntry {
+    project: ProjectManifest,
+    label: String,
 }
 
 impl EditorHistory {
@@ -95,26 +101,33 @@ impl EditorHistory {
         }
     }
 
-    fn push_undo(&mut self, project: ProjectManifest) {
-        push_bounded_history(&mut self.undo, project);
+    fn push_undo(&mut self, entry: EditorHistoryEntry) {
+        push_bounded_history(&mut self.undo, entry);
     }
 
-    fn push_redo(&mut self, project: ProjectManifest) {
-        push_bounded_history(&mut self.redo, project);
+    fn push_redo(&mut self, entry: EditorHistoryEntry) {
+        push_bounded_history(&mut self.redo, entry);
     }
 }
 
-fn push_bounded_history(history: &mut Vec<ProjectManifest>, project: ProjectManifest) {
+fn push_bounded_history(history: &mut Vec<EditorHistoryEntry>, entry: EditorHistoryEntry) {
     if history.len() == MAX_EDITOR_HISTORY {
         history.remove(0);
     }
-    history.push(project);
+    history.push(entry);
 }
 
 #[derive(Serialize)]
 struct EditorHistoryState {
     can_undo: bool,
     can_redo: bool,
+    undo: Vec<EditorHistoryItem>,
+    redo: Vec<EditorHistoryItem>,
+}
+
+#[derive(Serialize)]
+struct EditorHistoryItem {
+    label: String,
 }
 
 impl From<&EditorHistory> for EditorHistoryState {
@@ -122,6 +135,20 @@ impl From<&EditorHistory> for EditorHistoryState {
         Self {
             can_undo: !history.undo.is_empty(),
             can_redo: !history.redo.is_empty(),
+            undo: history
+                .undo
+                .iter()
+                .map(|entry| EditorHistoryItem {
+                    label: entry.label.clone(),
+                })
+                .collect(),
+            redo: history
+                .redo
+                .iter()
+                .map(|entry| EditorHistoryItem {
+                    label: entry.label.clone(),
+                })
+                .collect(),
         }
     }
 }
@@ -414,6 +441,8 @@ struct StatusInfo {
     camera_enabled: bool,
     camera_device: String,
     camera_background: String,
+    camera_background_color: String,
+    camera_mirror: bool,
     live_preview: bool,
     annotation_active: bool,
     annotations_visible: bool,

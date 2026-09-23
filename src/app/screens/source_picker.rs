@@ -114,7 +114,7 @@ pub(super) fn SourcePicker(
                     h1 { "Choose source" }
                 }
                 button {
-                    class: "source-picker-apply",
+                    class: "app-primary-action source-picker-apply",
                     disabled: disabled || applying() || selected_id.read().is_empty(),
                     onclick: move |_| apply_source_picker_selection(
                         kind(),

@@ -6,6 +6,9 @@ struct AppPreferences {
     fps: String,
     separate_media: bool,
     live_preview: bool,
+    auto_zoom_enabled: bool,
+    auto_zoom_intensity: String,
+    auto_zoom_motion: String,
     countdown_seconds: u64,
     microphone_enabled: bool,
     microphone_device: String,
@@ -18,6 +21,8 @@ struct AppPreferences {
     camera_background: String,
     camera_background_name: String,
     camera_background_path: String,
+    camera_background_color: String,
+    camera_mirror: bool,
     camera_corner: String,
     camera_shape: CameraShape,
     camera_size_index: usize,
@@ -33,6 +38,9 @@ impl Default for AppPreferences {
             fps: String::from("auto"),
             separate_media: true,
             live_preview: false,
+            auto_zoom_enabled: true,
+            auto_zoom_intensity: String::from("balanced"),
+            auto_zoom_motion: String::from("smooth"),
             countdown_seconds: 3,
             microphone_enabled: false,
             microphone_device: String::new(),
@@ -45,6 +53,8 @@ impl Default for AppPreferences {
             camera_background: String::from("none"),
             camera_background_name: String::new(),
             camera_background_path: String::new(),
+            camera_background_color: String::from("#4d4291"),
+            camera_mirror: false,
             camera_corner: String::from("br"),
             camera_shape: CameraShape::Circle,
             camera_size_index: 1,
@@ -81,6 +91,15 @@ fn validate_preferences(mut preferences: AppPreferences) -> Result<AppPreference
     if !matches!(preferences.fps.as_str(), "auto" | "24" | "30" | "60") {
         return Err(String::from("invalid default frame rate"));
     }
+    if !matches!(
+        preferences.auto_zoom_intensity.as_str(),
+        "subtle" | "balanced" | "close"
+    ) {
+        return Err(String::from("invalid Auto-Zoom intensity"));
+    }
+    if !matches!(preferences.auto_zoom_motion.as_str(), "smooth" | "responsive") {
+        return Err(String::from("invalid Auto-Zoom motion"));
+    }
     if !matches!(preferences.voice_processing.as_str(), "off" | "standard" | "studio") {
         return Err(String::from("invalid voice processing mode"));
     }
@@ -90,11 +109,39 @@ fn validate_preferences(mut preferences: AppPreferences) -> Result<AppPreference
     if !matches!(preferences.camera_background.as_str(), "none" | "blur" | "color" | "image") {
         return Err(String::from("invalid camera background"));
     }
+    if parse_camera_color(&preferences.camera_background_color).is_none() {
+        return Err(String::from("invalid camera background color"));
+    }
     preferences.countdown_seconds = preferences.countdown_seconds.min(10);
     preferences.microphone_gain = preferences.microphone_gain.min(200);
     preferences.system_audio_gain = preferences.system_audio_gain.min(200);
     preferences.camera_size_index = preferences.camera_size_index.min(CIRCLE_SIZES.len() - 1);
     Ok(preferences)
+}
+
+fn parse_camera_color(value: &str) -> Option<[u8; 3]> {
+    let value = value.strip_prefix('#')?;
+    if value.len() != 6 {
+        return None;
+    }
+    Some([
+        u8::from_str_radix(&value[0..2], 16).ok()?,
+        u8::from_str_radix(&value[2..4], 16).ok()?,
+        u8::from_str_radix(&value[4..6], 16).ok()?,
+    ])
+}
+
+#[cfg(test)]
+mod camera_preference_tests {
+    use super::*;
+
+    #[test]
+    fn parses_strict_camera_background_colors() {
+        assert_eq!(parse_camera_color("#4d4291"), Some([77, 66, 145]));
+        assert_eq!(parse_camera_color("4d4291"), None);
+        assert_eq!(parse_camera_color("#xyzxyz"), None);
+    }
+
 }
 
 fn write_preferences(app: &tauri::AppHandle, preferences: &AppPreferences) -> Result<(), String> {

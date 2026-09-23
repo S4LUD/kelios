@@ -84,11 +84,20 @@ fn get_status(state: State<AppState>) -> StatusInfo {
     // Clone both values under one preference lock. Lock guards created inside
     // a struct literal live until the literal is complete, so locking the same
     // mutex once per field would deadlock the idle startup status request.
-    let (saved_camera_device, saved_camera_background) = {
+    let (
+        saved_mic_enabled,
+        saved_camera_device,
+        saved_camera_background,
+        saved_camera_color,
+        saved_camera_mirror,
+    ) = {
         let preferences = state.15.lock().unwrap();
         (
+            preferences.microphone_enabled,
             preferences.camera_device.clone(),
             preferences.camera_background.clone(),
+            preferences.camera_background_color.clone(),
+            preferences.camera_mirror,
         )
     };
     let guard = state.0.lock().unwrap();
@@ -129,6 +138,8 @@ fn get_status(state: State<AppState>) -> StatusInfo {
                     .map(|preview| preview.device.clone())
                     .unwrap_or_default(),
                 camera_background: saved_camera_background,
+                camera_background_color: saved_camera_color,
+                camera_mirror: saved_camera_mirror,
                 live_preview: handle.live_preview_enabled(),
                 annotation_active: state.13.load(Ordering::Acquire),
                 annotations_visible: handle.annotations_visible(),
@@ -151,7 +162,7 @@ fn get_status(state: State<AppState>) -> StatusInfo {
         None => StatusInfo {
             recording: false,
             paused: false,
-            mic_enabled: false,
+            mic_enabled: saved_mic_enabled,
             mic_muted: false,
             mic_level: 0.0,
             mic_device: String::new(),
@@ -162,6 +173,8 @@ fn get_status(state: State<AppState>) -> StatusInfo {
             camera_enabled: false,
             camera_device: saved_camera_device,
             camera_background: saved_camera_background,
+            camera_background_color: saved_camera_color,
+            camera_mirror: saved_camera_mirror,
             live_preview: false,
             annotation_active: false,
             annotations_visible: false,

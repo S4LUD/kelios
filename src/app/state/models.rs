@@ -20,6 +20,10 @@ pub(super) struct StatusInfo {
     pub(super) camera_device: String,
     #[serde(default)]
     pub(super) camera_background: String,
+    #[serde(default = "default_camera_background_color")]
+    pub(super) camera_background_color: String,
+    #[serde(default)]
+    pub(super) camera_mirror: bool,
     #[serde(default)]
     pub(super) live_preview: bool,
     #[serde(default)]
@@ -71,6 +75,9 @@ pub(super) struct AppPreferences {
     pub(super) fps: String,
     pub(super) separate_media: bool,
     pub(super) live_preview: bool,
+    pub(super) auto_zoom_enabled: bool,
+    pub(super) auto_zoom_intensity: String,
+    pub(super) auto_zoom_motion: String,
     pub(super) countdown_seconds: u64,
     pub(super) microphone_enabled: bool,
     pub(super) microphone_device: String,
@@ -83,6 +90,8 @@ pub(super) struct AppPreferences {
     pub(super) camera_background: String,
     pub(super) camera_background_name: String,
     pub(super) camera_background_path: String,
+    pub(super) camera_background_color: String,
+    pub(super) camera_mirror: bool,
     pub(super) camera_corner: String,
     pub(super) camera_shape: String,
     pub(super) camera_size_index: usize,
@@ -98,6 +107,9 @@ impl Default for AppPreferences {
             fps: String::from("auto"),
             separate_media: true,
             live_preview: false,
+            auto_zoom_enabled: true,
+            auto_zoom_intensity: String::from("balanced"),
+            auto_zoom_motion: String::from("smooth"),
             countdown_seconds: 3,
             microphone_enabled: false,
             microphone_device: String::new(),
@@ -110,6 +122,8 @@ impl Default for AppPreferences {
             camera_background: String::from("none"),
             camera_background_name: String::new(),
             camera_background_path: String::new(),
+            camera_background_color: String::from("#4d4291"),
+            camera_mirror: false,
             camera_corner: String::from("br"),
             camera_shape: String::from("circle"),
             camera_size_index: 1,
@@ -207,6 +221,11 @@ pub(super) struct DeviceArgs {
 pub(super) struct CameraBackgroundArgs {
     pub(super) kind: String,
     pub(super) path: Option<String>,
+    pub(super) color: Option<String>,
+}
+
+fn default_camera_background_color() -> String {
+    String::from("#4d4291")
 }
 
 #[derive(Serialize)]
@@ -359,6 +378,9 @@ pub(super) struct StartArgs<'a> {
     pub(super) corner: String,
     pub(super) separate_media: bool,
     pub(super) live_preview: bool,
+    pub(super) auto_zoom_enabled: bool,
+    pub(super) auto_zoom_intensity: &'a str,
+    pub(super) auto_zoom_motion: &'a str,
 }
 
 /// Mirrors the engine's `OpResult<T>` payload (errors ride in-band).
@@ -399,10 +421,19 @@ pub(super) struct EditorEditResult {
     pub(super) can_redo: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone, PartialEq, Default)]
 pub(super) struct EditorHistoryState {
     pub(super) can_undo: bool,
     pub(super) can_redo: bool,
+    #[serde(default)]
+    pub(super) undo: Vec<EditorHistoryItem>,
+    #[serde(default)]
+    pub(super) redo: Vec<EditorHistoryItem>,
+}
+
+#[derive(Deserialize, Clone, PartialEq)]
+pub(super) struct EditorHistoryItem {
+    pub(super) label: String,
 }
 
 #[derive(Deserialize, Clone, PartialEq, Default)]
@@ -485,6 +516,9 @@ pub(super) struct EditorPreviewVideo {
     pub(super) duration: f64,
     pub(super) project_duration: f64,
     pub(super) style: String,
+    pub(super) position_x_percent: f64,
+    pub(super) position_y_percent: f64,
+    pub(super) scale: f64,
     pub(super) active: bool,
     pub(super) has_next: bool,
 }

@@ -198,13 +198,15 @@ pub(super) fn RecordingPreview() -> Element {
 pub(super) fn Bubble() -> Element {
     let mut live = use_signal(|| false);
     let mut shape = use_signal(|| String::from("circle"));
+    let mut shape_busy = use_signal(|| false);
     let mut menu_open = use_signal(|| false);
 
     use_future(move || async move {
         loop {
             if let Ok(appearance) = serde_wasm_bindgen::from_value::<BubbleAppearance>(
                 invoke("get_bubble_appearance", JsValue::UNDEFINED).await,
-            ) {
+            ) && !shape_busy()
+            {
                 shape.set(appearance.shape);
             }
             sleep_ms(500).await;
@@ -289,15 +291,34 @@ pub(super) fn Bubble() -> Element {
                             "rectangle" => "Switch camera preview to portrait rectangle",
                             _ => "Switch camera preview to circle",
                         },
+                        disabled: shape_busy(),
                         tabindex: if menu_open() { "0" } else { "-1" },
                         onclick: move |_| async move {
+                            if shape_busy() {
+                                return;
+                            }
+                            shape_busy.set(true);
+                            let previous = shape();
+                            let next = match previous.as_str() {
+                                "circle" => String::from("rectangle"),
+                                "rectangle" => String::from("portrait"),
+                                _ => String::from("circle"),
+                            };
+                            // Commit the correct mask before native bounds
+                            // change, preventing a circular preview from being
+                            // stretched into an oval for one paint.
+                            shape.set(next);
+                            next_animation_frame().await;
                             let raw = invoke("toggle_camera_shape", JsValue::UNDEFINED).await;
                             if let Ok(response) = serde_wasm_bindgen::from_value::<BubbleAppearanceResp>(raw)
                                 && response.ok
                                 && let Some(appearance) = response.data
                             {
                                 shape.set(appearance.shape);
+                            } else {
+                                shape.set(previous);
                             }
+                            shape_busy.set(false);
                         },
                         if shape() == "circle" {
                             RectangleHorizontal { class: "bubble-control-icon", size: 14, stroke_width: 3 }

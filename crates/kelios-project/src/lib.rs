@@ -11,7 +11,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 6;
+pub const CURRENT_SCHEMA_VERSION: u32 = 7;
 pub const TIMELINE_TICKS_PER_SECOND: u32 = 1_000_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +23,21 @@ pub struct ProjectManifest {
     pub frame_rate: FrameRate,
     pub assets: Vec<ProjectAsset>,
     pub tracks: Vec<ProjectTrack>,
+    /// Privacy-safe pointer activity captured alongside the untouched source.
+    /// Coordinates are normalized to the recorded surface (0..=10_000).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interactions: Vec<InteractionEvent>,
+    /// Generated, non-destructive camera motion. Missing means no Auto-Zoom.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_zoom: Option<AutoZoomPlan>,
+    /// Cursor and click feedback are reconstructed after screen transforms so
+    /// vector edges remain sharp at every zoom level.
+    #[serde(default)]
+    pub pointer_overlay: bool,
+    /// Compatibility marker for early Auto-Zoom recordings where the cursor
+    /// was accidentally written into the otherwise clean screen track.
+    #[serde(default)]
+    pub baked_cursor: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -292,6 +307,10 @@ impl ProjectManifest {
             },
             assets: Vec::new(),
             tracks: Vec::new(),
+            interactions: Vec::new(),
+            auto_zoom: None,
+            pointer_overlay: false,
+            baked_cursor: false,
         }
     }
 
@@ -400,12 +419,14 @@ impl ProjectManifest {
 }
 
 mod annotations;
+mod auto_zoom;
 mod decode;
 mod edits;
 mod validation;
 mod waveform;
 
 pub use annotations::*;
+pub use auto_zoom::*;
 pub use decode::*;
 pub use edits::ProjectEditError;
 pub use validation::ProjectValidationError;

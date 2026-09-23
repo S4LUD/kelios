@@ -151,7 +151,7 @@ button.recorder-target-trigger svg:last-child { color: #7e88a7; }
 .recorder-alert > span:not(.recorder-alert-badge) { font-size: 12px; }
 .recorder-alert button { display: grid; width: 28px; min-width: 28px; min-height: 28px; padding: 0; place-items: center; color: #69728e; background: transparent; border-radius: 7px; box-shadow: none; }
 .recorder-alert button:hover { background: rgba(65, 78, 119, .08); filter: none; transform: none; }
-.recorder-home > .error { position: fixed; z-index: 940; right: 18px; bottom: 18px; width: min(380px, calc(100vw - 36px)); }
+.recorder-error { position: fixed; z-index: 2000; bottom: 82px; left: 50%; width: max-content; max-width: calc(100vw - 36px); margin: 0; padding: 10px 14px; color: #ffc4cb; text-align: center; overflow-wrap: anywhere; background: rgba(71,30,39,.96); border: 1px solid rgba(255,104,121,.32); border-radius: 11px; box-shadow: 0 12px 30px rgba(0,0,0,.24); font-size: 12px; font-weight: 600; line-height: 1.35; transform: translateX(-50%); }
 
 @keyframes recorder-orb-breathe {
     0%, 100% { border-color: rgba(93, 143, 255, .3); box-shadow: 0 0 0 0 rgba(93, 143, 255, 0); }
@@ -309,8 +309,6 @@ body:has(.editor-window) .app-window-actions button.close:hover { color: #e5484d
 .settings-back-area { display: flex; min-width: 0; align-items: center; gap: 10px; }
 .settings-back-area h1 { color: #202844; font-size: 20px; letter-spacing: -.025em; line-height: 1; }
 .settings-save-area { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; }
-.settings-save-area button { width: auto; min-width: 104px; min-height: 36px; padding: 0 14px; flex: 0 0 auto; color: #fff; background: #5279e8; border-radius: 10px; box-shadow: 0 7px 18px rgba(52,82,170,.2); }
-.settings-save-area button:hover { filter: brightness(1.04); transform: none; }
 .settings-saved { color: #318467; font-size: 11px; }
 .settings-page-content { display: flex; min-height: 0; padding: 4px 8px 16px 18px; overflow-y: auto; flex: 1; flex-direction: column; gap: 12px; scrollbar-color: rgba(68,78,111,.34) transparent; }
 .settings-page .settings-panel { position: relative; overflow: visible; flex: 0 0 auto; background: rgba(255,255,255,.44); border: 0; border-radius: 13px; box-shadow: 0 7px 20px rgba(22,28,48,.08); }
@@ -361,8 +359,9 @@ body:has(.editor-window) .app-window-actions button.close:hover { color: #e5484d
 .source-picker-header { display: flex; min-height: 48px; padding: 0 18px 10px; align-items: center; justify-content: space-between; gap: 12px; }
 .source-picker-back-area { display: flex; min-width: 0; align-items: center; gap: 10px; }
 .source-picker-back-area h1 { color: var(--text); font-size: 20px; letter-spacing: -.025em; line-height: 1; }
-button.source-picker-apply { width: auto; min-width: 96px; min-height: 36px; padding: 0 14px; flex: 0 0 auto; color: #fff; background: var(--accent); border: 0; border-radius: 10px; box-shadow: 0 7px 18px rgba(52,82,170,.2); }
-button.source-picker-apply:hover { filter: brightness(1.04); transform: none; }
+button.source-picker-apply { width: max-content; max-width: 100%; min-width: 104px; min-height: 36px; padding: 0 14px; flex: 0 0 auto; color: #fff; background: #5279e8; border: 0; border-radius: 10px; box-shadow: 0 7px 18px rgba(52,82,170,.2); }
+button.source-picker-apply:hover { background: #5a80eb; filter: none; transform: none; }
+button.source-picker-apply:active { background: #4b70dc; transform: scale(.985); }
 .source-picker-tabs { width: max-content; margin: 4px auto 0; border: 0; }
 .source-picker-grid { display: grid; min-height: 0; padding: 14px 18px 18px; overflow-y: auto; align-content: start; grid-auto-rows: max-content; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; scrollbar-width: none; }
 .source-picker-grid::-webkit-scrollbar { width: 0; height: 0; }

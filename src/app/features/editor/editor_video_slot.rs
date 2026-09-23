@@ -7,10 +7,12 @@ pub(super) fn EditorVideoSlot(
     playing: Signal<bool>,
     playhead_seconds: Signal<f64>,
     active_video_slot: Signal<bool>,
+    preview_aspect_ratio: Signal<f64>,
 ) -> Element {
     let mut playing = playing;
     let mut playhead_seconds = playhead_seconds;
     let active_video_slot = active_video_slot;
+    let mut preview_aspect_ratio = preview_aspect_ratio;
     let Some(video) = video else {
         return rsx! {
             video {
@@ -45,6 +47,9 @@ pub(super) fn EditorVideoSlot(
             "data-source-start": "{video.source_start}",
             "data-duration": "{video.duration}",
             "data-project-duration": "{video.project_duration}",
+            "data-position-x-percent": "{video.position_x_percent}",
+            "data-position-y-percent": "{video.position_y_percent}",
+            "data-visual-scale": "{video.scale}",
             "data-editor-video-active": if video.active { "true" } else { "false" },
             "data-ready": if video.active { "true" } else { "false" },
             "data-has-next": if video.has_next { "true" } else { "false" },
@@ -63,6 +68,13 @@ pub(super) fn EditorVideoSlot(
                     let _ = media.set_attribute("data-ready", "false");
                     media.set_current_time(source_start + timeline - timeline_start);
                     if active {
+                        if let Some(video) = media.dyn_ref::<web_sys::HtmlVideoElement>() {
+                            let height = video.video_height();
+                            if height > 0 {
+                                preview_aspect_ratio
+                                    .set(f64::from(video.video_width()) / f64::from(height));
+                            }
+                        }
                         sync_editor_preview_audio(timeline, playing(), !playing());
                         position_editor_camera_overlay();
                         if playing() {

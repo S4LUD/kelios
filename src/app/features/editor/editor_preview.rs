@@ -11,13 +11,21 @@ pub(super) fn EditorPreview(
     let playing = playing;
     let playhead_seconds = playhead_seconds;
     let active_video_slot = use_signal(|| true);
+    let preview_aspect_ratio = use_signal(|| 16.0 / 9.0);
     let playback_clock = playing;
     let mut playback_playhead = playhead_seconds;
     let playback_video_slot = active_video_slot;
     let camera_layout_ranges = editor_camera_playback::layout_ranges(&project);
+    let playback_auto_zoom = project.auto_zoom.clone();
+    let playback_ticks_per_second = project.timebase.ticks_per_second;
+    let playback_interactions = project.interactions.clone();
+    let playback_pointer_overlay = project.pointer_overlay;
+    let playback_baked_cursor = project.baked_cursor;
     let mut playback_camera_layout = use_signal(|| usize::MAX);
     use_future(move || {
         let camera_layout_ranges = camera_layout_ranges.clone();
+        let playback_auto_zoom = playback_auto_zoom.clone();
+        let playback_interactions = playback_interactions.clone();
         async move {
             loop {
                 if playback_clock() {
@@ -36,6 +44,19 @@ pub(super) fn EditorPreview(
                         } else {
                             sync_editor_preview_video(timeline);
                         }
+                        apply_editor_auto_zoom(
+                            playback_auto_zoom.as_ref(),
+                            playback_ticks_per_second,
+                            timeline,
+                        );
+                        apply_editor_pointer_overlay(
+                            playback_pointer_overlay,
+                            playback_baked_cursor,
+                            &playback_interactions,
+                            playback_auto_zoom.as_ref(),
+                            playback_ticks_per_second,
+                            timeline,
+                        );
                     }
                 } else {
                     sleep_ms(50).await;
@@ -108,6 +129,11 @@ pub(super) fn EditorPreview(
             clip.source_start_ticks as f64 / ticks_per_second,
         ))
     });
+    let effect_auto_zoom = project.auto_zoom.clone();
+    let effect_interactions = project.interactions.clone();
+    let effect_pointer_overlay = project.pointer_overlay;
+    let effect_baked_cursor = project.baked_cursor;
+    let effect_ticks_per_second = project.timebase.ticks_per_second;
     use_effect(move || {
         let timeline = playhead_seconds();
         let Some((clip_id, source, timeline_start, timeline_end, source_start)) =
@@ -131,6 +157,19 @@ pub(super) fn EditorPreview(
         if playing() && media.paused() && !media.ended() {
             let _ = media.play();
         }
+        apply_editor_auto_zoom(
+            effect_auto_zoom.as_ref(),
+            effect_ticks_per_second,
+            timeline,
+        );
+        apply_editor_pointer_overlay(
+            effect_pointer_overlay,
+            effect_baked_cursor,
+            &effect_interactions,
+            effect_auto_zoom.as_ref(),
+            effect_ticks_per_second,
+            timeline,
+        );
     });
     let Some(clip) = preview_clip else {
         return rsx! {
@@ -169,8 +208,16 @@ pub(super) fn EditorPreview(
     };
     let source = convert_file_src(path);
     let visual = clip.visual;
-    let media_style = format!(
-        "clip-path: inset({:.2}% {:.2}% {:.2}% {:.2}%); opacity: {:.3}; transform: translate({:.2}%, {:.2}%) scale({:.3});",
+    let auto_zoom = project
+        .auto_zoom
+        .as_ref()
+        .map(|plan| plan.transform_at(timeline_ticks))
+        .unwrap_or_default();
+    let auto_zoom_transition = project.auto_zoom.as_ref().map_or("", |_| {
+        "transition: clip-path 120ms ease, opacity 120ms ease, transform 0ms;"
+    });
+    let annotation_style = format!(
+        "clip-path: inset({:.2}% {:.2}% {:.2}% {:.2}%); opacity: {:.3}; transform-origin: 50% 50%; transform: translate({:.2}%, {:.2}%) scale({:.5});",
         visual.crop_top as f64 / 100.0,
         visual.crop_right as f64 / 100.0,
         visual.crop_bottom as f64 / 100.0,
@@ -179,6 +226,19 @@ pub(super) fn EditorPreview(
         visual.position_x_milli as f64 / 10.0,
         visual.position_y_milli as f64 / 10.0,
         visual.scale_milli as f64 / 1_000.0,
+    );
+    let media_style = format!(
+        "{auto_zoom_transition} clip-path: inset({:.2}% {:.2}% {:.2}% {:.2}%); opacity: {:.3}; transform-origin: {:.3}% {:.3}%; transform: translate({:.2}%, {:.2}%) scale({:.5});",
+        visual.crop_top as f64 / 100.0,
+        visual.crop_right as f64 / 100.0,
+        visual.crop_bottom as f64 / 100.0,
+        visual.crop_left as f64 / 100.0,
+        visual.opacity_milli as f64 / 1_000.0,
+        auto_zoom.focus_x * 100.0,
+        auto_zoom.focus_y * 100.0,
+        visual.position_x_milli as f64 / 10.0,
+        visual.position_y_milli as f64 / 10.0,
+        visual.scale_milli as f64 / 1_000.0 * auto_zoom.scale,
     );
     let clip_timeline_start = clip.timeline_start_ticks as f64 / ticks_per_second;
     let clip_timeline_end = clip
@@ -203,7 +263,7 @@ pub(super) fn EditorPreview(
             next_clip.source_start_ticks as f64 / ticks_per_second,
             next_clip.duration_ticks as f64 / ticks_per_second,
             format!(
-                "clip-path: inset({:.2}% {:.2}% {:.2}% {:.2}%); opacity: {:.3}; transform: translate({:.2}%, {:.2}%) scale({:.3});",
+                "clip-path: inset({:.2}% {:.2}% {:.2}% {:.2}%); opacity: {:.3}; transform-origin: 50% 50%; transform: translate({:.2}%, {:.2}%) scale({:.3});",
                 next_visual.crop_top as f64 / 100.0,
                 next_visual.crop_right as f64 / 100.0,
                 next_visual.crop_bottom as f64 / 100.0,
@@ -224,10 +284,14 @@ pub(super) fn EditorPreview(
         duration: clip_timeline_end - clip_timeline_start,
         project_duration,
         style: media_style.clone(),
+        position_x_percent: visual.position_x_milli as f64 / 10.0,
+        position_y_percent: visual.position_y_milli as f64 / 10.0,
+        scale: visual.scale_milli as f64 / 1_000.0,
         active: true,
         has_next: has_next_visual_clip,
     };
     let next_video = next_video_preview.map(|(clip_id, source, source_start, duration, style)| {
+        let next_visual = next_visual_clip.map(|clip| clip.visual).unwrap_or_default();
         EditorPreviewVideo {
             clip_id,
             source,
@@ -237,6 +301,9 @@ pub(super) fn EditorPreview(
             duration,
             project_duration,
             style,
+            position_x_percent: next_visual.position_x_milli as f64 / 10.0,
+            position_y_percent: next_visual.position_y_milli as f64 / 10.0,
+            scale: next_visual.scale_milli as f64 / 1_000.0,
             active: false,
             has_next: false,
         }
@@ -379,7 +446,9 @@ pub(super) fn EditorPreview(
     }
 
     rsx! {
-        section { class: "editor-preview",
+        section {
+            class: "editor-preview",
+            style: "--editor-preview-aspect: {preview_aspect_ratio()};",
             div { class: "editor-preview-stage",
                 if asset.kind == AssetKind::Image {
                     img {
@@ -394,14 +463,16 @@ pub(super) fn EditorPreview(
                         video: slot_a,
                         playing,
                         playhead_seconds,
-                        active_video_slot
+                        active_video_slot,
+                        preview_aspect_ratio,
                     }
                     EditorVideoSlot {
                         slot_id: "editor-video-slot-b",
                         video: slot_b,
                         playing,
                         playhead_seconds,
-                        active_video_slot
+                        active_video_slot,
+                        preview_aspect_ratio,
                     }
                     if let Some((camera_source, camera_timeline_start, camera_timeline_end, camera_source_start, camera_style, camera_mask_class)) = camera_preview {
                         div { class: "editor-preview-camera-layer",
@@ -443,7 +514,23 @@ pub(super) fn EditorPreview(
                             ticks_per_second: project.timebase.ticks_per_second,
                             playing,
                             playhead_seconds,
-                            visual_style: media_style.clone()
+                            visual_style: annotation_style.clone()
+                        }
+                    }
+                    if project.pointer_overlay {
+                        div { class: "editor-pointer-layer", aria_hidden: "true",
+                            img {
+                                id: "editor-pointer-cursor",
+                                class: "editor-pointer-cursor",
+                                src: POINTER_ARROW_ASSET,
+                                alt: ""
+                            }
+                            for index in 0..4 {
+                                div {
+                                    id: "editor-click-ripple-{index}",
+                                    class: "editor-click-ripple"
+                                }
+                            }
                         }
                     }
                 }
@@ -452,6 +539,7 @@ pub(super) fn EditorPreview(
                     class: "editor-preview-freeze-frame",
                     width: "1",
                     height: "1",
+                    style: "{media_style}",
                     aria_hidden: "true"
                 }
             }

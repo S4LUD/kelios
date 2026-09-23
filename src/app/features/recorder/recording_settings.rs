@@ -23,6 +23,7 @@ pub(super) fn RecordingSettings(
                 onclick: move |_| {
                     if capture_region.read().is_some() {
                         select_recording_area(
+                            recording,
                             capture_targets,
                             capture_target,
                             capture_region,

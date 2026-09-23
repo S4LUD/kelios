@@ -16,7 +16,7 @@ tools.
 | AI-assisted editing | Not implemented | Plain-language edit requests converted into reviewable and reversible timeline operations |
 | Sound effects | Not implemented | Built-in and custom sound libraries with manual or AI-assisted placement |
 | Stickers | Not implemented | Built-in and custom sticker libraries with manual or AI-assisted placement and animation |
-| Zoom | Live cursor-following zoom | Editable automatic zooms based on clicks and cursor activity |
+| Zoom | Non-destructive Auto-Zoom from clicks, typing activity, and cursor motion; deterministic editor/export rendering | Manual Auto-Zoom block editing |
 | Cursor styling | Rendered cursor and click ripple | Smoothing, scaling, hiding, click sounds, and editable cursor sections |
 | Captions and translation | Not implemented | Automatic transcription, editable multilingual captions, AI translation, selectable display language, and SRT/VTT export |
 | AI voice and dubbing | Not implemented | Stock AI voices, consent-based personal voices, transcript corrections, generated narration, and translated dubbing |

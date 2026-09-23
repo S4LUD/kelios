@@ -1,3 +1,89 @@
+fn recording_controls_menu_state() -> &'static Mutex<Option<String>> {
+    static STATE: std::sync::OnceLock<Mutex<Option<String>>> = std::sync::OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(None))
+}
+
+fn recording_controls_menu_generation() -> &'static AtomicU64 {
+    static GENERATION: AtomicU64 = AtomicU64::new(0);
+    &GENERATION
+}
+
+fn close_recording_controls_menu(app: &tauri::AppHandle, expected: Option<&str>) {
+    let mut active = recording_controls_menu_state().lock().unwrap();
+    if expected.is_some_and(|label| active.as_deref() != Some(label)) {
+        return;
+    }
+    for label in ["camera-controls-menu", "microphone-controls-menu"] {
+        if let Some(window) = app.get_webview_window(label) {
+            let _ = window.hide();
+        }
+    }
+    *active = None;
+    recording_controls_menu_generation().fetch_add(1, Ordering::AcqRel);
+    drop(active);
+    if let Some(controls) = app.get_webview_window("recording-controls") {
+        let _ = controls.eval(
+            "window.dispatchEvent(new Event('kelios-controls-menu-closed'))",
+        );
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn watch_recording_controls_outside_click(
+    app: tauri::AppHandle,
+    label: String,
+    generation: u64,
+) {
+    use windows::Win32::{
+        Foundation::POINT,
+        UI::{
+            Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON},
+            WindowsAndMessaging::GetCursorPos,
+        },
+    };
+
+    let pressed = || unsafe {
+        GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0
+            || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0
+            || GetAsyncKeyState(VK_MBUTTON.0 as i32) < 0
+    };
+    while pressed() {
+        std::thread::sleep(std::time::Duration::from_millis(8));
+    }
+    loop {
+        if recording_controls_menu_generation().load(Ordering::Acquire) != generation {
+            return;
+        }
+        if !pressed() {
+            std::thread::sleep(std::time::Duration::from_millis(8));
+            continue;
+        }
+        let Some(menu) = app.get_webview_window(&label) else {
+            return;
+        };
+        let (Ok(position), Ok(size)) = (menu.outer_position(), menu.outer_size()) else {
+            close_recording_controls_menu(&app, Some(&label));
+            return;
+        };
+        let mut cursor = POINT::default();
+        if unsafe { GetCursorPos(&mut cursor) }.is_err() {
+            close_recording_controls_menu(&app, Some(&label));
+            return;
+        }
+        let inside = cursor.x >= position.x
+            && cursor.y >= position.y
+            && cursor.x < position.x + size.width as i32
+            && cursor.y < position.y + size.height as i32;
+        if !inside {
+            close_recording_controls_menu(&app, Some(&label));
+            return;
+        }
+        while pressed() {
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+    }
+}
+
 #[tauri::command]
 fn set_recording_controls_menu(
     menu: Option<String>,
@@ -16,6 +102,8 @@ fn set_recording_controls_menu(
             let _ = window.hide();
         }
     }
+    *recording_controls_menu_state().lock().unwrap() = None;
+    recording_controls_menu_generation().fetch_add(1, Ordering::AcqRel);
     let Some(menu) = menu else {
         return OpResult::ok(());
     };
@@ -31,7 +119,30 @@ fn set_recording_controls_menu(
     configure_floating_window(&menu_window);
     require_window_capture_excluded(&menu_window);
     match menu_window.show() {
-        Ok(()) => OpResult::ok(()),
+        Ok(()) => {
+            *recording_controls_menu_state().lock().unwrap() = Some(label.to_owned());
+            #[cfg(target_os = "windows")]
+            {
+                let generation =
+                    recording_controls_menu_generation().fetch_add(1, Ordering::AcqRel) + 1;
+                let watcher_app = app.clone();
+                let watcher_label = label.to_owned();
+                if let Err(error) = std::thread::Builder::new()
+                    .name(String::from("kelios-controls-menu-dismiss"))
+                    .spawn(move || {
+                        watch_recording_controls_outside_click(
+                            watcher_app,
+                            watcher_label,
+                            generation,
+                        )
+                    })
+                {
+                    close_recording_controls_menu(&app, Some(label));
+                    return OpResult::err(format!("could not monitor recording controls menu: {error}"));
+                }
+            }
+            OpResult::ok(())
+        }
         Err(error) => OpResult::err(format!("could not show recording controls menu: {error}")),
     }
 }

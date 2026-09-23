@@ -109,6 +109,8 @@ pub struct CaptureHandle {
     pub cursor: Arc<Mutex<CursorSample>>,
     /// Recent mouse presses for the click-ripple overlay.
     pub clicks: ClickQueue,
+    /// Latest keyboard activity timestamp. Key identities are never retained.
+    pub keyboard_activity_ms: Arc<AtomicU64>,
     /// Primary monitor size in px (the M0 source dimensions).
     pub source_size: (u32, u32),
     cursor_suppressed: Arc<AtomicBool>,
@@ -206,12 +208,14 @@ pub fn spawn_capture(
     let cursor_suppressed = Arc::new(AtomicBool::new(false));
     let drawing_cursor = Arc::new(AtomicBool::new(false));
     let clicks: ClickQueue = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+    let keyboard_activity_ms = Arc::new(AtomicU64::new(0));
     if config.capture_cursor {
         spawn_cursor_thread(
             epoch,
             target.clone(),
             cursor.clone(),
             clicks.clone(),
+            keyboard_activity_ms.clone(),
             cursor_suppressed.clone(),
             drawing_cursor.clone(),
             stop.clone(),
@@ -253,6 +257,7 @@ pub fn spawn_capture(
         stats,
         cursor,
         clicks,
+        keyboard_activity_ms,
         source_size: (source_w_ready, source_h_ready),
         cursor_suppressed,
         drawing_cursor,

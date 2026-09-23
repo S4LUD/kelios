@@ -62,6 +62,7 @@ pub fn spawn_capture(
         .context("failed to spawn macOS capture thread")?;
     let cursor = Arc::new(Mutex::new(CursorSample::default()));
     let clicks = Arc::new(Mutex::new(VecDeque::new()));
+    let keyboard_activity_ms = Arc::new(AtomicU64::new(0));
     let cursor_suppressed = Arc::new(AtomicBool::new(false));
     let drawing_cursor = Arc::new(AtomicBool::new(false));
     if config.capture_cursor {
@@ -80,6 +81,7 @@ pub fn spawn_capture(
         stats,
         cursor,
         clicks,
+        keyboard_activity_ms,
         source_size,
         cursor_suppressed,
         drawing_cursor,

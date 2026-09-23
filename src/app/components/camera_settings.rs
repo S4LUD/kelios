@@ -9,6 +9,7 @@ pub(super) fn CameraSettings(
     camera_background: Signal<String>,
     camera_background_name: Signal<String>,
     camera_background_path: Signal<String>,
+    camera_background_color: Signal<String>,
     camera_background_busy: Signal<bool>,
     corner: Signal<String>,
     show_corner: bool,
@@ -16,14 +17,16 @@ pub(super) fn CameraSettings(
 ) -> Element {
     let camera_sel = camera_sel;
     let mut corner = corner;
+    let mut color_revision = use_signal(|| 0u64);
 
     let set_background = move |kind: &'static str| {
-        to_owned![camera_background, camera_background_busy, error];
+        to_owned![camera_background, camera_background_color, camera_background_busy, error];
         async move {
             camera_background_busy.set(true);
             let args = serde_wasm_bindgen::to_value(&CameraBackgroundArgs {
                 kind: kind.to_owned(),
                 path: None,
+                color: (kind == "color").then(|| camera_background_color.read().clone()),
             })
             .unwrap();
             match serde_wasm_bindgen::from_value::<StringResp>(
@@ -39,6 +42,39 @@ pub(super) fn CameraSettings(
             }
             camera_background_busy.set(false);
         }
+    };
+
+    let mut set_color = move |value: String| {
+        to_owned![camera_background, camera_background_color, camera_background_busy, error];
+        camera_background_color.set(value.clone());
+        camera_background.set(String::from("color"));
+        let revision = color_revision().wrapping_add(1);
+        color_revision.set(revision);
+        spawn(async move {
+            sleep_ms(100).await;
+            if color_revision() != revision {
+                return;
+            }
+            camera_background_busy.set(true);
+            let args = serde_wasm_bindgen::to_value(&CameraBackgroundArgs {
+                kind: String::from("color"),
+                path: None,
+                color: Some(value.clone()),
+            })
+            .unwrap();
+            match serde_wasm_bindgen::from_value::<StringResp>(
+                invoke("set_camera_background", args).await,
+            ) {
+                Ok(response) if response.ok => error.set(String::new()),
+                Ok(response) => error.set(
+                    response
+                        .error
+                        .unwrap_or_else(|| String::from("could not change camera color")),
+                ),
+                Err(_) => error.set(String::from("unexpected camera color response")),
+            }
+            camera_background_busy.set(false);
+        });
     };
 
     let choose_background = move |_| {
@@ -105,8 +141,9 @@ pub(super) fn CameraSettings(
                 }
             }
             div {
-                class: "segmented camera-background-options",
-                button {
+                class: "camera-background-controls",
+                div { class: "segmented camera-background-options",
+                  button {
                     class: if camera_background.read().as_str() == "none" { "seg active" } else { "seg" },
                     disabled: busy() || recording || camera_background_busy(),
                     onclick: move |_| set_background("none"),
@@ -129,6 +166,20 @@ pub(super) fn CameraSettings(
                     disabled: busy() || recording || camera_background_busy(),
                     onclick: choose_background,
                     "Custom image"
+                  }
+                }
+                if camera_background.read().as_str() == "color" {
+                    label {
+                        class: "camera-color-picker",
+                        span { "Background color" }
+                        input {
+                            r#type: "color",
+                            aria_label: "Camera background color",
+                            value: "{camera_background_color}",
+                            disabled: busy() || recording,
+                            oninput: move |event| set_color(event.value())
+                        }
+                    }
                 }
             }
         }
