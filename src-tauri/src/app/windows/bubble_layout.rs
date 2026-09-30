@@ -148,6 +148,28 @@ mod bubble_tests {
         assert!(history.undo.is_empty());
         assert!(history.redo.is_empty());
     }
+
+    #[test]
+    fn editor_history_restores_selected_points_and_keeps_redo_order() {
+        let mut history = EditorHistory::default();
+        history.reset("project");
+        for index in 0..3 {
+            history.push_undo(EditorHistoryEntry {
+                project: ProjectManifest::new(format!("state-{index}"), 1.0, 30),
+                label: format!("edit-{index}"),
+            });
+        }
+        let current = ProjectManifest::new("state-3", 1.0, 30);
+        let restored = history.restore_steps(current, true, 2).unwrap();
+        assert_eq!(restored.project_id, "state-1");
+        assert_eq!(history.undo.len(), 1);
+        assert_eq!(history.redo.len(), 2);
+
+        let redone = history.restore_steps(restored, false, 2).unwrap();
+        assert_eq!(redone.project_id, "state-3");
+        assert_eq!(history.undo.len(), 3);
+        assert!(history.redo.is_empty());
+    }
 }
 
 /// Primary-monitor work area (excludes the taskbar) in physical px:

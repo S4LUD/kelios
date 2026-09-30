@@ -107,6 +107,8 @@ pub(super) fn spawn_cursor_thread(
                         }
                         let kind = if matches!(base_kind, CursorKind::Hidden | CursorKind::Pencil) {
                             base_kind
+                        } else if point_is_owned_by_process(point, own_process_id) {
+                            CursorKind::Hidden
                         } else if dragging {
                             CursorKind::Grabbing
                         } else {
@@ -128,7 +130,10 @@ pub(super) fn spawn_cursor_thread(
                         if last_pos != Some((point.x, point.y)) {
                             sample.x = (point.x - bounds.x).clamp(0, bounds.width as i32) as f32;
                             sample.y = (point.y - bounds.y).clamp(0, bounds.height as i32) as f32;
-                            sample.updated_ms = epoch.elapsed().as_millis() as u64;
+                            // Zero is the cross-platform "no sample yet"
+                            // sentinel. Preserve a cursor captured during the
+                            // first millisecond as a valid initial sample.
+                            sample.updated_ms = (epoch.elapsed().as_millis() as u64).max(1);
                             last_pos = Some((point.x, point.y));
                         }
                         if sample.kind != kind {

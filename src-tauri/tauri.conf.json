@@ -178,6 +178,26 @@
         "shadow": false
       },
       {
+        "label": "teleprompter",
+        "url": "/#teleprompter",
+        "width": 780,
+        "height": 320,
+        "minWidth": 420,
+        "minHeight": 180,
+        "decorations": false,
+        "transparent": true,
+        "backgroundColor": "#00000000",
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "visible": false,
+        "resizable": true,
+        "minimizable": false,
+        "maximizable": false,
+        "closable": false,
+        "shadow": false
+      },
+      {
         "label": "area-selection-overlay",
         "url": "/#area-selection",
         "width": 1,
@@ -212,12 +232,17 @@
     "active": true,
     "category": "Utility",
     "targets": "all",
-    "externalBin": [
-      "binaries/ffmpeg"
-    ],
-    "resources": [
-      "resources/licenses/*"
-    ],
+    "externalBin": ["binaries/ffmpeg"],
+    "resources": ["resources/licenses/*"],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "offlineInstaller",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
     "macOS": {
       "minimumSystemVersion": "13.0",
       "hardenedRuntime": true,

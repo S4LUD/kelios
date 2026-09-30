@@ -46,8 +46,8 @@ html { background: var(--bg); }
 
 :where(button, input, select, textarea, a[href]):focus { outline: 0; }
 :where(button, input, select, textarea, a[href]):focus-visible {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: 2px;
+    outline: 0 !important;
+    outline-offset: 0 !important;
 }
 
 * {
@@ -231,7 +231,7 @@ button.app-back-button {
 }
 button.app-back-button:hover { color: var(--text); background: var(--control-surface-hover); filter: none; transform: none; }
 button.app-back-button:active { transform: scale(0.94); }
-button.app-back-button:focus-visible { outline: 0; box-shadow: 0 0 0 2px rgba(127, 159, 255, 0.5), 0 6px 16px rgba(0, 0, 0, 0.18); }
+button.app-back-button:focus-visible { box-shadow: 0 6px 16px rgba(0, 0, 0, 0.18); }
 :root[data-theme="light"] { --control-surface: rgba(255, 255, 255, 0.48); --control-surface-hover: rgba(255, 255, 255, 0.72); --focus-ring: rgba(82, 121, 232, 0.68); --dropdown-trigger: rgba(255,255,255,.57); --dropdown-trigger-hover: rgba(255,255,255,.78); --dropdown-surface: rgba(248,249,253,.98); --dropdown-border: rgba(73,87,130,.1); --dropdown-option-hover: rgba(82,121,232,.09); --dropdown-option-selected: rgba(82,121,232,.12); --dropdown-selected-text: #4268ce; --dropdown-shadow: 0 14px 34px rgba(28,36,64,.2); }
 :root[data-theme="light"] button.app-back-button { color: #596482; box-shadow: 0 6px 16px rgba(22, 28, 48, 0.09); }
 :root[data-theme="light"] button.app-back-button:hover { color: #3557ad; box-shadow: 0 8px 18px rgba(22, 28, 48, 0.12); }
@@ -364,6 +364,7 @@ button.secondary.compact:hover { background: #383a43; }
 .meter span.seg-on.hot { background: var(--danger); }
 .meter.disabled { opacity: 0.38; }
 .volume-control { display: flex; flex: 0 1 260px; align-items: center; gap: 12px; }
-.volume-slider { width: 210px; height: 4px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+input[type="range"] { margin: 0; accent-color: var(--accent); cursor: pointer; }
+.volume-slider { width: 210px; accent-color: var(--accent); }
 .volume-slider:disabled { cursor: default; opacity: 0.38; }
 .volume-value { width: 42px; color: var(--text-soft); font-family: var(--mono); font-size: 10px; text-align: right; font-variant-numeric: tabular-nums; }

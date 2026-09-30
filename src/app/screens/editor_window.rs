@@ -46,6 +46,8 @@ pub(super) fn EditorWindow(on_projects: EventHandler<()>) -> Element {
     let mut can_undo = use_signal(|| false);
     let mut can_redo = use_signal(|| false);
     let mut editor_notice = use_signal(|| None::<String>);
+    let mut tools_panel_open = use_signal(|| false);
+    let mut ai_panel_open = use_signal(|| false);
 
     use_future(move || async move {
         match serde_wasm_bindgen::from_value::<EditorRecordingListResp>(
@@ -246,24 +248,76 @@ pub(super) fn EditorWindow(on_projects: EventHandler<()>) -> Element {
                 }
                 if let Some(active) = session.read().as_ref() {
                     div { class: "editor-workspace",
-                        div { class: "editor-upper-workspace",
-                            EditorToolsPanel {
-                                session,
-                                busy: edit_busy,
-                                error,
-                                can_undo,
-                                can_redo,
-                                selected_clip,
+                        div {
+                            class: if !tools_panel_open() && !ai_panel_open() {
+                                "editor-upper-workspace tools-collapsed ai-collapsed"
+                            } else if !tools_panel_open() {
+                                "editor-upper-workspace tools-collapsed"
+                            } else if !ai_panel_open() {
+                                "editor-upper-workspace ai-collapsed"
+                            } else {
+                                "editor-upper-workspace"
+                            },
+                            ontransitionend: move |_| position_editor_camera_overlay(),
+                            div {
+                                class: if tools_panel_open() { "editor-panel-slot editor-panel-slot-left" } else { "editor-panel-slot editor-panel-slot-left collapsed" },
+                                EditorToolsPanel {
+                                    session,
+                                    busy: edit_busy,
+                                    error,
+                                    can_undo,
+                                    can_redo,
+                                    selected_clip,
+                                    playing: preview_playing,
+                                    playhead_seconds: preview_time,
+                                    on_collapse: move |_| tools_panel_open.set(false),
+                                }
                             }
                             EditorPreview {
                                 key: "{active.project.project_id}",
+                                session,
                                 project: active.project.clone(),
                                 selected_clip: selected_clip(),
                                 asset_paths: active.asset_paths.clone(),
                                 playing: preview_playing,
                                 playhead_seconds: preview_time,
+                                on_clear_selection: move |_| selected_clip.set(String::new()),
+                                on_select_clip: move |clip_id| selected_clip.set(clip_id),
+                                on_edit: move |operation| submit_editor_edit(
+                                    operation,
+                                    session,
+                                    edit_busy,
+                                    error,
+                                    can_undo,
+                                    can_redo,
+                                ),
                             }
-                            EditorAiPanel {}
+                            div {
+                                class: if ai_panel_open() { "editor-panel-slot editor-panel-slot-right" } else { "editor-panel-slot editor-panel-slot-right collapsed" },
+                                EditorAiPanel {
+                                    on_collapse: move |_| ai_panel_open.set(false),
+                                }
+                            }
+                            button {
+                                class: if tools_panel_open() { "editor-panel-float editor-panel-float-left" } else { "editor-panel-float editor-panel-float-left visible" },
+                                title: "Open editor tools",
+                                aria_label: "Open editor tools panel",
+                                aria_hidden: tools_panel_open(),
+                                tabindex: if tools_panel_open() { "-1" } else { "0" },
+                                onclick: move |_| tools_panel_open.set(true),
+                                PanelLeftOpen { size: 19, stroke_width: 2 }
+                                span { "Tools" }
+                            }
+                            button {
+                                class: if ai_panel_open() { "editor-panel-float editor-panel-float-right" } else { "editor-panel-float editor-panel-float-right visible" },
+                                title: "Open AI assistant",
+                                aria_label: "Open AI assistant panel",
+                                aria_hidden: ai_panel_open(),
+                                tabindex: if ai_panel_open() { "-1" } else { "0" },
+                                onclick: move |_| ai_panel_open.set(true),
+                                PanelRightOpen { size: 19, stroke_width: 2 }
+                                span { "AI" }
+                            }
                         }
                         TimelineView {
                             project: active.project.clone(),
@@ -277,7 +331,6 @@ pub(super) fn EditorWindow(on_projects: EventHandler<()>) -> Element {
                             can_undo,
                             can_redo,
                             selected_clip_signal: selected_clip,
-                            on_notice: move |message| editor_notice.set(Some(message)),
                             on_select: move |clip_id| {
                                 selected_clip.set(clip_id);
                             }

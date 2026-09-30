@@ -130,6 +130,23 @@ fn microphone_mute_writes_silence_and_drains_captured_audio() {
 }
 
 #[test]
+fn microphone_can_be_enabled_after_the_mixer_starts() {
+    let mut mixer = Mixer::new(false, false);
+    assert!(mixer.pop_mixed(2).is_none());
+
+    mixer.set_mic_enabled(true);
+    mixer.push_mic(&[[0.25, -0.25]; 2]);
+    assert_eq!(
+        mixer.pop_mixed(2).unwrap(),
+        vec![[0.25, -0.25], [0.25, -0.25]]
+    );
+
+    mixer.set_mic_enabled(false);
+    mixer.push_mic(&[[0.5; 2]; 2]);
+    assert!(mixer.pop_mixed(2).is_none());
+}
+
+#[test]
 fn system_mute_writes_silence_and_drains_captured_audio() {
     let mut mixer = Mixer::new(true, false);
     mixer.push_sys(&[[0.4; 2]; 4]);

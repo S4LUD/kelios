@@ -58,6 +58,12 @@ pub(super) fn RecordingSettings(
             }
             div { class: "recorder-destination-actions",
                 button {
+                    aria_label: "Open teleprompter",
+                    title: "Open teleprompter",
+                    onclick: move |_| settings_workspace.set(String::from("teleprompter")),
+                    Captions { size: 22, stroke_width: 2 }
+                }
+                button {
                     aria_label: "Open settings",
                     title: "Open settings",
                     onclick: move |_| settings_workspace.set(String::from("settings")),

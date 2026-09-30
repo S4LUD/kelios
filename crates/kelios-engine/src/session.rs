@@ -70,10 +70,10 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
         );
     }
 
-    // Preflight may launch FFmpeg probes and must not count toward the media
-    // timeline. Both video and audio use this epoch as their common clock.
-    let epoch = Instant::now();
-    let clock = MediaClock::new(epoch);
+    // Capture and every media worker are prewarmed against an armed clock.
+    // Timeline zero is released only after the transform has a real frame.
+    let bootstrap_epoch = Instant::now();
+    let clock = MediaClock::stopped();
 
     // Capture → transform channel (bounded: backpressure drops oldest).
     let (frame_tx, frame_rx) = bounded::<kelios_capture::CapturedFrame>(4);
@@ -85,7 +85,7 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
             capture_cursor: true,
             output_size: None,
         },
-        epoch,
+        bootstrap_epoch,
         frame_tx,
         frame_rx.clone(),
         stop.clone(),
@@ -131,7 +131,7 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
             }
         },
         ToggleSource::Demo(schedule) => {
-            let join = spawn_demo_thread(schedule, epoch, toggle_tx, stop.clone())?;
+            let join = spawn_demo_thread(schedule, clock.clone(), toggle_tx, stop.clone())?;
             Some(ToggleControl::Demo {
                 join,
                 stop: stop.clone(),
@@ -197,15 +197,14 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
     let mic_level = kelios_audio::shared_level();
     let system_level = kelios_audio::shared_level();
     let mut audio_tracks = Vec::new();
-    let mut recording_mixer = None;
     let mut mic_stop = None;
     let mut mic_joins = Vec::new();
     let mut voice_processing_health = kelios_audio::VoiceProcessingHealth::default();
-    let audio_pcm: Option<PathBuf> = if config.audio_mic || config.audio_system {
-        let mut audio_mixer = kelios_audio::Mixer::new(config.audio_system, config.audio_mic);
-        audio_mixer.set_input_gains(config.audio_system_gain, config.audio_mic_gain);
-        let mixer = Arc::new(Mutex::new(audio_mixer));
-        recording_mixer = Some(mixer.clone());
+    let mut audio_mixer = kelios_audio::Mixer::new(config.audio_system, config.audio_mic);
+    audio_mixer.set_input_gains(config.audio_system_gain, config.audio_mic_gain);
+    let mixer = Arc::new(Mutex::new(audio_mixer));
+    let recording_mixer = Some(mixer.clone());
+    let audio_pcm: Option<PathBuf> = {
         extra_joins.extend(kelios_audio::spawn_audio_capture(
             kelios_audio::AudioSources {
                 system: config.audio_system,
@@ -246,7 +245,9 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
             let (writer_mixer, writer_stop, writer_clock, writer_paused) =
                 (mixer.clone(), stop.clone(), clock.clone(), paused.clone());
             let write_system = config.audio_system;
-            let write_mic = config.audio_mic;
+            // Keep a timeline-aligned microphone stem ready so the toolbar can
+            // enable the microphone after recording has already started.
+            let write_mic = true;
             extra_joins.push(
                 std::thread::Builder::new()
                     .name("kelios-audio-stem-writer".into())
@@ -290,8 +291,6 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
             );
             Some(pcm_path)
         }
-    } else {
-        None
     };
 
     // Webcam PiP. The capture thread keeps only the newest pre-scaled
@@ -402,11 +401,13 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
         smoothing: config.follow_smoothing,
         dead_zone_px: config.dead_zone_px,
     };
+    let (startup_ready_tx, startup_ready_rx) = std::sync::mpsc::sync_channel(1);
     let transform_join = std::thread::Builder::new()
         .name("kelios-transform".into())
         .spawn(move || {
             let result = run_transform(
                 transform_clock,
+                startup_ready_tx,
                 frame_rx,
                 enc_tx,
                 transform_stop,
@@ -438,6 +439,54 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
                 tracing::error!("{message}");
             }
         })?;
+
+    let startup_result = encoder
+        .wait_until_ready(Duration::from_secs(10))
+        .map_err(|error| format!("video encoder did not become ready: {error:#}"))
+        .and_then(|_| {
+            startup_ready_rx
+                .recv_timeout(Duration::from_secs(10))
+                .map_err(|error| format!("video pipeline did not become ready: {error}"))
+                .and_then(|result| result)
+        });
+    if let Err(message) = startup_result {
+        if let Some(microphone_stop) = mic_stop.take() {
+            microphone_stop.store(true, Ordering::Release);
+        }
+        stop.store(true, Ordering::Release);
+        if let Some(toggles) = toggles {
+            toggles.stop();
+        }
+        let _ = capture.stop();
+        let _ = transform_join.join();
+        let _ = control_join.join();
+        for join in extra_joins {
+            let _ = join.join();
+        }
+        for join in mic_joins {
+            let _ = join.join();
+        }
+        if let Some(camera) = camera_track {
+            let _ = camera.join();
+        }
+        let _ = encoder.finalize();
+        return Err(anyhow::Error::msg(message));
+    }
+
+    // Discard pre-roll captured while native devices and GPU state warmed up.
+    // The first scheduled video frame, audio block, pointer event, and camera
+    // frame now share one exact origin.
+    mixer
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clear_queued();
+    capture.clicks.lock().unwrap().clear();
+    capture.keyboard_activity_ms.store(0, Ordering::Release);
+    interactions
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clear();
+    let epoch = clock.start();
 
     let mut joins = vec![control_join, transform_join];
     joins.extend(extra_joins);

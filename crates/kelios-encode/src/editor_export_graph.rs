@@ -52,6 +52,9 @@ pub(super) fn build_export_graph(
         .context("screen track is unavailable")?;
     let timebase = f64::from(project.timebase.ticks_per_second.max(1));
     let mut graph = Vec::new();
+    let timeline_interactions = project.timeline_recording_interactions();
+    let timeline_auto_zoom = project.timeline_auto_zoom();
+    let recording_ranges = project.timeline_recording_ranges();
     let mut videos = Vec::new();
     for (sequence, clip) in screen.clips.iter().enumerate() {
         let input = input_for(&clip.asset_id, assets, &mut inputs, &mut indices)?;
@@ -83,11 +86,21 @@ pub(super) fn build_export_graph(
             + f64::from(height) * f64::from(visual.position_y_milli) / 1_000.0
             + crop_y as f64 * scale;
         let opacity = f64::from(visual.opacity_milli) / 1_000.0;
+        let source = if project
+            .assets
+            .iter()
+            .find(|asset| asset.id == clip.asset_id)
+            .is_some_and(|asset| asset.kind == AssetKind::Image)
+        {
+            format!("[{input}:v:0]loop=loop=-1:size=1:start=0,")
+        } else {
+            format!("[{input}:v:0]")
+        };
         graph.push(format!(
             "color=c=black:s={width}x{height}:r={fps:.6}:d={duration:.6}[{base}]"
         ));
         graph.push(format!(
-            "[{input}:v:0]trim=start={start:.6}:duration={duration:.6},setpts=PTS-STARTPTS,fps={fps:.6},scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,crop={crop_width}:{crop_height}:{crop_x}:{crop_y},scale={scaled_width}:{scaled_height},format=rgba,colorchannelmixer=aa={opacity:.4}[{content}]"
+            "{source}trim=start={start:.6}:duration={duration:.6},setpts=PTS-STARTPTS,fps={fps:.6},scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,crop={crop_width}:{crop_height}:{crop_x}:{crop_y},scale={scaled_width}:{scaled_height},format=rgba,colorchannelmixer=aa={opacity:.4}[{content}]"
         ));
         graph.push(format!(
             "[{base}][{content}]overlay=x={x:.2}:y={y:.2}:shortest=1,format=yuv420p,setsar=1[{label}]"
@@ -110,12 +123,17 @@ pub(super) fn build_export_graph(
         project.duration_seconds()
     ));
     video_label = String::from("screenpadded");
-    if let Some(plan) = project
-        .auto_zoom
+    if let Some(plan) = timeline_auto_zoom
         .as_ref()
         .filter(|plan| !plan.segments.is_empty())
     {
         let (zoom, x, y, _, _) = auto_zoom_expressions(plan, fps);
+        let visible = recording_ranges_expression(
+            &recording_ranges,
+            &format!("(on/{:.9})", fps.max(1.0)),
+            1.0,
+        );
+        let zoom = format!("if({visible},{zoom},1)");
         graph.push(format!(
             "[{video_label}]zoompan=z='{zoom}':x='{x}':y='{y}':d=1:s={width}x{height}:fps={fps:.6}[screenzoomed]"
         ));
@@ -124,12 +142,132 @@ pub(super) fn build_export_graph(
     if project.pointer_overlay {
         append_pointer_overlays(
             project,
+            &timeline_interactions,
+            timeline_auto_zoom.as_ref(),
+            &recording_ranges,
             fps,
             generated_assets,
             &mut inputs,
             &mut graph,
             &mut video_label,
         )?;
+    }
+    for (sequence, clip) in project
+        .tracks
+        .iter()
+        .filter(|track| matches!(track.kind, TrackKind::Media | TrackKind::Stickers))
+        .flat_map(|track| &track.clips)
+        .enumerate()
+    {
+        let Some(asset) = project
+            .assets
+            .iter()
+            .find(|asset| asset.id == clip.asset_id)
+        else {
+            continue;
+        };
+        if !matches!(asset.kind, AssetKind::Video | AssetKind::Image) {
+            continue;
+        }
+        let input = input_for(&clip.asset_id, assets, &mut inputs, &mut indices)?;
+        let start = clip.source_start_ticks as f64 / timebase;
+        let timeline = clip.timeline_start_ticks as f64 / timebase;
+        let duration = clip.duration_ticks as f64 / timebase;
+        let visual = clip.visual;
+        let scale = f64::from(visual.scale_milli) / 1_000.0;
+        let target_width = (f64::from(width) * scale).round().max(2.0) as u64 & !1;
+        let target_height = (f64::from(height) * scale).round().max(2.0) as u64 & !1;
+        let crop_width =
+            f64::from(10_000u16.saturating_sub(visual.crop_left + visual.crop_right)) / 10_000.0;
+        let crop_height =
+            f64::from(10_000u16.saturating_sub(visual.crop_top + visual.crop_bottom)) / 10_000.0;
+        let crop_x = f64::from(visual.crop_left) / 10_000.0;
+        let crop_y = f64::from(visual.crop_top) / 10_000.0;
+        let x_offset = f64::from(width) * f64::from(visual.position_x_milli) / 1_000.0;
+        let y_offset = f64::from(height) * f64::from(visual.position_y_milli) / 1_000.0;
+        let opacity = f64::from(visual.opacity_milli) / 1_000.0;
+        let is_element = project.tracks.iter().any(|track| {
+            track.kind == TrackKind::Stickers && track.clips.iter().any(|item| item.id == clip.id)
+        });
+        let animation_duration =
+            visual.animation_duration_ticks.min(clip.duration_ticks) as f64 / timebase;
+        let end = timeline + duration;
+        let mut animation_filters = String::new();
+        let mut animated_y = format!("(main_h-overlay_h)/2+{y_offset:.3}");
+        if is_element && animation_duration > 0.0 {
+            if visual.entrance_animation == kelios_project::ElementAnimation::Fade {
+                animation_filters.push_str(&format!(
+                    ",fade=t=in:st={timeline:.6}:d={animation_duration:.6}:alpha=1"
+                ));
+            }
+            if visual.exit_animation == kelios_project::ElementAnimation::Fade {
+                animation_filters.push_str(&format!(
+                    ",fade=t=out:st={:.6}:d={animation_duration:.6}:alpha=1",
+                    end - animation_duration
+                ));
+            }
+            if visual.entrance_animation == kelios_project::ElementAnimation::SlideUp {
+                animated_y = format!(
+                    r"({animated_y})+if(lt(t\,{:.6})\,main_h*0.12*(1-(t-{timeline:.6})/{animation_duration:.6})\,0)",
+                    timeline + animation_duration
+                );
+            }
+            if visual.exit_animation == kelios_project::ElementAnimation::SlideUp {
+                animated_y = format!(
+                    r"({animated_y})+if(gt(t\,{:.6})\,main_h*0.12*(1-(({end:.6}-t)/{animation_duration:.6}))\,0)",
+                    end - animation_duration
+                );
+            }
+            let scale_animation = visual.entrance_animation
+                == kelios_project::ElementAnimation::Scale
+                || visual.exit_animation == kelios_project::ElementAnimation::Scale;
+            if scale_animation {
+                let entrance = if visual.entrance_animation
+                    == kelios_project::ElementAnimation::Scale
+                {
+                    format!(
+                        r"if(lt(t\,{:.6})\,0.75+0.25*(t-{timeline:.6})/{animation_duration:.6}\,1)",
+                        timeline + animation_duration
+                    )
+                } else {
+                    String::from("1")
+                };
+                let exit = if visual.exit_animation == kelios_project::ElementAnimation::Scale {
+                    format!(
+                        r"if(gt(t\,{:.6})\,0.75+0.25*({end:.6}-t)/{animation_duration:.6}\,1)",
+                        end - animation_duration
+                    )
+                } else {
+                    String::from("1")
+                };
+                animation_filters.push_str(&format!(
+                    ",scale=w='iw*({entrance})*({exit})':h='ih*({entrance})*({exit})':eval=frame"
+                ));
+            }
+        }
+        let rotation = if is_element && visual.rotation_milli_degrees != 0 {
+            format!(
+                ",rotate={:.6}*PI/180:ow=rotw(iw):oh=roth(ih):c=none",
+                f64::from(visual.rotation_milli_degrees) / 1_000.0
+            )
+        } else {
+            String::new()
+        };
+        let source = format!("media{sequence}");
+        let next = format!("mediaout{sequence}");
+        let source_prelude = if asset.kind == AssetKind::Image {
+            format!("[{input}:v:0]loop=loop=-1:size=1:start=0,")
+        } else {
+            format!("[{input}:v:0]")
+        };
+        graph.push(format!(
+            "{source_prelude}trim=start={start:.6}:duration={duration:.6},setpts=PTS-STARTPTS+{timeline:.6}/TB,crop=w='iw*{crop_width:.6}':h='ih*{crop_height:.6}':x='iw*{crop_x:.6}':y='ih*{crop_y:.6}',scale={target_width}:{target_height}:force_original_aspect_ratio=decrease,format=rgba,colorchannelmixer=aa={opacity:.4}{animation_filters}{rotation}[{source}]"
+        ));
+        graph.push(format!(
+            "[{video_label}][{source}]overlay=x='(main_w-overlay_w)/2+{x_offset:.3}':y='{animated_y}':enable='between(t,{timeline:.6},{:.6})':eof_action=pass[{next}]",
+            timeline + duration
+        ));
+        video_label = next;
     }
     for (sequence, clip) in project
         .tracks
@@ -195,6 +333,7 @@ pub(super) fn build_export_graph(
             matches!(
                 track.kind,
                 TrackKind::Microphone
+                    | TrackKind::Audio
                     | TrackKind::SystemAudio
                     | TrackKind::SoundEffects
                     | TrackKind::GeneratedVoice
@@ -219,8 +358,20 @@ pub(super) fn build_export_graph(
         let delay = clip.timeline_start_ticks.saturating_mul(1_000)
             / project.timebase.ticks_per_second.max(1) as u64;
         let gain = f64::from(clip.audio.gain_milli) / 1_000.0;
+        let fade_in = clip.audio.fade_in_ticks as f64 / timebase;
+        let fade_out = clip.audio.fade_out_ticks as f64 / timebase;
+        let mut fades = String::new();
+        if fade_in > 0.0 {
+            fades.push_str(&format!(",afade=t=in:st=0:d={fade_in:.6}"));
+        }
+        if fade_out > 0.0 {
+            fades.push_str(&format!(
+                ",afade=t=out:st={:.6}:d={fade_out:.6}",
+                (duration - fade_out).max(0.0)
+            ));
+        }
         let label = format!("audio{sequence}");
-        graph.push(format!("[{input}:a:0]atrim=start={start:.6}:duration={duration:.6},asetpts=PTS-STARTPTS,volume={gain:.4},adelay={delay}:all=1[{label}]"));
+        graph.push(format!("[{input}:a:0]atrim=start={start:.6}:duration={duration:.6},asetpts=PTS-STARTPTS,volume={gain:.4}{fades},adelay={delay}:all=1[{label}]"));
         audio.push(format!("[{label}]"));
     }
     let audio_label = (!audio.is_empty()).then(|| {
@@ -290,14 +441,16 @@ fn auto_zoom_state_expressions(
 
 fn append_pointer_overlays(
     project: &ProjectManifest,
+    interactions: &[kelios_project::InteractionEvent],
+    auto_zoom: Option<&kelios_project::AutoZoomPlan>,
+    recording_ranges: &[(u64, u64)],
     fps: f64,
     generated_assets: &Path,
     inputs: &mut Vec<PathBuf>,
     graph: &mut Vec<String>,
     video_label: &mut String,
 ) -> Result<()> {
-    let cursor_events = project
-        .interactions
+    let cursor_events = interactions
         .iter()
         .filter(|event| event.kind == kelios_project::InteractionKind::CursorMove)
         .collect::<Vec<_>>();
@@ -305,15 +458,13 @@ fn append_pointer_overlays(
         return Ok(());
     }
     let time = String::from("t");
-    let (zoom, focus_x, focus_y) = project
-        .auto_zoom
-        .as_ref()
+    let (zoom, focus_x, focus_y) = auto_zoom
         .map(|plan| auto_zoom_state_expressions(plan, &time))
         .unwrap_or_else(|| (String::from("1"), String::from("0.5"), String::from("0.5")));
     // Click feedback is generated at export resolution after the screen zoom,
     // so its circular edge never passes through the screen resampler.
-    for (sequence, click) in project
-        .interactions
+    let visible = recording_ranges_expression(recording_ranges, "t", 1.0);
+    for (sequence, click) in interactions
         .iter()
         .filter(|event| event.kind == kelios_project::InteractionKind::Click)
         .enumerate()
@@ -338,7 +489,7 @@ fn append_pointer_overlays(
         let mapped_x = format!("({focus_x})+({raw_x:.6}-({focus_x}))*({zoom})");
         let mapped_y = format!("({focus_y})+({raw_y:.6}-({focus_y}))*({zoom})");
         graph.push(format!(
-            r"[{video_label}][{source}]overlay=x='main_w*({mapped_x})-48':y='main_h*({mapped_y})-48':enable='between(t\,{start:.9}\,{end:.9})':eof_action=pass[{next}]"
+            r"[{video_label}][{source}]overlay=x='main_w*({mapped_x})-48':y='main_h*({mapped_y})-48':enable='between(t\,{start:.9}\,{end:.9})*({visible})':eof_action=pass[{next}]"
         ));
         *video_label = next;
     }
@@ -364,7 +515,12 @@ fn append_pointer_overlays(
         let Some(path) = cursor_assets.get(&appearance) else {
             continue;
         };
-        let chunks = cursor_chunks(&cursor_events, appearance, project.duration_ticks);
+        let chunks = cursor_chunks(
+            &cursor_events,
+            appearance,
+            project.duration_ticks,
+            recording_ranges,
+        );
         if chunks.is_empty() {
             continue;
         }
@@ -428,6 +584,7 @@ fn cursor_chunks(
     events: &[&kelios_project::InteractionEvent],
     appearance: kelios_project::CursorAppearance,
     duration_ticks: u64,
+    recording_ranges: &[(u64, u64)],
 ) -> Vec<CursorChunk> {
     (0..events.len())
         .step_by(MAX_CURSOR_EVENTS_PER_EXPRESSION)
@@ -437,17 +594,25 @@ fn cursor_chunks(
                 .iter()
                 .enumerate()
                 .filter(|(_, event)| event.cursor == appearance)
-                .map(|(offset, event)| {
+                .flat_map(|(offset, event)| {
                     let index = start + offset;
                     let interval_end = events
                         .get(index + 1)
                         .map_or(duration_ticks, |next| next.at_ticks)
                         .max(event.at_ticks);
-                    format!(
-                        "gte(t\\,{:.9})*lt(t\\,{:.9})",
-                        ticks_seconds(event.at_ticks),
-                        ticks_seconds(interval_end)
-                    )
+                    recording_ranges
+                        .iter()
+                        .filter_map(move |(range_start, range_end)| {
+                            let visible_start = event.at_ticks.max(*range_start);
+                            let visible_end = interval_end.min(*range_end);
+                            (visible_end > visible_start).then(|| {
+                                format!(
+                                    "gte(t\\,{:.9})*lt(t\\,{:.9})",
+                                    ticks_seconds(visible_start),
+                                    ticks_seconds(visible_end)
+                                )
+                            })
+                        })
                 })
                 .collect::<Vec<_>>();
             (!intervals.is_empty()).then_some(CursorChunk {
@@ -459,6 +624,21 @@ fn cursor_chunks(
             })
         })
         .collect()
+}
+
+fn recording_ranges_expression(ranges: &[(u64, u64)], time: &str, time_scale: f64) -> String {
+    if ranges.is_empty() {
+        return String::from("0");
+    }
+    ranges
+        .iter()
+        .map(|(start, end)| {
+            let start = ticks_seconds(*start) * time_scale;
+            let end = ticks_seconds(*end) * time_scale;
+            format!("gte({time}\\,{start:.9})*lt({time}\\,{end:.9})")
+        })
+        .collect::<Vec<_>>()
+        .join("+")
 }
 
 fn cursor_hotspot(appearance: kelios_project::CursorAppearance) -> (u8, u8) {
@@ -626,15 +806,16 @@ mod tests {
     fn auto_zoom_is_composited_before_camera_overlays() {
         let mut project = ProjectManifest::new("zoom-graph", 3.0, 30);
         project.add_recording_track(TrackKind::Screen, "screen.mp4");
+        project.interactions = vec![kelios_project::InteractionEvent {
+            at_ticks: 1_000_000,
+            kind: kelios_project::InteractionKind::Click,
+            x: 7_500,
+            y: 2_500,
+            cursor: kelios_project::CursorAppearance::Arrow,
+        }];
         project.auto_zoom = kelios_project::AutoZoomPlan::generate(
             kelios_project::AutoZoomSettings::default(),
-            &[kelios_project::InteractionEvent {
-                at_ticks: 1_000_000,
-                kind: kelios_project::InteractionKind::Click,
-                x: 7_500,
-                y: 2_500,
-                cursor: kelios_project::CursorAppearance::Arrow,
-            }],
+            &project.interactions,
             project.duration_ticks,
         );
         let assets = HashMap::from([(String::from("asset-screen"), PathBuf::from("screen.mp4"))]);
@@ -651,5 +832,66 @@ mod tests {
         .unwrap();
         assert!(graph.contains("[screenpadded]zoompan="));
         assert!(graph.contains("[screenzoomed]"));
+    }
+
+    #[test]
+    fn recording_overlays_are_bounded_to_original_screen_clips() {
+        let mut project = ProjectManifest::new("overlay-ownership", 3.0, 30);
+        project.add_recording_track(TrackKind::Screen, "screen.mp4");
+        project.interactions = vec![
+            kelios_project::InteractionEvent {
+                at_ticks: 500_000,
+                kind: kelios_project::InteractionKind::CursorMove,
+                x: 2_000,
+                y: 3_000,
+                cursor: kelios_project::CursorAppearance::Arrow,
+            },
+            kelios_project::InteractionEvent {
+                at_ticks: 1_000_000,
+                kind: kelios_project::InteractionKind::Click,
+                x: 4_000,
+                y: 5_000,
+                cursor: kelios_project::CursorAppearance::Arrow,
+            },
+        ];
+        project.pointer_overlay = true;
+        project.auto_zoom = kelios_project::AutoZoomPlan::generate(
+            kelios_project::AutoZoomSettings::default(),
+            &project.interactions,
+            project.duration_ticks,
+        );
+        project.assets.push(kelios_project::ProjectAsset {
+            id: String::from("asset-slide"),
+            kind: AssetKind::Image,
+            display_name: Some(String::from("slide.png")),
+            is_element: false,
+            generated: false,
+            relative_path: String::from("slide.png"),
+            duration_ticks: 2_000_000,
+            waveform: None,
+        });
+        project
+            .apply_edit(kelios_project::EditOperation::AppendAssetToVideoTrack {
+                asset_id: String::from("asset-slide"),
+            })
+            .unwrap();
+        let assets = HashMap::from([
+            (String::from("asset-screen"), PathBuf::from("screen.mp4")),
+            (String::from("asset-slide"), PathBuf::from("slide.png")),
+        ]);
+        let temporary = std::env::temp_dir().join("kelios-overlay-ownership-test");
+        let (_, graph, _, _) = build_export_graph(ExportGraphContext {
+            project: &project,
+            assets: &assets,
+            size: (320, 180),
+            fps: 30.0,
+            generated_assets: &temporary,
+            cancel: &AtomicBool::new(false),
+            progress_milli: &AtomicU64::new(0),
+        })
+        .unwrap();
+
+        assert!(graph.contains("lt(t\\,3.000000000)"));
+        assert!(!graph.contains("lt(t\\,5.000000000)"));
     }
 }

@@ -308,6 +308,251 @@ mod tests {
     }
 
     #[test]
+    fn exports_imported_video_and_faded_audio_tracks() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("kelios-import-export-{unique}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let screen = root.join("screen.mp4");
+        let imported = root.join("imported.mp4");
+        let output = root.join("output.mp4");
+        assert!(
+            ffmpeg_command()
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=black:s=320x180:r=30:d=1",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p"
+                ])
+                .arg(&screen)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            ffmpeg_command()
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=red:s=160x90:r=30:d=1",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=880:duration=1",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "aac",
+                    "-shortest"
+                ])
+                .arg(&imported)
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        let mut project = ProjectManifest::new("import-export-test", 1.0, 30);
+        project.add_recording_track(TrackKind::Screen, "screen.mp4");
+        project.assets.push(kelios_project::ProjectAsset {
+            id: String::from("asset-import-video"),
+            kind: kelios_project::AssetKind::Video,
+            display_name: Some(String::from("imported.mp4")),
+            is_element: false,
+            generated: false,
+            relative_path: String::from("imported.mp4"),
+            duration_ticks: 1_000_000,
+            waveform: None,
+        });
+        project.assets.push(kelios_project::ProjectAsset {
+            id: String::from("asset-import-audio"),
+            kind: kelios_project::AssetKind::Audio,
+            display_name: Some(String::from("imported.mp4")),
+            is_element: false,
+            generated: false,
+            relative_path: String::from("imported.mp4"),
+            duration_ticks: 1_000_000,
+            waveform: None,
+        });
+        project
+            .apply_edit(kelios_project::EditOperation::AddAssetToTimeline {
+                asset_id: String::from("asset-import-video"),
+                timeline_start_ticks: 0,
+                as_element: false,
+            })
+            .unwrap();
+        project
+            .apply_edit(kelios_project::EditOperation::AddAssetToTimeline {
+                asset_id: String::from("asset-import-audio"),
+                timeline_start_ticks: 0,
+                as_element: false,
+            })
+            .unwrap();
+        let audio_clip = project
+            .tracks
+            .iter()
+            .find(|track| track.kind == TrackKind::Audio)
+            .unwrap()
+            .clips[0]
+            .id
+            .clone();
+        project
+            .apply_edit(kelios_project::EditOperation::SetAudioFades {
+                clip_id: audio_clip,
+                fade_in_ticks: 200_000,
+                fade_out_ticks: 200_000,
+            })
+            .unwrap();
+        export_editor_project(
+            EditorExportRequest {
+                project,
+                assets: vec![
+                    (String::from("asset-screen"), screen),
+                    (String::from("asset-import-video"), imported.clone()),
+                    (String::from("asset-import-audio"), imported),
+                ],
+                destination: output.clone(),
+                quality: EditorExportQuality::Original,
+            },
+            EditorExportControl {
+                cancel: Arc::new(AtomicBool::new(false)),
+                progress_milli: Arc::new(AtomicU64::new(0)),
+            },
+        )
+        .unwrap();
+        let probe = probe_media(&output).unwrap();
+        assert!(probe.has_audio);
+        assert!((probe.duration_s - 1.0).abs() < 0.1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn exports_animated_elements() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("kelios-elements-export-{unique}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let screen = root.join("screen.mp4");
+        let element = root.join("element.png");
+        let output = root.join("output.mp4");
+        assert!(
+            ffmpeg_command()
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=s=320x180:r=30:d=2",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                ])
+                .arg(&screen)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            ffmpeg_command()
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=yellow:s=80x80:d=0.1",
+                    "-frames:v",
+                    "1",
+                ])
+                .arg(&element)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut project = ProjectManifest::new("elements-export-test", 2.0, 30);
+        project.add_recording_track(TrackKind::Screen, "screen.mp4");
+        project
+            .apply_edit(kelios_project::EditOperation::Split {
+                clip_id: String::from("clip-screen"),
+                timeline_ticks: 1_000_000,
+            })
+            .unwrap();
+        project.assets.push(kelios_project::ProjectAsset {
+            id: String::from("asset-element"),
+            kind: kelios_project::AssetKind::Image,
+            display_name: Some(String::from("Star")),
+            is_element: true,
+            generated: true,
+            relative_path: String::from("element.png"),
+            duration_ticks: 1_000_000,
+            waveform: None,
+        });
+        project
+            .apply_edit(kelios_project::EditOperation::AddAssetToTimeline {
+                asset_id: String::from("asset-element"),
+                timeline_start_ticks: 500_000,
+                as_element: true,
+            })
+            .unwrap();
+        let element_clip = project
+            .tracks
+            .iter()
+            .find(|track| track.kind == TrackKind::Stickers)
+            .unwrap()
+            .clips[0]
+            .id
+            .clone();
+        project
+            .apply_edit(kelios_project::EditOperation::SetElementVisual {
+                clip_id: element_clip,
+                position_x_milli: 200,
+                position_y_milli: -100,
+                scale_milli: 500,
+                opacity_milli: 900,
+                rotation_milli_degrees: 15_000,
+                entrance_animation: kelios_project::ElementAnimation::Scale,
+                exit_animation: kelios_project::ElementAnimation::Fade,
+                animation_duration_ticks: 200_000,
+            })
+            .unwrap();
+        export_editor_project(
+            EditorExportRequest {
+                project,
+                assets: vec![
+                    (String::from("asset-screen"), screen),
+                    (String::from("asset-element"), element),
+                ],
+                destination: output.clone(),
+                quality: EditorExportQuality::Original,
+            },
+            EditorExportControl {
+                cancel: Arc::new(AtomicBool::new(false)),
+                progress_milli: Arc::new(AtomicU64::new(0)),
+            },
+        )
+        .unwrap();
+        let probe = probe_media(&output).unwrap();
+        assert!((probe.duration_s - 2.0).abs() < 0.1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn exports_a_composited_circle_camera() {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

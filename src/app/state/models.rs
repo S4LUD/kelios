@@ -224,6 +224,65 @@ pub(super) struct CameraBackgroundArgs {
     pub(super) color: Option<String>,
 }
 
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TeleprompterDocument {
+    pub(super) script: String,
+    pub(super) speed: f64,
+    pub(super) font_size: u32,
+    pub(super) line_height: f64,
+    pub(super) opacity: u32,
+    pub(super) alignment: String,
+    pub(super) mirrored: bool,
+}
+
+impl Default for TeleprompterDocument {
+    fn default() -> Self {
+        Self {
+            script: String::new(),
+            speed: 48.0,
+            font_size: 42,
+            line_height: 1.5,
+            opacity: 82,
+            alignment: String::from("left"),
+            mirrored: false,
+        }
+    }
+}
+
+#[derive(Clone, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TeleprompterSnapshot {
+    pub(super) document: TeleprompterDocument,
+    pub(super) visible: bool,
+    pub(super) playing: bool,
+    pub(super) revision: u64,
+    pub(super) reset_revision: u64,
+}
+
+#[derive(Deserialize)]
+pub(super) struct TeleprompterResp {
+    pub(super) ok: bool,
+    pub(super) data: Option<TeleprompterSnapshot>,
+    pub(super) error: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(super) struct TeleprompterSaveArgs {
+    pub(super) document: TeleprompterDocument,
+}
+
+#[derive(Serialize)]
+pub(super) struct TeleprompterPlayingArgs {
+    pub(super) playing: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TeleprompterStateArgs {
+    pub(super) after_revision: Option<u64>,
+}
+
 fn default_camera_background_color() -> String {
     String::from("#4d4291")
 }
@@ -469,6 +528,24 @@ pub(super) struct EditorEditArgs {
 }
 
 #[derive(Serialize)]
+pub(super) struct EditorImportAssetsArgs {
+    pub(super) kind: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct EditorCreateElementArgs {
+    pub(super) kind: String,
+    pub(super) timeline_start_ticks: u64,
+}
+
+#[derive(Serialize)]
+pub(super) struct EditorHistoryRestoreArgs {
+    pub(super) undo: bool,
+    pub(super) steps: usize,
+}
+
+#[derive(Serialize)]
 pub(super) struct WorkspaceArgs {
     pub(super) editor: bool,
     pub(super) reduced_motion: bool,
@@ -504,6 +581,8 @@ pub(super) struct EditorPreviewAudio {
     pub(super) source_start: f64,
     pub(super) volume: f64,
     pub(super) muted: bool,
+    pub(super) fade_in: f64,
+    pub(super) fade_out: f64,
 }
 
 #[derive(Clone, PartialEq)]
@@ -523,15 +602,24 @@ pub(super) struct EditorPreviewVideo {
     pub(super) has_next: bool,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum TimelineClipDragKind {
+    Move,
+    TrimStart,
+    TrimEnd,
+}
+
 #[derive(Clone, PartialEq)]
 pub(super) struct TimelineClipDrag {
     pub(super) clip_id: String,
     pub(super) element_id: String,
     pub(super) pointer_id: i32,
     pub(super) pointer_start_x: f64,
+    pub(super) kind: TimelineClipDragKind,
     pub(super) original_start_ticks: u64,
     pub(super) proposed_start_ticks: u64,
-    pub(super) duration_ticks: u64,
+    pub(super) original_duration_ticks: u64,
+    pub(super) proposed_duration_ticks: u64,
     pub(super) ripple: bool,
     pub(super) committing: bool,
 }

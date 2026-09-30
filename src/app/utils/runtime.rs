@@ -22,6 +22,10 @@ static OVERLAYS_CSS: Asset = asset!(
     "/assets/overlays.css",
     AssetOptions::css().with_static_head(true)
 );
+static TELEPROMPTER_CSS: Asset = asset!(
+    "/assets/teleprompter.css",
+    AssetOptions::css().with_static_head(true)
+);
 
 /// Installs every style layer in a stable cascade order for both the main
 /// workspace and auxiliary Tauri windows.
@@ -34,6 +38,7 @@ pub(super) fn Stylesheets() -> Element {
         link { rel: "stylesheet", href: EDITOR_CSS }
         link { rel: "stylesheet", href: PROJECT_PICKER_CSS }
         link { rel: "stylesheet", href: OVERLAYS_CSS }
+        link { rel: "stylesheet", href: TELEPROMPTER_CSS }
     }
 }
 

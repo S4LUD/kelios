@@ -75,6 +75,8 @@ mod recorder_screen;
 mod settings_screen;
 #[path = "screens/source_picker.rs"]
 mod source_picker;
+#[path = "screens/teleprompter.rs"]
+mod teleprompter;
 #[path = "screens/area_selection.rs"]
 mod area_selection;
 
@@ -127,6 +129,7 @@ use runtime::{
 use settings_screen::SettingsScreen;
 use settings_select::SettingsSelect;
 use source_picker::SourcePicker;
+use teleprompter::{TeleprompterOverlay, TeleprompterScreen};
 use area_selection::AreaSelectionOverlay;
 use window_chrome::WindowChrome;
 use workspace_switcher::{

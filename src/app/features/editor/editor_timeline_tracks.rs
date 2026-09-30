@@ -22,12 +22,20 @@ pub(super) fn TimelineTracks(
     duration_seconds: f64,
     frame_rate_numerator: u32,
     frame_rate_denominator: u32,
-    on_notice: EventHandler<String>,
+    snapping_enabled: bool,
+    hidden_tracks: Vec<String>,
 ) -> Element {
     rsx! {
-        for track in project.tracks.iter() {
+        for track in project.tracks.iter().filter(|track| !hidden_tracks.contains(&track.id)) {
             div { class: "timeline-track-row", key: "{track.id}",
-                if matches!(track.kind, TrackKind::Microphone | TrackKind::SystemAudio) {
+                if matches!(
+                    track.kind,
+                    TrackKind::Audio
+                        | TrackKind::Microphone
+                        | TrackKind::SystemAudio
+                        | TrackKind::SoundEffects
+                        | TrackKind::GeneratedVoice
+                ) {
                     button {
                         class: if track.muted {
                             "timeline-track-label timeline-track-mute muted"
@@ -67,6 +75,7 @@ pub(super) fn TimelineTracks(
                     }
                 }
                 div { class: "timeline-lane",
+                    onclick: move |_| on_select.call(String::new()),
                     span {
                         class: "timeline-playhead-segment",
                         aria_hidden: "true"
@@ -75,9 +84,8 @@ pub(super) fn TimelineTracks(
                         {
                             let asset = project.assets.iter()
                                 .find(|asset| asset.id == clip.asset_id);
-                            let ripple_drag = asset.is_some_and(|asset| {
-                                matches!(asset.kind, AssetKind::Video | AssetKind::Image)
-                            });
+                            let ripple_drag = track.kind == TrackKind::Screen;
+                            let resizable_element = track.kind == TrackKind::Stickers;
                             let has_cut_before = ripple_drag && track.clips.iter().any(|other| {
                                 other.id != clip.id
                                     && other.timeline_start_ticks.saturating_add(other.duration_ticks)
@@ -99,10 +107,15 @@ pub(super) fn TimelineTracks(
                                         .map(|drag| drag.proposed_start_ticks)
                                 })
                                 .unwrap_or(clip.timeline_start_ticks);
+                            let displayed_duration = drag_snapshot
+                                .as_ref()
+                                .filter(|drag| drag.clip_id == clip.id)
+                                .map(|drag| drag.proposed_duration_ticks)
+                                .unwrap_or(clip.duration_ticks);
                             let left = displayed_start as f64 * 100.0 / duration as f64;
-                            let width = clip.duration_ticks as f64 * 100.0 / duration as f64;
+                            let width = displayed_duration as f64 * 100.0 / duration as f64;
                             let asset_name = asset
-                                .map(|asset| asset.relative_path.as_str())
+                                .and_then(|asset| asset.display_name.as_deref().or(Some(asset.relative_path.as_str())))
                                 .unwrap_or("Missing asset");
                             let clip_label = if track.kind == TrackKind::Annotations {
                                 "Annotations"
@@ -126,6 +139,10 @@ pub(super) fn TimelineTracks(
                             let clip_duration_ticks = clip.duration_ticks;
                             let element_id = timeline_clip_element_id(&clip.id);
                             let pointer_element_id = element_id.clone();
+                            let trim_start_element_id = element_id.clone();
+                            let trim_end_element_id = element_id.clone();
+                            let trim_start_clip_id = clip.id.clone();
+                            let trim_end_clip_id = clip.id.clone();
                             let selected = selected_clip == clip.id;
                             let dragging = directly_dragged;
                             let select_on_drag = on_select;
@@ -147,12 +164,16 @@ pub(super) fn TimelineTracks(
                                     title: format!("{} · {asset_name}", track.name),
                                     aria_pressed: selected,
                                     draggable: false,
-                                    onclick: move |_| select_on_click.call(click_clip_id.clone()),
+                                    onclick: move |event| {
+                                        event.stop_propagation();
+                                        select_on_click.call(click_clip_id.clone());
+                                    },
                                     onpointerdown: move |event| {
                                         if busy() {
                                             return;
                                         }
                                         event.prevent_default();
+                                        event.stop_propagation();
                                         select_on_drag.call(drag_clip_id.clone());
                                         if let Some(element) = web_sys::window()
                                             .and_then(|window| window.document())
@@ -166,9 +187,11 @@ pub(super) fn TimelineTracks(
                                             element_id: pointer_element_id.clone(),
                                             pointer_id: event.data().pointer_id(),
                                             pointer_start_x: event.data().client_coordinates().x,
+                                            kind: TimelineClipDragKind::Move,
                                             original_start_ticks: clip_start_ticks,
                                             proposed_start_ticks: clip_start_ticks,
-                                            duration_ticks: clip_duration_ticks,
+                                            original_duration_ticks: clip_duration_ticks,
+                                            proposed_duration_ticks: clip_duration_ticks,
                                             ripple: ripple_drag,
                                             committing: false,
                                         }));
@@ -190,25 +213,62 @@ pub(super) fn TimelineTracks(
                                             - drag.pointer_start_x)
                                             / ruler_width
                                             * duration as f64;
-                                        let raw_ticks = (drag.original_start_ticks as f64
-                                            + delta_ticks)
-                                            .clamp(
-                                                0.0,
-                                                duration.saturating_sub(drag.duration_ticks) as f64,
+                                        let snap_ticks = |raw_ticks: f64| {
+                                            if !snapping_enabled {
+                                                return raw_ticks.round().clamp(0.0, duration as f64) as u64;
+                                            }
+                                            let snapped_seconds = snap_timeline_seconds(
+                                                raw_ticks / f64::from(ticks_per_second.max(1)),
+                                                duration_seconds,
+                                                frame_rate_numerator,
+                                                frame_rate_denominator,
                                             );
-                                        let snapped_seconds = snap_timeline_seconds(
-                                            raw_ticks / f64::from(ticks_per_second.max(1)),
-                                            duration_seconds,
-                                            frame_rate_numerator,
-                                            frame_rate_denominator,
-                                        );
-                                        drag.proposed_start_ticks = (snapped_seconds
-                                            * f64::from(ticks_per_second.max(1)))
-                                            .round()
-                                            .clamp(
-                                                0.0,
-                                                duration.saturating_sub(drag.duration_ticks) as f64,
-                                            ) as u64;
+                                            (snapped_seconds * f64::from(ticks_per_second.max(1)))
+                                                .round() as u64
+                                        };
+                                        let minimum_ticks = ((u64::from(ticks_per_second.max(1))
+                                            * u64::from(frame_rate_denominator.max(1)))
+                                            / u64::from(frame_rate_numerator.max(1)))
+                                            .max(1);
+                                        match drag.kind {
+                                            TimelineClipDragKind::Move => {
+                                                let maximum = duration
+                                                    .saturating_sub(drag.original_duration_ticks);
+                                                let raw = (drag.original_start_ticks as f64
+                                                    + delta_ticks)
+                                                    .clamp(0.0, maximum as f64);
+                                                drag.proposed_start_ticks = snap_ticks(raw).min(maximum);
+                                                drag.proposed_duration_ticks =
+                                                    drag.original_duration_ticks;
+                                            }
+                                            TimelineClipDragKind::TrimStart => {
+                                                let original_end = drag.original_start_ticks
+                                                    .saturating_add(drag.original_duration_ticks);
+                                                let maximum = original_end.saturating_sub(minimum_ticks);
+                                                let raw = (drag.original_start_ticks as f64
+                                                    + delta_ticks)
+                                                    .clamp(0.0, maximum as f64);
+                                                drag.proposed_start_ticks = snap_ticks(raw).min(maximum);
+                                                drag.proposed_duration_ticks = original_end
+                                                    .saturating_sub(drag.proposed_start_ticks)
+                                                    .max(minimum_ticks);
+                                            }
+                                            TimelineClipDragKind::TrimEnd => {
+                                                let minimum_end = drag.original_start_ticks
+                                                    .saturating_add(minimum_ticks)
+                                                    .min(duration);
+                                                let original_end = drag.original_start_ticks
+                                                    .saturating_add(drag.original_duration_ticks);
+                                                let raw = (original_end as f64 + delta_ticks)
+                                                    .clamp(minimum_end as f64, duration as f64);
+                                                let proposed_end = snap_ticks(raw)
+                                                    .clamp(minimum_end, duration);
+                                                drag.proposed_start_ticks = drag.original_start_ticks;
+                                                drag.proposed_duration_ticks = proposed_end
+                                                    .saturating_sub(drag.original_start_ticks)
+                                                    .max(minimum_ticks);
+                                            }
+                                        }
                                         dragging_clip.set(Some(drag));
                                     },
                                     onpointerup: move |_| finish_timeline_clip_drag(
@@ -223,16 +283,21 @@ pub(super) fn TimelineTracks(
                                         dragging_clip, true, session, busy, error,
                                         can_undo, can_redo,
                                     ),
-                                    if let Some(thumbnail_source) = thumbnail_source.as_ref() {
-                                        span { class: "timeline-clip-frames",
-                                            for frame_index in 0..6 {
-                                                img {
-                                                    key: "{clip.id}-frame-{frame_index}",
-                                                    src: thumbnail_source.clone(),
-                                                    alt: ""
+                                    if resizable_element {
+                                        span { class: "timeline-element-label",
+                                            Image { size: 13, stroke_width: 2 }
+                                            span { "{clip_label}" }
+                                        }
+                                    } else if let Some(thumbnail_source) = thumbnail_source.as_ref() {
+                                            span { class: "timeline-clip-frames",
+                                                for frame_index in 0..6 {
+                                                    img {
+                                                        key: "{clip.id}-frame-{frame_index}",
+                                                        src: thumbnail_source.clone(),
+                                                        alt: ""
+                                                    }
                                                 }
                                             }
-                                        }
                                     } else if !waveform_path.is_empty() {
                                         svg {
                                             class: "timeline-waveform",
@@ -241,28 +306,91 @@ pub(super) fn TimelineTracks(
                                             path { d: "{waveform_path}" }
                                         }
                                     }
-                                    if !has_thumbnail && waveform_path.is_empty() {
+                                    if !resizable_element && !has_thumbnail && waveform_path.is_empty() {
                                         span { class: "timeline-clip-name", "{clip_label}" }
+                                    }
+                                    if resizable_element && selected {
+                                        span {
+                                            class: "timeline-clip-resize-handle start",
+                                            title: "Adjust element start",
+                                            aria_hidden: "true",
+                                            onpointerdown: move |event| {
+                                                if busy() { return; }
+                                                event.prevent_default();
+                                                event.stop_propagation();
+                                                if let Some(element) = web_sys::window()
+                                                    .and_then(|window| window.document())
+                                                    .and_then(|document| document.get_element_by_id(&trim_start_element_id))
+                                                    .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
+                                                {
+                                                    let _ = element.set_pointer_capture(event.data().pointer_id());
+                                                }
+                                                dragging_clip.set(Some(TimelineClipDrag {
+                                                    clip_id: trim_start_clip_id.clone(),
+                                                    element_id: trim_start_element_id.clone(),
+                                                    pointer_id: event.data().pointer_id(),
+                                                    pointer_start_x: event.data().client_coordinates().x,
+                                                    kind: TimelineClipDragKind::TrimStart,
+                                                    original_start_ticks: clip_start_ticks,
+                                                    proposed_start_ticks: clip_start_ticks,
+                                                    original_duration_ticks: clip_duration_ticks,
+                                                    proposed_duration_ticks: clip_duration_ticks,
+                                                    ripple: false,
+                                                    committing: false,
+                                                }));
+                                            }
+                                        }
+                                        span {
+                                            class: "timeline-clip-resize-handle end",
+                                            title: "Adjust element end",
+                                            aria_hidden: "true",
+                                            onpointerdown: move |event| {
+                                                if busy() { return; }
+                                                event.prevent_default();
+                                                event.stop_propagation();
+                                                if let Some(element) = web_sys::window()
+                                                    .and_then(|window| window.document())
+                                                    .and_then(|document| document.get_element_by_id(&trim_end_element_id))
+                                                    .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
+                                                {
+                                                    let _ = element.set_pointer_capture(event.data().pointer_id());
+                                                }
+                                                dragging_clip.set(Some(TimelineClipDrag {
+                                                    clip_id: trim_end_clip_id.clone(),
+                                                    element_id: trim_end_element_id.clone(),
+                                                    pointer_id: event.data().pointer_id(),
+                                                    pointer_start_x: event.data().client_coordinates().x,
+                                                    kind: TimelineClipDragKind::TrimEnd,
+                                                    original_start_ticks: clip_start_ticks,
+                                                    proposed_start_ticks: clip_start_ticks,
+                                                    original_duration_ticks: clip_duration_ticks,
+                                                    proposed_duration_ticks: clip_duration_ticks,
+                                                    ripple: false,
+                                                    committing: false,
+                                                }));
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-                button {
-                    class: "timeline-add-button",
-                    title: format!("Add to {} — Work in progress", track.name),
-                    aria_label: format!("Add to {} — Work in progress", track.name),
-                    onclick: {
-                        let track_name = track.name.clone();
-                        let on_notice = on_notice;
-                        move |_| on_notice.call(format!(
-                            "Adding media to {track_name} is a work in progress and is not available yet."
-                        ))
-                    },
-                    span { class: "timeline-add-icon",
-                        Plus { size: 17, stroke_width: 2 }
+                if track.kind == TrackKind::Screen {
+                    button {
+                        class: "timeline-add-button",
+                        title: "Import and append media to the video track",
+                        aria_label: "Import and append media to the video track",
+                        disabled: busy(),
+                        onclick: move |_| submit_editor_asset_import(
+                            "video_track", session, busy, error, can_undo, can_redo,
+                        ),
+                        span { class: "timeline-add-icon",
+                            Plus { size: 17, stroke_width: 2 }
+                        }
                     }
+                } else {
+                    div { class: "timeline-add-spacer", aria_hidden: "true" }
                 }
             }
         }

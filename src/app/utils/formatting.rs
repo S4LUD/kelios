@@ -84,7 +84,9 @@ pub(super) fn snap_timeline_seconds(
 pub(super) fn timeline_track_class(kind: TrackKind) -> &'static str {
     match kind {
         TrackKind::Screen => "screen",
+        TrackKind::Media => "media",
         TrackKind::Camera => "camera",
+        TrackKind::Audio => "audio",
         TrackKind::Microphone => "microphone",
         TrackKind::SystemAudio => "system-audio",
         TrackKind::Captions => "captions",

@@ -60,10 +60,38 @@ pub fn decode_manifest(
     let value: serde_json::Value = serde_json::from_slice(bytes)?;
     if value.get("schema_version").is_some() {
         let mut manifest: ProjectManifest = serde_json::from_value(value)?;
-        // Versions 2 through 6 use serde defaults for newer non-destructive
+        let element_asset_ids = manifest
+            .tracks
+            .iter()
+            .filter(|track| track.kind == TrackKind::Stickers)
+            .flat_map(|track| track.clips.iter().map(|clip| clip.asset_id.as_str()))
+            .collect::<std::collections::HashSet<_>>();
+        for asset in &mut manifest.assets {
+            let generated_shape = asset.kind == AssetKind::Image
+                && asset
+                    .relative_path
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|name| name.starts_with("element-"));
+            if generated_shape || element_asset_ids.contains(asset.id.as_str()) {
+                asset.is_element = true;
+            }
+            if generated_shape {
+                asset.generated = true;
+            }
+        }
+        // Versions 2 through 11 use serde defaults for newer non-destructive
         // clip, track, and camera-mask controls, so migration needs no rewrite.
-        if matches!(manifest.schema_version, 2..=6) {
+        if matches!(manifest.schema_version, 2..=11) {
             manifest.schema_version = CURRENT_SCHEMA_VERSION;
+        }
+        if manifest.recording_source_asset_id.is_none() {
+            manifest.recording_source_asset_id = manifest
+                .tracks
+                .iter()
+                .find(|track| track.kind == TrackKind::Screen)
+                .and_then(|track| track.clips.first())
+                .map(|clip| clip.asset_id.clone());
         }
         if let Some(previous) = manifest.auto_zoom.as_ref()
             && previous.algorithm_version != AUTO_ZOOM_ALGORITHM_VERSION

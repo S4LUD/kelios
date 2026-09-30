@@ -252,6 +252,14 @@ impl Mixer {
         self.mic_muted = self.mic_enabled && muted;
     }
 
+    pub fn set_mic_enabled(&mut self, enabled: bool) {
+        self.mic_enabled = enabled;
+        self.mic_muted = false;
+        if !enabled {
+            self.mic.clear();
+        }
+    }
+
     pub fn mic_muted(&self) -> bool {
         self.mic_muted
     }

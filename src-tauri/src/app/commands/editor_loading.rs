@@ -10,25 +10,28 @@ fn make_editor_session(output_path: std::path::PathBuf, project: ProjectManifest
         .enumerate()
         .map(|(index, asset)| {
             let path = asset_root.join(&asset.relative_path);
-            let thumbnail_path = (asset.kind == AssetKind::Video)
-                .then(|| {
+            let thumbnail_path = match asset.kind {
+                AssetKind::Image => Some(path.to_string_lossy().into_owned()),
+                AssetKind::Video => {
                     let cache = if output_path.is_dir() {
                         asset_root
                             .join(".kelios-thumbnails")
-                            .join(format!("asset-{index}.jpg"))
+                            .join(format!("asset-{index}-{}.jpg", asset.id))
                     } else {
                         asset_root.join(".kelios-thumbnails").join(format!(
-                            "{}.jpg",
+                            "{}-{}.jpg",
                             output_path
                                 .file_name()
                                 .and_then(|name| name.to_str())
-                                .unwrap_or("recording")
+                                .unwrap_or("recording"),
+                            asset.id,
                         ))
                     };
                     cached_editor_thumbnail(&path, &cache)
-                })
-                .flatten()
-                .map(|thumbnail| thumbnail.to_string_lossy().into_owned());
+                        .map(|thumbnail| thumbnail.to_string_lossy().into_owned())
+                }
+                _ => None,
+            };
             EditorAssetPath {
                 asset_id: asset.id.clone(),
                 path: path.to_string_lossy().into_owned(),
@@ -61,8 +64,27 @@ fn read_editor_project(
         .and_then(|name| name.to_str())
         .unwrap_or("kelios-project");
     let mut manifest = read_or_recover_manifest(&canonical_root, legacy_project_id)?;
+    let mut repaired_asset_paths = false;
     for asset in &mut manifest.assets {
-        let asset_path = canonical_root.join(&asset.relative_path);
+        let mut asset_path = canonical_root.join(&asset.relative_path);
+        if !asset_path.is_file() {
+            if let Some(project_name) = canonical_root.file_name() {
+                let relative = std::path::Path::new(&asset.relative_path);
+                let mut components = relative.components();
+                if components
+                    .next()
+                    .is_some_and(|component| component.as_os_str() == project_name)
+                {
+                    let corrected = components.as_path();
+                    let corrected_path = canonical_root.join(corrected);
+                    if corrected_path.is_file() {
+                        asset.relative_path = corrected.to_string_lossy().replace('\\', "/");
+                        asset_path = corrected_path;
+                        repaired_asset_paths = true;
+                    }
+                }
+            }
+        }
         let canonical_asset = match asset_path.canonicalize() {
             Ok(path) if path.is_file() => path,
             Ok(_) => {
@@ -84,6 +106,15 @@ fn read_editor_project(
                 asset.relative_path
             ));
         }
+        if asset.generated {
+            if let Some(kind) = asset.display_name.as_deref().map(str::to_ascii_lowercase) {
+                if let Some((_, svg)) = editor_element_definition(&kind) {
+                    kelios_encode::render_svg_asset(svg.as_bytes(), &canonical_asset).map_err(
+                        |error| format!("could not refresh generated element: {error:#}"),
+                    )?;
+                }
+            }
+        }
         if asset.kind == AssetKind::Audio && asset.waveform.is_none() {
             if let Ok(file) = std::fs::File::open(&canonical_asset) {
                 let mut reader = std::io::BufReader::new(file);
@@ -97,6 +128,10 @@ fn read_editor_project(
     }
     if let Err(error) = manifest.validate() {
         return Err(format!("project waveform data is invalid: {error}"));
+    }
+    if repaired_asset_paths {
+        write_editor_project_manifest(&canonical_root, &manifest)
+            .map_err(|error| format!("could not repair project asset paths: {error}"))?;
     }
     Ok((canonical_root, manifest))
 }
@@ -208,7 +243,9 @@ fn read_valid_combined_cache(
         let valid = cache.source_path == canonical_source.to_string_lossy()
             && cache.source_len == source_len
             && cache.source_modified_ms == source_modified_ms
-            && cache.project.assets.iter().all(|asset| asset.relative_path == source_filename)
+            && cache.project.assets.iter().any(|asset| {
+                asset.kind == AssetKind::Video && asset.relative_path == source_filename
+            })
             && cache.project.validate().is_ok();
         if valid { return Some(cache.project); }
     }
@@ -295,8 +332,12 @@ fn list_editor_recordings_blocking(app: &tauri::AppHandle) -> OpResult<Vec<Edito
             continue;
         }
         if path.is_dir() && path.join("project.json").is_file() {
-            let Ok((project_root, project)) = read_editor_project(&path) else {
-                continue;
+            let (project_root, project) = match read_editor_project(&path) {
+                Ok(project) => project,
+                Err(error) => {
+                    eprintln!("could not list editor project {}: {error}", path.display());
+                    continue;
+                }
             };
             let video_path = project
                 .assets

@@ -45,14 +45,11 @@ pub(super) fn apply_editor_auto_zoom(
     ticks_per_second: u32,
     timeline_seconds: f64,
 ) {
-    let Some(plan) = plan else {
-        return;
-    };
     let Some(media) = editor_preview_media() else {
         return;
     };
     let ticks = (timeline_seconds.max(0.0) * f64::from(ticks_per_second.max(1))).round() as u64;
-    let zoom = plan.transform_at(ticks);
+    let zoom = plan.map(|plan| plan.transform_at(ticks)).unwrap_or_default();
     let x = editor_media_number(&media, "data-position-x-percent");
     let y = editor_media_number(&media, "data-position-y-percent");
     let scale = editor_media_number(&media, "data-visual-scale") * zoom.scale;
@@ -78,12 +75,26 @@ pub(super) fn apply_editor_pointer_overlay(
     ticks_per_second: u32,
     timeline_seconds: f64,
 ) {
-    if !enabled {
-        return;
-    }
     let Some(document) = web_sys::window().and_then(|window| window.document()) else {
         return;
     };
+    if !enabled {
+        if let Some(cursor) = document
+            .get_element_by_id("editor-pointer-cursor")
+            .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
+        {
+            let _ = cursor.style().set_property("display", "none");
+        }
+        for index in 0..4 {
+            if let Some(ripple) = document
+                .get_element_by_id(&format!("editor-click-ripple-{index}"))
+                .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
+            {
+                let _ = ripple.style().set_property("display", "none");
+            }
+        }
+        return;
+    }
     let ticks = (timeline_seconds.max(0.0) * f64::from(ticks_per_second.max(1))).round() as u64;
     let zoom = plan
         .map(|plan| plan.transform_at(ticks))
@@ -410,6 +421,7 @@ pub(super) fn advance_editor_visual_boundary(
 pub(super) fn sync_editor_preview_video(timeline_seconds: f64) {
     position_editor_camera_overlay();
     sync_editor_preview_camera(timeline_seconds);
+    sync_editor_preview_overlays(timeline_seconds);
     let Some(media) = editor_preview_media() else {
         return;
     };
@@ -431,6 +443,42 @@ pub(super) fn sync_editor_preview_video(timeline_seconds: f64) {
         // Correct small decoder drift gradually. The audio clock is never rate-shifted,
         // so cut boundaries cannot create an audible pitch change or crack.
         media.set_playback_rate((1.0 + drift * 0.12).clamp(0.98, 1.02));
+    }
+}
+
+fn sync_editor_preview_overlays(timeline_seconds: f64) {
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return;
+    };
+    let Ok(elements) = document.query_selector_all("video.editor-preview-overlay-media") else {
+        return;
+    };
+    for index in 0..elements.length() {
+        let Some(media) = elements
+            .item(index)
+            .and_then(|node| node.dyn_into::<web_sys::HtmlMediaElement>().ok())
+        else {
+            continue;
+        };
+        let start = editor_media_number(&media, "data-timeline-start");
+        let end = editor_media_number(&media, "data-timeline-end");
+        if timeline_seconds < start || timeline_seconds >= end {
+            let _ = media.pause();
+            continue;
+        }
+        let current = editor_media_timeline_seconds(&media);
+        let drift = timeline_seconds - current;
+        if drift.abs() > 0.2 {
+            media.set_current_time(
+                editor_media_number(&media, "data-source-start") + timeline_seconds - start,
+            );
+            media.set_playback_rate(1.0);
+        } else {
+            media.set_playback_rate((1.0 + drift * 0.12).clamp(0.98, 1.02));
+        }
+        if media.paused() && !media.ended() {
+            let _ = media.play();
+        }
     }
 }
 
@@ -500,6 +548,23 @@ pub(super) fn seek_editor_media_to_timeline(timeline_seconds: f64, playing: bool
             let _ = camera.pause();
         }
     }
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        sync_editor_preview_audio(timeline_seconds, playing, true);
+        return;
+    };
+    if let Ok(elements) = document.query_selector_all("video.editor-preview-overlay-media") {
+        for index in 0..elements.length() {
+            let Some(media) = elements.item(index).and_then(|node| node.dyn_into::<web_sys::HtmlMediaElement>().ok()) else { continue };
+            let start = editor_media_number(&media, "data-timeline-start");
+            let end = editor_media_number(&media, "data-timeline-end");
+            if timeline_seconds >= start && timeline_seconds < end {
+                media.set_current_time(editor_media_number(&media, "data-source-start") + timeline_seconds - start);
+                if playing { let _ = media.play(); } else { let _ = media.pause(); }
+            } else {
+                let _ = media.pause();
+            }
+        }
+    }
     sync_editor_preview_audio(timeline_seconds, playing, true);
 }
 
@@ -525,7 +590,19 @@ pub(super) fn sync_editor_preview_audio(timeline_seconds: f64, playing: bool, fo
         };
         let timeline_start = number("data-timeline-start");
         let timeline_end = number("data-timeline-end");
-        let volume = number("data-volume").clamp(0.0, 1.0);
+        let base_volume = number("data-volume").clamp(0.0, 1.0);
+        let local_time = (timeline_seconds - timeline_start).max(0.0);
+        let remaining = (timeline_end - timeline_seconds).max(0.0);
+        let fade_in = number("data-fade-in");
+        let fade_out = number("data-fade-out");
+        let fade_gain = if fade_in > 0.0 && local_time < fade_in {
+            local_time / fade_in
+        } else if fade_out > 0.0 && remaining < fade_out {
+            remaining / fade_out
+        } else {
+            1.0
+        };
+        let volume = (base_volume * fade_gain).clamp(0.0, 1.0);
         let muted = audio
             .get_attribute("data-muted")
             .is_some_and(|value| value == "true");
@@ -543,7 +620,7 @@ pub(super) fn sync_editor_preview_audio(timeline_seconds: f64, playing: bool, fo
             audio.set_current_time(desired_time.max(0.0));
         }
         audio.set_playback_rate(1.0);
-        audio.set_volume(number("data-volume").clamp(0.0, 1.0));
+        audio.set_volume(volume);
         audio.set_muted(audio.get_attribute("data-muted").as_deref() == Some("true"));
         if playing {
             if audio.paused() && !audio.ended() {
@@ -627,8 +704,11 @@ pub(super) fn sync_editor_playhead_position() -> Option<f64> {
     if let Some(timeline) = web_sys::window()
         .and_then(|window| window.document())
         .and_then(|document| document.get_element_by_id("editor-timeline"))
+        .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
     {
-        let _ = timeline.set_attribute("style", &format!("--playhead-position: {position:.5}%;"));
+        let _ = timeline
+            .style()
+            .set_property("--playhead-position", &format!("{position:.5}%"));
     }
     Some(timeline_seconds)
 }

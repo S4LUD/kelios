@@ -69,6 +69,13 @@ impl ProjectManifest {
                     asset.relative_path.clone(),
                 ));
             }
+            if (asset.is_element && asset.kind != AssetKind::Image)
+                || (asset.generated && !asset.is_element)
+            {
+                return Err(ProjectValidationError::InvalidElementAsset(
+                    asset.id.clone(),
+                ));
+            }
             if let Some(waveform) = &asset.waveform
                 && (asset.kind != AssetKind::Audio
                     || waveform.points_per_second == 0
@@ -76,6 +83,13 @@ impl ProjectManifest {
             {
                 return Err(ProjectValidationError::InvalidWaveform(asset.id.clone()));
             }
+        }
+        if self
+            .recording_source_asset_id
+            .as_ref()
+            .is_some_and(|owner| !asset_ids.contains(owner.as_str()))
+        {
+            return Err(ProjectValidationError::InvalidRecordingSource);
         }
 
         let mut track_ids = HashSet::new();
@@ -114,7 +128,15 @@ impl ProjectManifest {
                         asset_id: clip.asset_id.clone(),
                     });
                 };
-                if asset.kind != track.kind.asset_kind() {
+                if !track.kind.supports_asset_kind(asset.kind) {
+                    return Err(ProjectValidationError::TrackAssetKindMismatch {
+                        track_id: track.id.clone(),
+                        asset_id: asset.id.clone(),
+                    });
+                }
+                if asset.kind == AssetKind::Image
+                    && (track.kind == TrackKind::Stickers) != asset.is_element
+                {
                     return Err(ProjectValidationError::TrackAssetKindMismatch {
                         track_id: track.id.clone(),
                         asset_id: asset.id.clone(),
@@ -124,7 +146,7 @@ impl ProjectManifest {
                 else {
                     return Err(ProjectValidationError::ClipTimeOverflow(clip.id.clone()));
                 };
-                if source_end > asset.duration_ticks {
+                if asset.kind != AssetKind::Image && source_end > asset.duration_ticks {
                     return Err(ProjectValidationError::ClipOutsideAsset(clip.id.clone()));
                 }
                 let visual = clip.visual;
@@ -149,10 +171,103 @@ impl ProjectManifest {
                         clip.id.clone(),
                     ));
                 }
-                if clip.audio.gain_milli > 4_000 {
+                if !(-360_000..=360_000).contains(&visual.rotation_milli_degrees)
+                    || ((!matches!(visual.entrance_animation, ElementAnimation::None)
+                        || !matches!(visual.exit_animation, ElementAnimation::None))
+                        && (visual.animation_duration_ticks == 0
+                            || visual.animation_duration_ticks > clip.duration_ticks))
+                {
+                    return Err(ProjectValidationError::InvalidVisualAdjustment(
+                        clip.id.clone(),
+                    ));
+                }
+                if let Some(transition) = clip.transition_out {
+                    let next_clip = (track.kind == TrackKind::Screen)
+                        .then(|| {
+                            track.clips.iter().find(|next| {
+                                next.timeline_start_ticks
+                                    == clip
+                                        .timeline_start_ticks
+                                        .saturating_add(clip.duration_ticks)
+                            })
+                        })
+                        .flatten();
+                    if next_clip.is_none()
+                        || transition.duration_ticks < 50_000
+                        || transition.duration_ticks > clip.duration_ticks / 2
+                        || transition.duration_ticks
+                            > next_clip.map(|next| next.duration_ticks / 2).unwrap_or(0)
+                    {
+                        return Err(ProjectValidationError::InvalidTransition(clip.id.clone()));
+                    }
+                }
+                if clip.audio.gain_milli > 4_000
+                    || clip.audio.fade_in_ticks > clip.duration_ticks
+                    || clip.audio.fade_out_ticks > clip.duration_ticks
+                    || clip
+                        .audio
+                        .fade_in_ticks
+                        .saturating_add(clip.audio.fade_out_ticks)
+                        > clip.duration_ticks
+                {
                     return Err(ProjectValidationError::InvalidAudioAdjustment(
                         clip.id.clone(),
                     ));
+                }
+            }
+        }
+        let mut transcript_ids = HashSet::new();
+        let mut transcript_segment_ids = HashSet::new();
+        let mut transcript_word_ids = HashSet::new();
+        let mut total_words = 0usize;
+        if self.transcripts.len() > 32 {
+            return Err(ProjectValidationError::InvalidTranscript);
+        }
+        for transcript in &self.transcripts {
+            if transcript.id.is_empty()
+                || !transcript_ids.insert(transcript.id.as_str())
+                || transcript.language.trim().is_empty()
+                || transcript.language.len() > 64
+                || transcript.segments.len() > 100_000
+                || transcript
+                    .source_track_id
+                    .as_ref()
+                    .is_some_and(|id| !track_ids.contains(id.as_str()))
+                || transcript
+                    .segments
+                    .windows(2)
+                    .any(|pair| pair[0].end_ticks > pair[1].start_ticks)
+            {
+                return Err(ProjectValidationError::InvalidTranscript);
+            }
+            for segment in &transcript.segments {
+                if segment.id.is_empty()
+                    || !transcript_segment_ids.insert(segment.id.as_str())
+                    || segment.start_ticks >= segment.end_ticks
+                    || segment.end_ticks > self.duration_ticks
+                    || segment.words.is_empty()
+                    || segment
+                        .words
+                        .windows(2)
+                        .any(|pair| pair[0].end_ticks > pair[1].start_ticks)
+                {
+                    return Err(ProjectValidationError::InvalidTranscript);
+                }
+                total_words = total_words.saturating_add(segment.words.len());
+                if total_words > 1_000_000 {
+                    return Err(ProjectValidationError::InvalidTranscript);
+                }
+                for word in &segment.words {
+                    if word.id.is_empty()
+                        || !transcript_word_ids.insert(word.id.as_str())
+                        || word.text.trim().is_empty()
+                        || word.text.len() > 512
+                        || word.start_ticks < segment.start_ticks
+                        || word.start_ticks >= word.end_ticks
+                        || word.end_ticks > segment.end_ticks
+                    {
+                        return Err(ProjectValidationError::InvalidTranscript);
+                    }
                 }
             }
         }
@@ -168,12 +283,14 @@ pub enum ProjectValidationError {
     InvalidFrameRate,
     InvalidInteractions,
     InvalidAutoZoomPlan,
+    InvalidRecordingSource,
     DuplicateOrEmptyAssetId(String),
     DuplicateOrEmptyTrackId(String),
     DuplicateOrEmptyClipId(String),
     EmptyClip(String),
     UnsafeAssetPath(String),
     InvalidWaveform(String),
+    InvalidElementAsset(String),
     MissingAsset { clip_id: String, asset_id: String },
     TrackAssetKindMismatch { track_id: String, asset_id: String },
     ClipTimeOverflow(String),
@@ -181,6 +298,8 @@ pub enum ProjectValidationError {
     ClipOutsideAsset(String),
     InvalidVisualAdjustment(String),
     InvalidAudioAdjustment(String),
+    InvalidTransition(String),
+    InvalidTranscript,
 }
 
 impl std::fmt::Display for ProjectValidationError {
@@ -194,12 +313,18 @@ impl std::fmt::Display for ProjectValidationError {
             Self::InvalidFrameRate => formatter.write_str("frame rate must be non-zero"),
             Self::InvalidInteractions => formatter.write_str("interaction metadata is invalid"),
             Self::InvalidAutoZoomPlan => formatter.write_str("Auto-Zoom plan is invalid"),
+            Self::InvalidRecordingSource => {
+                formatter.write_str("recording metadata source asset is unavailable")
+            }
             Self::DuplicateOrEmptyAssetId(id) => write!(formatter, "invalid asset ID `{id}`"),
             Self::DuplicateOrEmptyTrackId(id) => write!(formatter, "invalid track ID `{id}`"),
             Self::DuplicateOrEmptyClipId(id) => write!(formatter, "invalid clip ID `{id}`"),
             Self::EmptyClip(id) => write!(formatter, "clip `{id}` has no duration"),
             Self::UnsafeAssetPath(path) => write!(formatter, "unsafe asset path `{path}`"),
             Self::InvalidWaveform(id) => write!(formatter, "invalid waveform for asset `{id}`"),
+            Self::InvalidElementAsset(id) => {
+                write!(formatter, "element asset `{id}` is not an image")
+            }
             Self::MissingAsset { clip_id, asset_id } => {
                 write!(
                     formatter,
@@ -223,6 +348,10 @@ impl std::fmt::Display for ProjectValidationError {
             Self::InvalidAudioAdjustment(id) => {
                 write!(formatter, "clip `{id}` has invalid audio adjustments")
             }
+            Self::InvalidTransition(id) => {
+                write!(formatter, "clip `{id}` has an invalid transition")
+            }
+            Self::InvalidTranscript => formatter.write_str("transcript timing or text is invalid"),
         }
     }
 }

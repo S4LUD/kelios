@@ -92,6 +92,30 @@ async fn set_recording_microphone_device(
 }
 
 #[tauri::command]
+async fn set_recording_microphone_enabled(
+    enabled: bool,
+    app: tauri::AppHandle,
+) -> OpResult<()> {
+    match tauri::async_runtime::spawn_blocking(move || {
+        let state: State<AppState> = app.state();
+        let mut guard = state.0.lock().unwrap();
+        let Some(handle) = guard.as_mut() else {
+            return OpResult::err("not recording");
+        };
+        match handle.set_microphone_enabled(enabled) {
+            Ok(true) => OpResult::ok(()),
+            Ok(false) => OpResult::ok(()),
+            Err(error) => OpResult::err(format!("could not change microphone state: {error:#}")),
+        }
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => OpResult::err(format!("microphone control task failed: {error}")),
+    }
+}
+
+#[tauri::command]
 fn show_countdown_overlay(
     value: u64,
     app: tauri::AppHandle,

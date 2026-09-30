@@ -1,64 +1,277 @@
 use super::*;
 
+#[derive(Clone, Copy, PartialEq)]
+enum PreviewElementDragKind {
+    Move,
+    Resize,
+}
+
+#[derive(Clone, PartialEq)]
+struct PreviewElementDrag {
+    clip_id: String,
+    pointer_id: i32,
+    pointer_start_x: f64,
+    pointer_start_y: f64,
+    kind: PreviewElementDragKind,
+    original: VisualAdjustment,
+    current: VisualAdjustment,
+    clip_duration: u64,
+    committing: bool,
+}
+
+fn preview_element_id(clip_id: &str) -> String {
+    let safe = clip_id
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    format!("editor-preview-element-{safe}")
+}
+
+fn begin_preview_element_drag(
+    mut drag: Signal<Option<PreviewElementDrag>>,
+    clip_id: String,
+    pointer_id: i32,
+    pointer_x: f64,
+    pointer_y: f64,
+    kind: PreviewElementDragKind,
+    visual: VisualAdjustment,
+    clip_duration: u64,
+) {
+    if let Some(element) = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.get_element_by_id(&preview_element_id(&clip_id)))
+        .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
+    {
+        let _ = element.set_pointer_capture(pointer_id);
+    }
+    drag.set(Some(PreviewElementDrag {
+        clip_id,
+        pointer_id,
+        pointer_start_x: pointer_x,
+        pointer_start_y: pointer_y,
+        kind,
+        original: visual,
+        current: visual,
+        clip_duration,
+        committing: false,
+    }));
+}
+
+fn update_preview_element_drag(
+    mut drag: Signal<Option<PreviewElementDrag>>,
+    clip_id: &str,
+    pointer_id: i32,
+    pointer_x: f64,
+    pointer_y: f64,
+) {
+    let Some(mut current) = drag.read().clone() else {
+        return;
+    };
+    if current.clip_id != clip_id || current.pointer_id != pointer_id {
+        return;
+    }
+    let Some(stage) = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.get_element_by_id("editor-preview-stage"))
+    else {
+        return;
+    };
+    let bounds = stage.get_bounding_client_rect();
+    if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
+        return;
+    }
+    let delta_x = pointer_x - current.pointer_start_x;
+    let delta_y = pointer_y - current.pointer_start_y;
+    match current.kind {
+        PreviewElementDragKind::Move => {
+            current.current.position_x_milli = (current.original.position_x_milli
+                + (delta_x * 1_000.0 / bounds.width()).round() as i32)
+                .clamp(-1_000, 1_000);
+            current.current.position_y_milli = (current.original.position_y_milli
+                + (delta_y * 1_000.0 / bounds.height()).round() as i32)
+                .clamp(-1_000, 1_000);
+        }
+        PreviewElementDragKind::Resize => {
+            let delta = ((delta_x / bounds.width()) + (delta_y / bounds.height())) * 500.0;
+            current.current.scale_milli = (f64::from(current.original.scale_milli) + delta)
+                .round()
+                .clamp(100.0, 3_000.0) as u16;
+        }
+    }
+    drag.set(Some(current));
+}
+
+fn finish_preview_element_drag(
+    mut drag: Signal<Option<PreviewElementDrag>>,
+    clip_id: &str,
+    pointer_id: i32,
+    on_edit: EventHandler<EditOperation>,
+) {
+    let Some(current) = drag.read().clone() else {
+        return;
+    };
+    if current.clip_id != clip_id || current.pointer_id != pointer_id {
+        return;
+    }
+    if let Some(element) = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.get_element_by_id(&preview_element_id(clip_id)))
+        .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
+    {
+        let _ = element.release_pointer_capture(pointer_id);
+    }
+    if current.current == current.original {
+        drag.set(None);
+        return;
+    }
+    let mut committed = current.clone();
+    committed.committing = true;
+    drag.set(Some(committed.clone()));
+    let visual = current.current;
+    on_edit.call(EditOperation::SetElementVisual {
+        clip_id: current.clip_id,
+        position_x_milli: visual.position_x_milli,
+        position_y_milli: visual.position_y_milli,
+        scale_milli: visual.scale_milli,
+        opacity_milli: visual.opacity_milli,
+        rotation_milli_degrees: visual.rotation_milli_degrees,
+        entrance_animation: visual.entrance_animation,
+        exit_animation: visual.exit_animation,
+        animation_duration_ticks: visual
+            .animation_duration_ticks
+            .min(current.clip_duration),
+    });
+    spawn(async move {
+        sleep_ms(3_000).await;
+        let should_clear = drag.read().as_ref().is_some_and(|active| {
+            active.committing
+                && active.clip_id == committed.clip_id
+                && active.current == committed.current
+        });
+        if should_clear {
+            drag.set(None);
+        }
+    });
+}
+
+fn toggle_editor_preview_fullscreen(mut preview_fullscreen: Signal<bool>) {
+    preview_fullscreen.set(!preview_fullscreen());
+    spawn(async move {
+        next_animation_frame().await;
+        if let Some(element) = web_sys::window()
+            .and_then(|window| window.document())
+            .and_then(|document| document.get_element_by_id("editor-video-preview"))
+            .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
+        {
+            let _ = element.focus();
+        }
+    });
+}
+
 #[component]
 pub(super) fn EditorPreview(
+    session: Signal<Option<EditorSessionInfo>>,
     project: ProjectManifest,
     selected_clip: String,
     asset_paths: Vec<EditorAssetPath>,
     playing: Signal<bool>,
     playhead_seconds: Signal<f64>,
+    on_clear_selection: EventHandler<()>,
+    on_select_clip: EventHandler<String>,
+    on_edit: EventHandler<EditOperation>,
 ) -> Element {
     let playing = playing;
     let playhead_seconds = playhead_seconds;
+    let mut preview_fullscreen = use_signal(|| false);
+    let mut element_drag = use_signal(|| None::<PreviewElementDrag>);
     let active_video_slot = use_signal(|| true);
     let preview_aspect_ratio = use_signal(|| 16.0 / 9.0);
-    let playback_clock = playing;
+    let mut playback_clock = playing;
     let mut playback_playhead = playhead_seconds;
     let playback_video_slot = active_video_slot;
-    let camera_layout_ranges = editor_camera_playback::layout_ranges(&project);
-    let playback_auto_zoom = project.auto_zoom.clone();
-    let playback_ticks_per_second = project.timebase.ticks_per_second;
-    let playback_interactions = project.interactions.clone();
-    let playback_pointer_overlay = project.pointer_overlay;
-    let playback_baked_cursor = project.baked_cursor;
     let mut playback_camera_layout = use_signal(|| usize::MAX);
     use_future(move || {
-        let camera_layout_ranges = camera_layout_ranges.clone();
-        let playback_auto_zoom = playback_auto_zoom.clone();
-        let playback_interactions = playback_interactions.clone();
         async move {
+            let mut last_frame_ms = js_sys::Date::now();
             loop {
                 if playback_clock() {
                     next_animation_frame().await;
-                    if let Some(timeline) = sync_editor_playhead_position() {
-                        let camera_layout =
-                            editor_camera_playback::active_layout(&camera_layout_ranges, timeline);
-                        if playback_camera_layout() != camera_layout {
-                            playback_camera_layout.set(camera_layout);
-                            playback_playhead.set(timeline);
+                    let now_ms = js_sys::Date::now();
+                    let elapsed = ((now_ms - last_frame_ms) / 1_000.0).clamp(0.0, 0.1);
+                    last_frame_ms = now_ms;
+                    let playback_duration = session
+                        .read()
+                        .as_ref()
+                        .map(|active| active.project.duration_seconds())
+                        .unwrap_or_default();
+                    let timeline = sync_editor_playhead_position().unwrap_or_else(|| {
+                        let timeline = (playback_playhead() + elapsed).min(playback_duration);
+                        playback_playhead.set(timeline);
+                        if timeline >= playback_duration {
+                            playback_clock.set(false);
                         }
-                        if let Some(next_timeline) =
-                            advance_editor_visual_boundary(timeline, playback_video_slot)
-                        {
-                            playback_playhead.set(next_timeline);
+                        timeline
+                    });
+                    let camera_layout = session
+                        .read()
+                        .as_ref()
+                        .map(|active| {
+                            let ranges = editor_camera_playback::layout_ranges(&active.project);
+                            editor_camera_playback::active_layout(&ranges, timeline)
+                        })
+                        .unwrap_or(usize::MAX);
+                    if playback_camera_layout() != camera_layout {
+                        playback_camera_layout.set(camera_layout);
+                        playback_playhead.set(timeline);
+                    }
+                    if let Some(next_timeline) =
+                        advance_editor_visual_boundary(timeline, playback_video_slot)
+                    {
+                        playback_playhead.set(next_timeline);
+                    } else {
+                        sync_editor_preview_video(timeline);
+                    }
+                    let active = session.read();
+                    if let Some(project) = active.as_ref().map(|active| &active.project) {
+                        let ticks_per_second = project.timebase.ticks_per_second.max(1);
+                        let timeline_ticks =
+                            (timeline.max(0.0) * f64::from(ticks_per_second)).round() as u64;
+                        if let Some(source) = project.recording_source_time_at(timeline_ticks) {
+                            let source_seconds =
+                                source.source_ticks as f64 / f64::from(ticks_per_second);
+                            apply_editor_auto_zoom(
+                                project.auto_zoom.as_ref(),
+                                ticks_per_second,
+                                source_seconds,
+                            );
+                            apply_editor_pointer_overlay(
+                                project.pointer_overlay,
+                                project.baked_cursor,
+                                &project.interactions,
+                                project.auto_zoom.as_ref(),
+                                ticks_per_second,
+                                source_seconds,
+                            );
                         } else {
-                            sync_editor_preview_video(timeline);
+                            apply_editor_auto_zoom(None, ticks_per_second, 0.0);
+                            apply_editor_pointer_overlay(
+                                false,
+                                project.baked_cursor,
+                                &project.interactions,
+                                None,
+                                ticks_per_second,
+                                0.0,
+                            );
                         }
-                        apply_editor_auto_zoom(
-                            playback_auto_zoom.as_ref(),
-                            playback_ticks_per_second,
-                            timeline,
-                        );
-                        apply_editor_pointer_overlay(
-                            playback_pointer_overlay,
-                            playback_baked_cursor,
-                            &playback_interactions,
-                            playback_auto_zoom.as_ref(),
-                            playback_ticks_per_second,
-                            timeline,
-                        );
                     }
                 } else {
+                    last_frame_ms = js_sys::Date::now();
                     sleep_ms(50).await;
                 }
             }
@@ -134,6 +347,9 @@ pub(super) fn EditorPreview(
     let effect_pointer_overlay = project.pointer_overlay;
     let effect_baked_cursor = project.baked_cursor;
     let effect_ticks_per_second = project.timebase.ticks_per_second;
+    let effect_source_ticks = project
+        .recording_source_time_at(timeline_ticks)
+        .map(|source| source.source_ticks);
     use_effect(move || {
         let timeline = playhead_seconds();
         let Some((clip_id, source, timeline_start, timeline_end, source_start)) =
@@ -157,18 +373,20 @@ pub(super) fn EditorPreview(
         if playing() && media.paused() && !media.ended() {
             let _ = media.play();
         }
+        let source_seconds = effect_source_ticks
+            .map(|ticks| ticks as f64 / f64::from(effect_ticks_per_second.max(1)));
         apply_editor_auto_zoom(
-            effect_auto_zoom.as_ref(),
+            source_seconds.and(effect_auto_zoom.as_ref()),
             effect_ticks_per_second,
-            timeline,
+            source_seconds.unwrap_or_default(),
         );
         apply_editor_pointer_overlay(
-            effect_pointer_overlay,
+            source_seconds.is_some() && effect_pointer_overlay,
             effect_baked_cursor,
             &effect_interactions,
             effect_auto_zoom.as_ref(),
             effect_ticks_per_second,
-            timeline,
+            source_seconds.unwrap_or_default(),
         );
     });
     let Some(clip) = preview_clip else {
@@ -209,9 +427,13 @@ pub(super) fn EditorPreview(
     let source = convert_file_src(path);
     let visual = clip.visual;
     let auto_zoom = project
-        .auto_zoom
-        .as_ref()
-        .map(|plan| plan.transform_at(timeline_ticks))
+        .recording_source_time_at(timeline_ticks)
+        .and_then(|source| {
+            project
+                .auto_zoom
+                .as_ref()
+                .map(|plan| plan.transform_at(source.source_ticks))
+        })
         .unwrap_or_default();
     let auto_zoom_transition = project.auto_zoom.as_ref().map_or("", |_| {
         "transition: clip-path 120ms ease, opacity 120ms ease, transform 0ms;"
@@ -328,7 +550,6 @@ pub(super) fn EditorPreview(
                                 .timeline_start_ticks
                                 .saturating_add(camera_clip.duration_ticks)
                 })
-                .or_else(|| track.clips.last())
         })
         .and_then(|camera_clip| {
             let camera_asset = project.assets.iter().find(|asset| {
@@ -380,6 +601,106 @@ pub(super) fn EditorPreview(
                 format!("{mask_class}{composition_class}"),
             ))
         });
+    let active_element_drag = element_drag.read().clone();
+    if let Some(committed) = active_element_drag
+        .as_ref()
+        .filter(|drag| drag.committing)
+        .filter(|drag| {
+            project
+                .tracks
+                .iter()
+                .flat_map(|track| track.clips.iter())
+                .find(|clip| clip.id == drag.clip_id)
+                .is_some_and(|clip| clip.visual == drag.current)
+        })
+        .cloned()
+    {
+        spawn(async move {
+            next_animation_frame().await;
+            let should_clear = element_drag.read().as_ref().is_some_and(|active| {
+                active.committing
+                    && active.clip_id == committed.clip_id
+                    && active.current == committed.current
+            });
+            if should_clear {
+                element_drag.set(None);
+            }
+        });
+    }
+    let media_overlays = project
+        .tracks
+        .iter()
+        .filter(|track| matches!(track.kind, TrackKind::Media | TrackKind::Stickers) && !track.muted)
+        .flat_map(|track| &track.clips)
+        .filter(|overlay| {
+            timeline_ticks >= overlay.timeline_start_ticks
+                && timeline_ticks
+                    < overlay.timeline_start_ticks.saturating_add(overlay.duration_ticks)
+        })
+        .filter_map(|overlay| {
+            let asset = project.assets.iter().find(|asset| {
+                asset.id == overlay.asset_id
+                    && matches!(asset.kind, AssetKind::Video | AssetKind::Image)
+            })?;
+            let path = asset_paths
+                .iter()
+                .find(|location| location.asset_id == asset.id)?
+                .path
+                .as_str();
+            let visual = active_element_drag
+                .as_ref()
+                .filter(|drag| drag.clip_id == overlay.id)
+                .map(|drag| drag.current)
+                .unwrap_or(overlay.visual);
+            let is_element = project
+                .tracks
+                .iter()
+                .find(|track| track.clips.iter().any(|clip| clip.id == overlay.id))
+                .is_some_and(|track| track.kind == TrackKind::Stickers);
+            let local = timeline_ticks.saturating_sub(overlay.timeline_start_ticks);
+            let remaining = overlay.duration_ticks.saturating_sub(local);
+            let animation_duration = visual.animation_duration_ticks.max(1);
+            let entrance_progress = (local as f64 / animation_duration as f64).clamp(0.0, 1.0);
+            let exit_progress = (remaining as f64 / animation_duration as f64).clamp(0.0, 1.0);
+            let animation_value = |animation: ElementAnimation, progress: f64| match animation {
+                ElementAnimation::None => (1.0, 1.0, 0.0),
+                ElementAnimation::Fade => (progress, 1.0, 0.0),
+                ElementAnimation::Scale => (1.0, 0.75 + 0.25 * progress, 0.0),
+                ElementAnimation::SlideUp => (1.0, 1.0, (1.0 - progress) * 12.0),
+            };
+            let entrance = if is_element { animation_value(visual.entrance_animation, entrance_progress) } else { (1.0, 1.0, 0.0) };
+            let exit = if is_element { animation_value(visual.exit_animation, exit_progress) } else { (1.0, 1.0, 0.0) };
+            Some((
+                overlay.id.clone(),
+                asset.kind,
+                convert_file_src(path),
+                overlay.timeline_start_ticks as f64 / ticks_per_second,
+                overlay.timeline_start_ticks.saturating_add(overlay.duration_ticks) as f64
+                    / ticks_per_second,
+                overlay.source_start_ticks as f64 / ticks_per_second,
+                overlay.duration_ticks,
+                visual,
+                is_element,
+                overlay.id == selected_clip,
+                format!(
+                    "left: {:.3}%; top: {:.3}%; width: {:.3}%; opacity: {:.3}; transform: translate(-50%, -50%) scale({:.3}) rotate({:.3}deg);",
+                    50.0 + visual.position_x_milli as f64 / 10.0,
+                    50.0 + visual.position_y_milli as f64 / 10.0 + entrance.2 + exit.2,
+                    visual.scale_milli as f64 / 10.0,
+                    visual.opacity_milli as f64 / 1_000.0 * entrance.0 * exit.0,
+                    entrance.1 * exit.1,
+                    visual.rotation_milli_degrees as f64 / 1000.0,
+                ),
+                format!(
+                    "clip-path: inset({:.2}% {:.2}% {:.2}% {:.2}%);",
+                    visual.crop_top as f64 / 100.0,
+                    visual.crop_right as f64 / 100.0,
+                    visual.crop_bottom as f64 / 100.0,
+                    visual.crop_left as f64 / 100.0,
+                ),
+            ))
+        })
+        .collect::<Vec<_>>();
     let annotation_preview = project
         .tracks
         .iter()
@@ -412,7 +733,14 @@ pub(super) fn EditorPreview(
         });
     let mut audio_previews = Vec::new();
     for track in &project.tracks {
-        if !matches!(track.kind, TrackKind::Microphone | TrackKind::SystemAudio) {
+        if !matches!(
+            track.kind,
+            TrackKind::Audio
+                | TrackKind::Microphone
+                | TrackKind::SystemAudio
+                | TrackKind::SoundEffects
+                | TrackKind::GeneratedVoice
+        ) {
             continue;
         }
         for audio_clip in &track.clips {
@@ -441,15 +769,27 @@ pub(super) fn EditorPreview(
                 source_start: audio_clip.source_start_ticks as f64 / ticks_per_second,
                 volume: f64::from(audio_clip.audio.gain_milli) / 1_000.0,
                 muted: track.muted || audio_clip.audio.muted,
+                fade_in: audio_clip.audio.fade_in_ticks as f64 / ticks_per_second,
+                fade_out: audio_clip.audio.fade_out_ticks as f64 / ticks_per_second,
             });
         }
     }
 
     rsx! {
         section {
-            class: "editor-preview",
+            id: "editor-video-preview",
+            class: if preview_fullscreen() { "editor-preview fullscreen" } else { "editor-preview" },
             style: "--editor-preview-aspect: {preview_aspect_ratio()};",
-            div { class: "editor-preview-stage",
+            tabindex: "-1",
+            onkeydown: move |event| {
+                if event.key() == Key::Escape && preview_fullscreen() {
+                    preview_fullscreen.set(false);
+                }
+            },
+            div {
+                id: "editor-preview-stage",
+                class: "editor-preview-stage",
+                onclick: move |_| on_clear_selection.call(()),
                 if asset.kind == AssetKind::Image {
                     img {
                         class: "editor-preview-media",
@@ -473,6 +813,106 @@ pub(super) fn EditorPreview(
                         playhead_seconds,
                         active_video_slot,
                         preview_aspect_ratio,
+                    }
+                    for (overlay_id, overlay_kind, overlay_source, overlay_start, overlay_end, overlay_source_start, overlay_duration, overlay_visual, is_element, selected, overlay_shell_style, overlay_media_style) in media_overlays {
+                        {
+                            let element_id = preview_element_id(&overlay_id);
+                            let select_id = overlay_id.clone();
+                            let move_id = overlay_id.clone();
+                            let update_id = overlay_id.clone();
+                            let finish_id = overlay_id.clone();
+                            let cancel_id = overlay_id.clone();
+                            let resize_id = overlay_id.clone();
+                            rsx! { div {
+                                key: "{overlay_id}",
+                                id: "{element_id}",
+                                class: if is_element && selected { "editor-preview-overlay-shell element selected" } else if is_element { "editor-preview-overlay-shell element" } else { "editor-preview-overlay-shell" },
+                                style: "{overlay_shell_style}",
+                                onpointerdown: move |event| {
+                                    if !is_element { return; }
+                                    event.stop_propagation();
+                                    event.prevent_default();
+                                    on_select_clip.call(select_id.clone());
+                                    let coordinates = event.data().client_coordinates();
+                                    begin_preview_element_drag(
+                                        element_drag,
+                                        move_id.clone(),
+                                        event.data().pointer_id(),
+                                        coordinates.x,
+                                        coordinates.y,
+                                        PreviewElementDragKind::Move,
+                                        overlay_visual,
+                                        overlay_duration,
+                                    );
+                                },
+                                onpointermove: move |event| {
+                                    let coordinates = event.data().client_coordinates();
+                                    update_preview_element_drag(
+                                        element_drag,
+                                        &update_id,
+                                        event.data().pointer_id(),
+                                        coordinates.x,
+                                        coordinates.y,
+                                    );
+                                },
+                                onpointerup: move |event| finish_preview_element_drag(
+                                    element_drag,
+                                    &finish_id,
+                                    event.data().pointer_id(),
+                                    on_edit,
+                                ),
+                                onpointercancel: move |event| finish_preview_element_drag(
+                                    element_drag,
+                                    &cancel_id,
+                                    event.data().pointer_id(),
+                                    on_edit,
+                                ),
+                                if overlay_kind == AssetKind::Image {
+                                    img {
+                                        class: "editor-preview-overlay-media",
+                                        src: "{overlay_source}",
+                                        style: "{overlay_media_style}",
+                                        alt: if is_element { "Element" } else { "Imported image" }
+                                    }
+                                } else {
+                                    video {
+                                        class: "editor-preview-overlay-media",
+                                        src: "{overlay_source}",
+                                        style: "{overlay_media_style}",
+                                        preload: "auto",
+                                        muted: true,
+                                        "data-timeline-start": "{overlay_start}",
+                                        "data-timeline-end": "{overlay_end}",
+                                        "data-source-start": "{overlay_source_start}",
+                                        onloadedmetadata: move |_| {
+                                            seek_editor_media_to_timeline(playhead_seconds(), playing());
+                                        }
+                                    }
+                                }
+                                if is_element && selected {
+                                    button {
+                                        class: "editor-preview-element-resize",
+                                        title: "Resize element",
+                                        aria_label: "Resize element",
+                                        onpointerdown: move |event| {
+                                            event.stop_propagation();
+                                            event.prevent_default();
+                                            let coordinates = event.data().client_coordinates();
+                                            begin_preview_element_drag(
+                                                element_drag,
+                                                resize_id.clone(),
+                                                event.data().pointer_id(),
+                                                coordinates.x,
+                                                coordinates.y,
+                                                PreviewElementDragKind::Resize,
+                                                overlay_visual,
+                                                overlay_duration,
+                                            );
+                                        }
+                                    }
+                                }
+                            } }
+                        }
                     }
                     if let Some((camera_source, camera_timeline_start, camera_timeline_end, camera_source_start, camera_style, camera_mask_class)) = camera_preview {
                         div { class: "editor-preview-camera-layer",
@@ -542,6 +982,91 @@ pub(super) fn EditorPreview(
                     style: "{media_style}",
                     aria_hidden: "true"
                 }
+                if !preview_fullscreen() {
+                    button {
+                        class: "editor-preview-fullscreen-toggle",
+                        title: "Fullscreen preview",
+                        aria_label: "Open fullscreen preview",
+                        aria_pressed: "false",
+                        onclick: move |event| {
+                            event.stop_propagation();
+                            toggle_editor_preview_fullscreen(preview_fullscreen);
+                        },
+                        Maximize2 { size: 19, stroke_width: 2 }
+                    }
+                }
+            }
+            if preview_fullscreen() {
+                div {
+                    class: "editor-preview-fullscreen-controls",
+                    onclick: move |event| event.stop_propagation(),
+                    span { class: "editor-preview-fullscreen-time",
+                        {format!(
+                            "{} / {}",
+                            fmt_timeline_time(timeline_seconds, false),
+                            fmt_timeline_time(project_duration, false),
+                        )}
+                    }
+                    input {
+                        class: "editor-preview-fullscreen-scrubber",
+                        r#type: "range",
+                        min: "0",
+                        max: "{project_duration.max(0.001)}",
+                        step: "0.001",
+                        value: "{timeline_seconds}",
+                        aria_label: "Preview position",
+                        oninput: move |event| {
+                            let Ok(target) = event.value().parse::<f64>() else {
+                                return;
+                            };
+                            seek_editor_preview(
+                                target - playhead_seconds(),
+                                project_duration,
+                                playhead_seconds,
+                                playing,
+                            );
+                        }
+                    }
+                    div { class: "editor-preview-fullscreen-transport",
+                        button {
+                            class: "editor-transport-button",
+                            title: "Back 10 seconds",
+                            aria_label: "Back 10 seconds",
+                            onclick: move |_| seek_editor_preview(
+                                -10.0, project_duration, playhead_seconds, playing,
+                            ),
+                            Rewind { size: 18, stroke_width: 2 }
+                        }
+                        button {
+                            class: "editor-transport-button editor-transport-play",
+                            title: if playing() { "Pause" } else { "Play" },
+                            aria_label: if playing() { "Pause preview" } else { "Play preview" },
+                            onclick: move |_| toggle_editor_preview(playing, playhead_seconds),
+                            if playing() {
+                                Pause { class: "editor-pause-icon", size: 20, stroke_width: 2 }
+                            } else {
+                                Play { class: "editor-play-icon", size: 20, stroke_width: 2 }
+                            }
+                        }
+                        button {
+                            class: "editor-transport-button",
+                            title: "Forward 10 seconds",
+                            aria_label: "Forward 10 seconds",
+                            onclick: move |_| seek_editor_preview(
+                                10.0, project_duration, playhead_seconds, playing,
+                            ),
+                            FastForward { size: 18, stroke_width: 2 }
+                        }
+                    }
+                    button {
+                        class: "editor-preview-fullscreen-toggle",
+                        title: "Exit fullscreen preview",
+                        aria_label: "Exit fullscreen preview",
+                        aria_pressed: "true",
+                        onclick: move |_| toggle_editor_preview_fullscreen(preview_fullscreen),
+                        Minimize2 { size: 19, stroke_width: 2 }
+                    }
+                }
             }
             for audio in audio_previews {
                 audio {
@@ -554,6 +1079,8 @@ pub(super) fn EditorPreview(
                     "data-source-start": "{audio.source_start}",
                     "data-volume": "{audio.volume}",
                     "data-muted": if audio.muted { "true" } else { "false" },
+                    "data-fade-in": "{audio.fade_in}",
+                    "data-fade-out": "{audio.fade_out}",
                     "data-active": "false"
                 }
             }

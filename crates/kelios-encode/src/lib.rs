@@ -42,5 +42,26 @@ use finalize::*;
 pub use model::*;
 pub use pipeline::spawn_encoder;
 
+/// Rasterizes a trusted SVG into a portable PNG for project-owned editor
+/// elements. Export and WebView preview then consume the exact same pixels.
+pub fn render_svg_asset(svg: &[u8], destination: &Path) -> Result<()> {
+    let tree = resvg::usvg::Tree::from_data(svg, &resvg::usvg::Options::default())
+        .context("could not parse element SVG")?;
+    let source = tree.size();
+    let scale = (1024.0 / source.width().max(source.height())).min(1.0);
+    let width = (source.width() * scale).round().max(1.0) as u32;
+    let height = (source.height() * scale).round().max(1.0) as u32;
+    let mut pixmap =
+        resvg::tiny_skia::Pixmap::new(width, height).context("invalid element canvas")?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    pixmap
+        .save_png(destination)
+        .with_context(|| format!("could not render {}", destination.display()))
+}
+
 #[cfg(test)]
 mod tests;

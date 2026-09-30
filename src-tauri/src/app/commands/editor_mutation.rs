@@ -317,11 +317,35 @@ fn editor_edit_label(operation: &EditOperation) -> String {
                 String::from("Changed clip audio")
             }
         }
+        EditOperation::SetAudioFades { .. } => String::from("Changed audio fades"),
+        EditOperation::AddAssetToTimeline { .. } => String::from("Added media to timeline"),
+        EditOperation::AppendAssetToVideoTrack { .. } => {
+            String::from("Added media to video track")
+        }
+        EditOperation::SetElementVisual { .. } => String::from("Changed element appearance"),
+        EditOperation::SetTransition { transition, .. } => {
+            if transition.is_some() {
+                String::from("Changed clip transition")
+            } else {
+                String::from("Removed clip transition")
+            }
+        }
         EditOperation::SetTrackMuted { muted, .. } => {
             if *muted {
                 String::from("Muted track")
             } else {
                 String::from("Unmuted track")
+            }
+        }
+        EditOperation::SetTranscriptSegmentText { .. } => {
+            String::from("Corrected transcript")
+        }
+        EditOperation::SetTranscriptWordText { .. } => String::from("Corrected transcript word"),
+        EditOperation::DeleteTranscriptWords { word_ids, .. } => {
+            if word_ids.len() == 1 {
+                String::from("Removed transcript word and media")
+            } else {
+                String::from("Removed transcript sentence and media")
             }
         }
     }
@@ -333,6 +357,9 @@ fn apply_editor_edit(
     app: tauri::AppHandle,
     state: State<AppState>,
 ) -> OpResult<EditorEditResult> {
+    if matches!(&operation, EditOperation::SetTransition { .. }) {
+        return OpResult::err("clip transitions are currently unavailable");
+    }
     let current = match state.10.lock().unwrap().clone() {
         Some(session) => session,
         None => return OpResult::err("no editor project is open"),
@@ -438,4 +465,38 @@ fn undo_editor_edit(app: tauri::AppHandle, state: State<AppState>) -> OpResult<E
 #[tauri::command]
 fn redo_editor_edit(app: tauri::AppHandle, state: State<AppState>) -> OpResult<EditorEditResult> {
     restore_editor_history(false, &app, &state)
+}
+
+#[tauri::command]
+fn restore_editor_history_steps(
+    undo: bool,
+    steps: usize,
+    app: tauri::AppHandle,
+    state: State<AppState>,
+) -> OpResult<EditorEditResult> {
+    if steps == 0 || steps > MAX_EDITOR_HISTORY {
+        return OpResult::err("invalid history restore point");
+    }
+    let current = match state.10.lock().unwrap().clone() {
+        Some(session) => session,
+        None => return OpResult::err("no editor project is open"),
+    };
+    let mut history_guard = state.12.lock().unwrap();
+    history_guard.ensure_project(&current.output_path);
+    let mut candidate = history_guard.clone();
+    let Some(project) = candidate.restore_steps(current.project, undo, steps) else {
+        return OpResult::err("the selected history point is no longer available");
+    };
+    let output_path = std::path::PathBuf::from(&current.output_path);
+    if let Err(error) = persist_editor_project(&app, &output_path, &project) {
+        return OpResult::err(error);
+    }
+    let result = EditorEditResult {
+        project: project.clone(),
+        can_undo: !candidate.undo.is_empty(),
+        can_redo: !candidate.redo.is_empty(),
+    };
+    *history_guard = candidate;
+    *state.10.lock().unwrap() = Some(make_editor_session(output_path, project));
+    OpResult::ok(result)
 }

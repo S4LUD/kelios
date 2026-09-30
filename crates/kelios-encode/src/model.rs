@@ -81,11 +81,30 @@ pub struct RecordingOutput {
 /// Handle to the encoder thread; `.join()` finalizes the recording.
 pub struct EncoderHandle {
     pub result_rx: Receiver<Result<RecordingOutput>>,
+    pub(super) ready_rx: Receiver<std::result::Result<(), String>>,
     pub(super) failure: Arc<std::sync::Mutex<Option<String>>>,
     pub(super) join: Option<JoinHandle<()>>,
 }
 
 impl EncoderHandle {
+    /// Waits until FFmpeg has opened its input pipe and is ready for the first
+    /// timeline frame. Recording clocks must not start before this succeeds.
+    pub fn wait_until_ready(&self, timeout: Duration) -> Result<()> {
+        match self.ready_rx.recv_timeout(timeout) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => bail!("encoder startup failed: {error}"),
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                bail!(
+                    "encoder did not become ready within {:.1}s",
+                    timeout.as_secs_f64()
+                )
+            }
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                bail!("encoder stopped before reporting readiness")
+            }
+        }
+    }
+
     pub fn failure(&self) -> Option<String> {
         self.failure.lock().unwrap().clone()
     }

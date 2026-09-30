@@ -41,8 +41,8 @@ pub(super) fn RecordingControls() -> Element {
                 onpointerleave: move |_| async move { set_cursor_suppressed(false).await; },
                 div { class: "floating-recording-status", "data-tauri-drag-region": true, onmousedown: move |_| begin_controls_drag(menu_open), span { class: if current.paused { "recording-dot paused" } else { "recording-dot" } } span { class: "recording-time", "{fmt_duration(current.elapsed_ms)}" } }
                 div { class: "floating-split-control",
-                    IconControl { label: if current.mic_muted { "Unmute microphone" } else { "Mute microphone" }, class: if current.mic_muted { "mic muted" } else if mic_active { "mic active" } else { "mic" }, disabled: busy() || !current.recording || !current.mic_enabled, onclick: move |_| toggle_audio("set_recording_microphone_muted", !status.read().mic_muted, busy), if current.mic_muted || !current.mic_enabled { MicOff { size: 17, stroke_width: 2 } } else { Mic { size: 17, stroke_width: 2 } } }
-                    MenuChevron { label: "Choose microphone", active: menu_open.read().as_str() == "microphone", disabled: busy() || !current.recording || !current.mic_enabled, onclick: move |event: MouseEvent| toggle_menu(menu_open, "microphone", event.data().client_coordinates().x) }
+                    IconControl { label: if !current.mic_enabled { "Turn microphone on" } else if current.mic_muted { "Unmute microphone" } else { "Mute microphone" }, class: if current.mic_muted || !current.mic_enabled { "mic muted" } else if mic_active { "mic active" } else { "mic" }, disabled: busy() || !current.recording, onclick: move |_| toggle_microphone(status, busy), if current.mic_muted || !current.mic_enabled { MicOff { size: 17, stroke_width: 2 } } else { Mic { size: 17, stroke_width: 2 } } }
+                    MenuChevron { label: "Choose microphone", active: menu_open.read().as_str() == "microphone", disabled: busy() || !current.recording, onclick: move |event: MouseEvent| toggle_menu(menu_open, "microphone", event.data().client_coordinates().x) }
                 }
                 div { class: "floating-split-control",
                     IconControl { label: if current.camera_enabled { "Turn camera off" } else { "Turn camera on" }, class: if current.camera_enabled { "camera active" } else { "camera muted" }, disabled: busy() || !current.recording, onclick: move |_| toggle_camera(status, busy), if current.camera_enabled { Camera { size: 17, stroke_width: 2 } } else { CameraOff { size: 17, stroke_width: 2 } } }
@@ -195,9 +195,9 @@ pub(super) fn MicrophoneControlsMenu() -> Element {
             div { class: "floating-recording-menu floating-selection-menu",
                 span { class: "floating-menu-title", "Microphone" }
                 div { class: "floating-source-list",
-                    button { class: if current.mic_device.is_empty() { "floating-source active" } else { "floating-source" }, disabled: busy() || !current.recording || !current.mic_enabled, onclick: move |_| set_microphone_source(None, busy), "System default" }
+                    button { class: if current.mic_device.is_empty() { "floating-source active" } else { "floating-source" }, disabled: busy() || !current.recording, onclick: move |_| set_microphone_source(None, busy), "System default" }
                     for device in devices.read().iter() {
-                        button { class: if current.mic_device == device.id { "floating-source active" } else { "floating-source" }, title: "{device.name}", disabled: busy() || !current.recording || !current.mic_enabled, onclick: { let id = device.id.clone(); move |_| set_microphone_source(Some(id.clone()), busy) }, "{device.name}" }
+                        button { class: if current.mic_device == device.id { "floating-source active" } else { "floating-source" }, title: "{device.name}", disabled: busy() || !current.recording, onclick: { let id = device.id.clone(); move |_| set_microphone_source(Some(id.clone()), busy) }, "{device.name}" }
                     }
                 }
             }
@@ -310,6 +310,24 @@ async fn toggle_audio(command: &'static str, muted: bool, mut busy: Signal<bool>
     let args = serde_wasm_bindgen::to_value(&RecordingMicMuteArgs { muted }).unwrap();
     let _ = invoke(command, args).await;
     busy.set(false);
+}
+
+fn toggle_microphone(status: Signal<StatusInfo>, busy: Signal<bool>) {
+    spawn(async move {
+        let current = status.read().clone();
+        if current.mic_enabled {
+            toggle_audio("set_recording_microphone_muted", !current.mic_muted, busy).await;
+        } else {
+            let mut busy = busy;
+            if busy() {
+                return;
+            }
+            busy.set(true);
+            let args = serde_wasm_bindgen::to_value(&RecordingToggleArgs { enabled: true }).unwrap();
+            let _ = invoke("set_recording_microphone_enabled", args).await;
+            busy.set(false);
+        }
+    });
 }
 
 async fn toggle_camera(status: Signal<StatusInfo>, mut busy: Signal<bool>) {

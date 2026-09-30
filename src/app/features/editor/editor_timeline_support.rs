@@ -53,7 +53,9 @@ pub(super) fn timeline_drag_positions(
     drag: Option<&TimelineClipDrag>,
 ) -> std::collections::HashMap<String, u64> {
     let mut positions = std::collections::HashMap::new();
-    let Some(drag) = drag.filter(|drag| drag.ripple) else {
+    let Some(drag) = drag.filter(|drag| {
+        drag.ripple && matches!(drag.kind, TimelineClipDragKind::Move)
+    }) else {
         return positions;
     };
     let Some(track) = project
@@ -107,7 +109,9 @@ pub(super) fn finish_timeline_clip_drag(
     if drag.committing {
         return;
     }
-    let should_commit = commit && drag.proposed_start_ticks != drag.original_start_ticks;
+    let changed = drag.proposed_start_ticks != drag.original_start_ticks
+        || drag.proposed_duration_ticks != drag.original_duration_ticks;
+    let should_commit = commit && changed;
     if should_commit {
         drag.committing = true;
         dragging.set(Some(drag.clone()));
@@ -124,12 +128,34 @@ pub(super) fn finish_timeline_clip_drag(
     if !should_commit {
         return;
     }
-    let delta = i128::from(drag.proposed_start_ticks) - i128::from(drag.original_start_ticks);
+    let operation = match drag.kind {
+        TimelineClipDragKind::Move => {
+            let delta = i128::from(drag.proposed_start_ticks)
+                - i128::from(drag.original_start_ticks);
+            EditOperation::Move {
+                clip_id: drag.clip_id,
+                delta_ticks: delta.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64,
+            }
+        }
+        TimelineClipDragKind::TrimStart => {
+            let delta = i128::from(drag.proposed_start_ticks)
+                - i128::from(drag.original_start_ticks);
+            EditOperation::TrimStart {
+                clip_id: drag.clip_id,
+                delta_ticks: delta.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64,
+            }
+        }
+        TimelineClipDragKind::TrimEnd => {
+            let delta = i128::from(drag.original_duration_ticks)
+                - i128::from(drag.proposed_duration_ticks);
+            EditOperation::TrimEnd {
+                clip_id: drag.clip_id,
+                delta_ticks: delta.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64,
+            }
+        }
+    };
     submit_editor_drag_edit(
-        EditOperation::Move {
-            clip_id: drag.clip_id,
-            delta_ticks: delta.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64,
-        },
+        operation,
         dragging,
         session,
         busy,
@@ -181,7 +207,10 @@ pub(super) fn seek_editor_preview_to_fraction(
 pub(super) fn timeline_track_icon(kind: TrackKind, muted: bool) -> Element {
     let icon = match kind {
         TrackKind::Screen => rsx! { Monitor { size: 18, stroke_width: 2 } },
+        TrackKind::Media => rsx! { Clapperboard { size: 18, stroke_width: 2 } },
         TrackKind::Camera => rsx! { Camera { size: 18, stroke_width: 2 } },
+        TrackKind::Audio if muted => rsx! { VolumeX { size: 18, stroke_width: 2 } },
+        TrackKind::Audio => rsx! { AudioLines { size: 18, stroke_width: 2 } },
         TrackKind::Microphone if muted => rsx! { MicOff { size: 18, stroke_width: 2 } },
         TrackKind::Microphone => rsx! { Mic { size: 18, stroke_width: 2 } },
         TrackKind::SystemAudio if muted => rsx! { VolumeX { size: 18, stroke_width: 2 } },

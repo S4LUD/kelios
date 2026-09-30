@@ -11,7 +11,8 @@ use std::thread::JoinHandle;
 
 use kelios_engine::{start, EngineConfig, EngineHandle, OutputFormat, ToggleSource};
 use kelios_project::{
-    decode_manifest, summarize_float_wav, AssetKind, EditOperation, ProjectManifest, TrackKind,
+    decode_manifest, summarize_float_wav, AssetKind, EditOperation, ProjectAsset, ProjectManifest,
+    TrackKind, TranscriptSegment, TranscriptTrack, TranscriptWord,
     DEFAULT_WAVEFORM_POINTS_PER_SECOND,
 };
 use serde::{Deserialize, Serialize};
@@ -58,6 +59,8 @@ include!("app/commands/recording.rs");
 include!("app/commands/editor_loading.rs");
 include!("app/commands/project_recovery.rs");
 include!("app/commands/editor_mutation.rs");
+include!("app/commands/editor_import.rs");
+include!("app/commands/editor_transcript.rs");
 include!("app/commands/editor_export.rs");
 include!("app/commands/workspace.rs");
 
@@ -72,6 +75,7 @@ include!("app/windows/bubble_layout.rs");
 include!("app/windows/bubble_window.rs");
 include!("app/windows/splashscreen.rs");
 include!("app/windows/system_tray.rs");
+include!("app/windows/teleprompter.rs");
 
 // Camera preview and binary frame IPC.
 include!("app/media/camera.rs");
@@ -107,6 +111,14 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == "teleprompter"
+                && matches!(
+                    event,
+                    tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_)
+                )
+            {
+                persist_teleprompter_bounds(window);
+            }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Resized(_)) {
                 if let Some(main) = window.app_handle().get_webview_window("main") {
                     sync_main_window_frame(&main);
@@ -146,6 +158,7 @@ pub fn run() {
             pause_recording,
             resume_recording,
             set_recording_microphone_muted,
+            set_recording_microphone_enabled,
             set_recording_system_audio_muted,
             set_recording_microphone_device,
             set_recording_camera_enabled,
@@ -153,6 +166,13 @@ pub fn run() {
             set_recording_live_preview,
             set_recording_zoom,
             toggle_annotation_mode,
+            get_teleprompter_state,
+            save_teleprompter,
+            show_teleprompter,
+            hide_teleprompter,
+            set_teleprompter_playing,
+            restart_teleprompter,
+            start_teleprompter_drag,
             close_annotation_mode,
             set_annotation_scene,
             begin_area_selection,
@@ -178,9 +198,13 @@ pub fn run() {
             get_editor_session,
             rename_editor_project,
             apply_editor_edit,
+            import_editor_assets,
+            create_editor_element,
+            import_editor_transcript,
             get_editor_history_state,
             undo_editor_edit,
             redo_editor_edit,
+            restore_editor_history_steps,
             start_editor_export,
             get_editor_export_status,
             cancel_editor_export,

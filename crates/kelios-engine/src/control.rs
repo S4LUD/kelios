@@ -14,36 +14,62 @@ fn attach_auto_zoom(
 
 #[derive(Clone)]
 pub(super) struct MediaClock {
-    pub(super) epoch: Instant,
     pub(super) state: Arc<Mutex<MediaClockState>>,
 }
 
 pub(super) struct MediaClockState {
+    pub(super) epoch: Option<Instant>,
     pub(super) paused_at: Option<Instant>,
     pub(super) paused_total: Duration,
 }
 
 impl MediaClock {
+    #[cfg(test)]
     pub(super) fn new(epoch: Instant) -> Self {
         Self {
-            epoch,
             state: Arc::new(Mutex::new(MediaClockState {
+                epoch: Some(epoch),
                 paused_at: None,
                 paused_total: Duration::ZERO,
             })),
         }
     }
 
+    /// Creates an armed clock that remains at zero while capture, transforms,
+    /// encoders, and sidecar writers warm up.
+    pub(super) fn stopped() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(MediaClockState {
+                epoch: None,
+                paused_at: None,
+                paused_total: Duration::ZERO,
+            })),
+        }
+    }
+
+    /// Releases every timeline consumer from the same zero point.
+    pub(super) fn start(&self) -> Instant {
+        let mut state = self.state.lock().unwrap();
+        *state.epoch.get_or_insert_with(Instant::now)
+    }
+
+    pub(super) fn is_started(&self) -> bool {
+        self.state.lock().unwrap().epoch.is_some()
+    }
+
     pub(super) fn elapsed(&self) -> Duration {
         let state = self.state.lock().unwrap();
+        let Some(epoch) = state.epoch else {
+            return Duration::ZERO;
+        };
         let end = state.paused_at.unwrap_or_else(Instant::now);
-        end.saturating_duration_since(self.epoch)
+        end.saturating_duration_since(epoch)
             .saturating_sub(state.paused_total)
     }
 
     pub(super) fn pause(&self) {
         let mut state = self.state.lock().unwrap();
-        if state.paused_at.is_none() {
+        if state.epoch.is_some() && state.paused_at.is_none() {
             state.paused_at = Some(Instant::now());
         }
     }
@@ -237,12 +263,75 @@ impl EngineHandle {
         true
     }
 
+    pub fn set_microphone_enabled(&mut self, enabled: bool) -> Result<bool> {
+        if self.audio_mic_enabled == enabled {
+            return Ok(false);
+        }
+        let mixer = self
+            .audio_mixer
+            .as_ref()
+            .cloned()
+            .context("recording audio pipeline is unavailable")?;
+        if enabled {
+            let source_stop = Arc::new(AtomicBool::new(false));
+            let capture = match kelios_audio::spawn_microphone_capture(
+                self.audio_mic_device.clone(),
+                mixer.clone(),
+                source_stop.clone(),
+                self.paused.clone(),
+                self.mic_level.clone(),
+                self.voice_processing,
+            ) {
+                Ok(capture) => capture,
+                Err(error) => {
+                    source_stop.store(true, Ordering::Release);
+                    return Err(error);
+                }
+            };
+            mixer
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .set_mic_enabled(true);
+            self.mic_joins = capture.joins;
+            self.voice_processing_health = capture.health;
+            self.mic_stop = Some(source_stop);
+            self.audio_mic_enabled = true;
+            if self.separate_media
+                && let Some(project_dir) = self.project_dir.as_ref()
+                && !self
+                    .audio_tracks
+                    .iter()
+                    .any(|(kind, _)| *kind == TrackKind::Microphone)
+            {
+                self.audio_tracks
+                    .push((TrackKind::Microphone, project_dir.join("microphone.wav")));
+            }
+        } else {
+            if let Some(stop) = self.mic_stop.take() {
+                stop.store(true, Ordering::Release);
+            }
+            for join in self.mic_joins.drain(..) {
+                let _ = join.join();
+            }
+            mixer
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .set_mic_enabled(false);
+            self.audio_mic_enabled = false;
+        }
+        Ok(true)
+    }
+
     pub fn microphone_device(&self) -> Option<&str> {
         self.audio_mic_device.as_deref()
     }
 
     pub fn set_microphone_device(&mut self, device: Option<String>) -> Result<bool> {
-        if !self.audio_mic_enabled || self.audio_mic_device == device {
+        if !self.audio_mic_enabled {
+            self.audio_mic_device = device;
+            return self.set_microphone_enabled(true);
+        }
+        if self.audio_mic_device == device {
             return Ok(false);
         }
         let Some(mixer) = self.audio_mixer.as_ref().cloned() else {
@@ -421,6 +510,13 @@ impl EngineHandle {
         let project_dir = self
             .project_dir
             .context("separate-media project directory missing")?;
+        if !self
+            .audio_tracks
+            .iter()
+            .any(|(kind, _)| *kind == TrackKind::Microphone)
+        {
+            let _ = std::fs::remove_file(project_dir.join("microphone.wav"));
+        }
         let project_id = project_dir
             .file_name()
             .and_then(|name| name.to_str())

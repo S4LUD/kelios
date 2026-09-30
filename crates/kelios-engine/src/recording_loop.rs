@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn spawn_demo_thread(
     schedule: Vec<(u64, usize)>,
-    epoch: Instant,
+    clock: MediaClock,
     tx: Sender<kelios_hotkeys::HotkeyEvent>,
     stop: Arc<AtomicBool>,
 ) -> Result<JoinHandle<()>> {
@@ -10,13 +10,18 @@ pub(super) fn spawn_demo_thread(
         .name("kelios-demo".into())
         .spawn(move || {
             for (at_ms, preset_index) in schedule {
-                let target = epoch + Duration::from_millis(at_ms);
-                let now = Instant::now();
-                if target > now && stop.load(Ordering::Relaxed) {
-                    return;
+                while !clock.is_started() {
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
                 }
-                if target > now {
-                    std::thread::sleep(target - now);
+                while clock.elapsed() < Duration::from_millis(at_ms) {
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let remaining = Duration::from_millis(at_ms).saturating_sub(clock.elapsed());
+                    std::thread::sleep(remaining.min(Duration::from_millis(10)));
                 }
                 if stop.load(Ordering::Relaxed) {
                     return;
@@ -43,6 +48,7 @@ pub(super) fn frame_duration(ordinal: u64, fps: u32) -> Duration {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_transform(
     clock: MediaClock,
+    startup_ready: std::sync::mpsc::SyncSender<std::result::Result<(), String>>,
     frame_rx: Receiver<kelios_capture::CapturedFrame>,
     enc_tx: Sender<EncodedFrame>,
     stop: Arc<AtomicBool>,
@@ -66,7 +72,15 @@ pub(super) fn run_transform(
     burn_annotations: bool,
     burn_pointer: bool,
 ) -> Result<()> {
-    let mut transformer = transform::WgpuTransformer::new(source.0, source.1)?;
+    let mut transformer = match transform::WgpuTransformer::new(source.0, source.1) {
+        Ok(transformer) => transformer,
+        Err(error) => {
+            let _ = startup_ready.send(Err(format!(
+                "could not initialize video transform: {error:#}"
+            )));
+            return Err(error);
+        }
+    };
     let (src_w, src_h) = (source.0 as f32, source.1 as f32);
     let mut focus = kelios_focus::Vec2::new(src_w * 0.5, src_h * 0.5);
     let mut last_advance_ms: Option<u64> = None;
@@ -86,7 +100,50 @@ pub(super) fn run_transform(
     let mut last_preview_ms = 0u64;
     let mut last_interaction_position: Option<(u16, u16)> = None;
     let mut last_cursor_appearance = None;
-    let mut last_keyboard_activity_ms = 0u64;
+
+    // WGC and the cursor sampler run during startup, but no timeline consumer
+    // advances yet. Keep only the newest captured frame so timeline zero never
+    // contains duplicated initialization time.
+    while last_frame.is_none() {
+        match frame_rx.recv_timeout(Duration::from_millis(25)) {
+            Ok(frame) => {
+                last_frame = Some(frame);
+                while let Ok(newer) = frame_rx.try_recv() {
+                    last_frame = Some(newer);
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                if stop.load(Ordering::Relaxed) {
+                    let _ = startup_ready.send(Err(String::from(
+                        "recording stopped before the first video frame",
+                    )));
+                    return Ok(());
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                let message = String::from("screen capture ended before the first video frame");
+                let _ = startup_ready.send(Err(message.clone()));
+                return Err(anyhow::Error::msg(message));
+            }
+        }
+    }
+    let _ = startup_ready.send(Ok(()));
+    while !clock.is_started() {
+        match frame_rx.recv_timeout(Duration::from_millis(5)) {
+            Ok(frame) => {
+                last_frame = Some(frame);
+                while let Ok(newer) = frame_rx.try_recv() {
+                    last_frame = Some(newer);
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+        }
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+    }
+    let mut last_keyboard_activity_ms = keyboard_activity_ms.load(Ordering::Acquire);
 
     loop {
         if paused.load(Ordering::Acquire) {
@@ -554,5 +611,19 @@ mod pacing_tests {
         clock.resume();
         std::thread::sleep(Duration::from_millis(5));
         assert!(clock.elapsed() > paused_at);
+    }
+
+    #[test]
+    fn armed_media_clock_does_not_include_pipeline_startup() {
+        let clock = MediaClock::stopped();
+        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(clock.elapsed(), Duration::ZERO);
+        assert_eq!(frame_count_for_duration(clock.elapsed(), 75), 0);
+
+        let epoch = clock.start();
+        assert!(clock.is_started());
+        assert!(Instant::now() >= epoch);
+        std::thread::sleep(Duration::from_millis(15));
+        assert!(frame_count_for_duration(clock.elapsed(), 75) >= 1);
     }
 }

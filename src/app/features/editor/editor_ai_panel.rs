@@ -1,7 +1,7 @@
 use super::*;
 
 #[component]
-pub(super) fn EditorAiPanel() -> Element {
+pub(super) fn EditorAiPanel(on_collapse: EventHandler<()>) -> Element {
     let selected_model = use_signal(|| String::from("kelios-fast"));
 
     rsx! {
@@ -16,6 +16,13 @@ pub(super) fn EditorAiPanel() -> Element {
                     ],
                     selected: selected_model,
                     disabled: false,
+                }
+                button {
+                    class: "editor-panel-collapse",
+                    title: "Close AI assistant",
+                    aria_label: "Close AI assistant panel",
+                    onclick: move |_| on_collapse.call(()),
+                    PanelRightClose { size: 17, stroke_width: 2 }
                 }
             }
 

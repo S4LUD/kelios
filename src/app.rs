@@ -3,14 +3,16 @@
 use dioxus::prelude::*;
 use kelios_project::{
     AnnotationDocument, AnnotationPoint, AnnotationScene, AnnotationStroke, AnnotationTool,
-    AssetKind, AudioWaveform, EditOperation, ProjectManifest, TimelineClip, TrackKind, VisualMask,
+    AssetKind, AudioWaveform, EditOperation, ElementAnimation, ProjectManifest, TimelineClip,
+    TrackKind, TranscriptTrack, VisualAdjustment, VisualMask,
 };
 use lucide_dioxus::{
     AppWindow, ArrowLeft, ArrowUpRight, AudioLines, BrushCleaning, Camera, CameraOff, Captions,
     Check, ChevronDown, ChevronUp, Circle, Clapperboard, Clock3, Copy as CopyIcon, Ellipsis,
-    FastForward, Highlighter, Image, Maximize2, Mic, MicOff, Minus, Monitor, Pause, Pencil, Play,
-    Plus, RectangleHorizontal, RectangleVertical, Redo2, RefreshCw, Rewind, Scan, Scissors,
-    Settings, Sparkles, Square, Trash, Undo2, Volume2, VolumeX, X,
+    FastForward, Highlighter, Image, Maximize2, Mic, MicOff, Minimize2, Minus, Monitor,
+    PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pause, Pencil, Play, Plus,
+    RectangleHorizontal, RectangleVertical, Redo2, RefreshCw, Rewind, Scan, Scissors, Settings,
+    Sparkles, Square, Trash, Undo2, Volume2, VolumeX, X,
 };
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -406,6 +408,8 @@ pub fn App() -> Element {
                 SettingsScreen { workspace, error, busy, recording, preferences, mic_devices, system_devices: sys_devices, camera_devices: cam_devices, camera_background_busy, mic_level, system_level }
             } else if workspace.read().as_str() == "source-picker" {
                 SourcePicker { workspace, targets: capture_targets, capture_target, capture_region, initial_kind: source_picker_kind, disabled: busy() || recording }
+            } else if workspace.read().as_str() == "teleprompter" {
+                TeleprompterScreen { workspace }
             } else {
                 RecorderScreen { workspace, status, done, error, busy, capture_targets, capture_target, capture_region, camera_devices: cam_devices, microphone_devices: mic_devices, saved_path, preferences, on_open_source_picker: open_source_picker }
             }

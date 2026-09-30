@@ -5,26 +5,33 @@ use super::*;
 /// frame; results are delivered through the returned handle.
 pub fn spawn_encoder(config: EncodeConfig, rx: Receiver<EncodedFrame>) -> EncoderHandle {
     let (result_tx, result_rx) = crossbeam_channel::bounded(1);
+    let (ready_tx, ready_rx) = crossbeam_channel::bounded(1);
     let failure = Arc::new(std::sync::Mutex::new(None));
     let thread_failure = failure.clone();
     let join = thread::Builder::new()
         .name("kelios-encode".into())
         .spawn(move || {
-            let result = run_encoder(&config, rx);
+            let result = run_encoder(&config, rx, &ready_tx);
             if let Err(err) = &result {
                 *thread_failure.lock().unwrap() = Some(format!("{err:#}"));
+                let _ = ready_tx.try_send(Err(format!("{err:#}")));
             }
             let _ = result_tx.send(result);
         })
         .expect("failed to spawn encoder thread");
     EncoderHandle {
         result_rx,
+        ready_rx,
         failure,
         join: Some(join),
     }
 }
 
-fn run_encoder(config: &EncodeConfig, rx: Receiver<EncodedFrame>) -> Result<RecordingOutput> {
+fn run_encoder(
+    config: &EncodeConfig,
+    rx: Receiver<EncodedFrame>,
+    ready: &crossbeam_channel::Sender<std::result::Result<(), String>>,
+) -> Result<RecordingOutput> {
     if config.width == 0 || config.height == 0 || config.fps == 0 {
         bail!("encoder dimensions and frame rate must be non-zero");
     }
@@ -162,6 +169,7 @@ fn run_encoder(config: &EncodeConfig, rx: Receiver<EncodedFrame>) -> Result<Reco
         .checked_mul(config.height as usize)
         .and_then(|pixels| pixels.checked_mul(4))
         .context("encoder frame dimensions overflow addressable memory")?;
+    let _ = ready.send(Ok(()));
     let mut frames_written: u64 = 0;
     let started = Instant::now();
 

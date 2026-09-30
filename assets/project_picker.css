@@ -60,7 +60,7 @@ button.project-picker-modal-backdrop:hover { background: rgba(31,39,66,.22); fil
 .project-picker-modal-actions button.secondary:hover { color: #27304d; background: rgba(255,255,255,.86); filter: none; transform: none; }
 .project-picker-modal-actions button.danger { color: #fff; background: #cf5264; }
 .project-picker-modal-actions button.danger:hover { background: #d85f70; filter: none; transform: none; }
-.project-picker-modal-actions button:focus-visible { outline: 0; box-shadow: inset 0 0 0 2px rgba(82,121,232,.48); }
+.project-picker-modal-actions button:focus-visible { outline: 0; box-shadow: none; }
 @keyframes project-modal-in { from { opacity: 0; transform: translateY(8px) scale(.985); } }
 
 :root[data-theme="dark"] body:has(.project-picker-window) { color-scheme: dark; }

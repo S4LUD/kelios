@@ -178,7 +178,8 @@ pub(super) fn spawn_cursor_thread(
                         x,
                         y,
                         pixel_scale: cursor_pixel_scale,
-                        updated_ms: timestamp,
+                        // Zero is reserved for an unavailable sample.
+                        updated_ms: timestamp.max(1),
                         kind: if inside && !suppressed.load(Ordering::Acquire) {
                             if drawing_cursor.load(Ordering::Acquire) {
                                 CursorKind::Pencil

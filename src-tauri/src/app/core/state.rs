@@ -74,7 +74,7 @@ struct CaptureRegionSelection {
 
 const MAX_EDITOR_HISTORY: usize = 100;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct EditorHistory {
     output_path: String,
     undo: Vec<EditorHistoryEntry>,
@@ -107,6 +107,32 @@ impl EditorHistory {
 
     fn push_redo(&mut self, entry: EditorHistoryEntry) {
         push_bounded_history(&mut self.redo, entry);
+    }
+
+    fn restore_steps(
+        &mut self,
+        mut current: ProjectManifest,
+        undo: bool,
+        steps: usize,
+    ) -> Option<ProjectManifest> {
+        for _ in 0..steps {
+            let target = if undo {
+                self.undo.pop()
+            } else {
+                self.redo.pop()
+            }?;
+            let reverse = EditorHistoryEntry {
+                project: current,
+                label: target.label,
+            };
+            current = target.project;
+            if undo {
+                self.push_redo(reverse);
+            } else {
+                self.push_undo(reverse);
+            }
+        }
+        Some(current)
     }
 }
 

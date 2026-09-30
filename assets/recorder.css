@@ -31,7 +31,7 @@
 .app-segmented-switch button:hover { color: #344a84; background: rgba(255,255,255,.48); filter: none; transform: none; }
 .app-segmented-switch button.active,
 .app-segmented-switch button.active:hover { color: #315ed2; background: rgba(255,255,255,.76); box-shadow: 0 3px 9px rgba(28,36,64,.1); }
-.app-segmented-switch button:focus-visible { box-shadow: 0 0 0 2px rgba(82,121,232,.42); }
+.app-segmented-switch button:focus-visible { box-shadow: none; }
 
 .workspace-stage { position: fixed; inset: 0; }
 .workspace-stage > * > * { transition: opacity 150ms cubic-bezier(.2,.75,.3,1), transform 150ms cubic-bezier(.2,.75,.3,1); }
@@ -88,15 +88,15 @@ button.recorder-start-orb::after { position: absolute; content: ""; border-radiu
 button.recorder-start-orb::before { inset: -8px; border: 2px solid rgba(82, 126, 236, .42); opacity: 0; }
 button.recorder-start-orb:not(:disabled)::before { animation: recorder-idle-ripple 2.35s ease-out infinite; }
 button.recorder-start-orb::after { inset: -3px; border: 2px solid rgba(82, 126, 236, .58); opacity: 0; transform: scale(.96); transition: opacity 160ms ease-out, transform 160ms ease-out; }
-button.recorder-start-orb:is(:hover, :focus-visible) { background: var(--control-surface-hover); box-shadow: 0 19px 46px rgba(31, 39, 66, .23), 0 0 0 6px rgba(82, 126, 236, .09), inset 0 0 0 11px rgba(255,255,255,.34); filter: none; transform: scale(1.018); }
-button.recorder-start-orb:not(:disabled):is(:hover, :focus-visible)::before { animation: recorder-hover-ripple 1.15s ease-out infinite; }
-button.recorder-start-orb:not(:disabled):is(:hover, :focus-visible)::after { opacity: .78; transform: scale(1.02); }
+button.recorder-start-orb:hover { background: var(--control-surface-hover); box-shadow: 0 19px 46px rgba(31, 39, 66, .23), 0 0 0 6px rgba(82, 126, 236, .09), inset 0 0 0 11px rgba(255,255,255,.34); filter: none; transform: scale(1.018); }
+button.recorder-start-orb:not(:disabled):hover::before { animation: recorder-hover-ripple 1.15s ease-out infinite; }
+button.recorder-start-orb:not(:disabled):hover::after { opacity: .78; transform: scale(1.02); }
 button.recorder-start-orb:active { transform: scale(.985); }
 .recorder-orb-ring { position: relative; z-index: 1; display: grid; width: 102px; height: 102px; place-items: center; border: 3px solid rgba(93, 143, 255, .27); border-radius: 50%; transition: border-color 160ms ease-out, box-shadow 160ms ease-out; }
 button.recorder-start-orb:not(:disabled) .recorder-orb-ring { animation: recorder-orb-breathe 3s ease-in-out infinite; }
 .recorder-orb-core { width: 40px; height: 40px; background: linear-gradient(145deg, #7198ff, #4368eb); border-radius: 50%; box-shadow: 0 9px 22px rgba(66, 101, 225, .28); transition: filter 160ms ease-out, box-shadow 160ms ease-out, transform 160ms ease-out; }
-button.recorder-start-orb:is(:hover, :focus-visible) .recorder-orb-ring { border-color: rgba(81, 132, 247, .58); box-shadow: 0 0 0 6px rgba(93, 143, 255, .1); }
-button.recorder-start-orb:is(:hover, :focus-visible) .recorder-orb-core { filter: brightness(1.12) saturate(1.08); box-shadow: 0 10px 28px rgba(66, 101, 225, .44); transform: scale(1.08); }
+button.recorder-start-orb:hover .recorder-orb-ring { border-color: rgba(81, 132, 247, .58); box-shadow: 0 0 0 6px rgba(93, 143, 255, .1); }
+button.recorder-start-orb:hover .recorder-orb-core { filter: brightness(1.12) saturate(1.08); box-shadow: 0 10px 28px rgba(66, 101, 225, .44); transform: scale(1.08); }
 .recorder-hero.live .recorder-orb-core { background: #ee6678; }
 .recorder-hero h1 { margin-top: 9px; font-size: 24px; font-weight: 660; letter-spacing: -.035em; }
 .recorder-hero p { min-height: 18px; margin-top: 5px; color: #737c9e; font-size: 12px; }
@@ -352,6 +352,8 @@ body:has(.editor-window) .app-window-actions button.close:hover { color: #e5484d
 .settings-page .volume-control { flex-basis: auto; }
 .settings-page .volume-value { color: #68718f; font-size: 11px; }
 .settings-page .volume-slider { accent-color: #5279e8; }
+.settings-page input[type="range"] { accent-color: #5279e8; }
+.settings-page input[type="range"]:disabled { cursor: default; opacity: .38; }
 .settings-page > .error,
 .settings-page-content > .error { color: #963747; background: rgba(235,91,111,.1); border: 0; }
 
@@ -400,9 +402,9 @@ button.source-picker-card.selected { color: #315ed2; background: rgba(240,247,25
 :root[data-theme="dark"] .app-segmented-switch button:hover { color: var(--text); background: rgba(255,255,255,.07); }
 :root[data-theme="dark"] .app-segmented-switch button.active,
 :root[data-theme="dark"] .app-segmented-switch button.active:hover { color: #c3ceff; background: rgba(127,159,255,.16); box-shadow: none; }
-:root[data-theme="dark"] .app-segmented-switch button:focus-visible { box-shadow: 0 0 0 2px rgba(127,159,255,.45); }
+:root[data-theme="dark"] .app-segmented-switch button:focus-visible { box-shadow: none; }
 :root[data-theme="dark"] button.recorder-start-orb { border-color: rgba(255,255,255,.09); box-shadow: 0 15px 38px rgba(0,0,0,.2); }
-:root[data-theme="dark"] button.recorder-start-orb:is(:hover, :focus-visible) { border-color: rgba(127,159,255,.24); box-shadow: 0 18px 44px rgba(0,0,0,.28), 0 0 0 5px rgba(127,159,255,.08); }
+:root[data-theme="dark"] button.recorder-start-orb:hover { border-color: rgba(127,159,255,.24); box-shadow: 0 18px 44px rgba(0,0,0,.28), 0 0 0 5px rgba(127,159,255,.08); }
 :root[data-theme="dark"] button.recorder-mode { border-color: rgba(255,255,255,.09); box-shadow: 0 8px 20px rgba(0,0,0,.18); }
 :root[data-theme="dark"] button.recorder-mode:hover { border-color: rgba(127,159,255,.2); box-shadow: 0 10px 24px rgba(0,0,0,.24); }
 :root[data-theme="dark"] .recorder-home,

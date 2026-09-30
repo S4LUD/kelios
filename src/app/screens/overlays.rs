@@ -41,6 +41,10 @@ pub(super) fn auxiliary_window() -> Option<Element> {
         set_transparent_document_background();
         return Some(rsx! { AreaSelectionOverlay {} });
     }
+    if window_hash_is("#teleprompter") {
+        set_transparent_document_background();
+        return Some(rsx! { TeleprompterOverlay {} });
+    }
     None
 }
 
