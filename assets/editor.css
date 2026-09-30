@@ -104,12 +104,12 @@ button.editor-delete-modal-backdrop:hover { background: rgba(4, 5, 7, 0.72); fil
 .editor-delete-modal .editor-delete-modal-error { padding: 10px 12px; color: #ffc4cb; background: rgba(255, 104, 121, 0.1); border-radius: 8px; }
 .editor-delete-modal-actions { display: flex; margin-top: 6px; justify-content: flex-end; gap: 8px; }
 .editor-delete-modal-actions button { min-width: 96px; flex: 0 0 auto; }
-.app-alert-modal-layer { position: fixed; z-index: 1400; inset: 0; display: grid; padding: 24px; place-items: center; }
+.app-alert-modal-layer { position: fixed; z-index: 1400; inset: 0; display: grid; min-width: 0; padding: 24px; place-items: center; }
 button.app-alert-modal-backdrop { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; background: rgba(4, 5, 7, 0.72); border: 0; border-radius: 0; box-shadow: none; backdrop-filter: blur(5px); }
 button.app-alert-modal-backdrop:hover { background: rgba(4, 5, 7, 0.72); filter: none; transform: none; }
-.app-alert-modal { position: relative; z-index: 1; display: flex; width: min(420px, 100%); padding: 22px; flex-direction: column; gap: 12px; color: var(--text); background: #191a1e; border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: 0 24px 72px rgba(0, 0, 0, 0.48); }
+.app-alert-modal { position: relative; z-index: 1; display: flex; width: min(420px, 100%); min-width: 0; max-width: calc(100vw - 48px); max-height: calc(100vh - 48px); padding: 22px; overflow: hidden; flex-direction: column; gap: 12px; color: var(--text); background: #191a1e; border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: 0 24px 72px rgba(0, 0, 0, 0.48); }
 .app-alert-modal h2 { font-size: 17px; font-weight: 620; }
-.app-alert-modal > p { color: var(--text-soft); line-height: 1.5; }
+.app-alert-modal > p { min-width: 0; max-height: min(50vh, 360px); overflow: auto; overflow-wrap: anywhere; color: var(--text-soft); line-height: 1.5; }
 .app-alert-modal-actions { display: flex; margin-top: 6px; justify-content: flex-end; }
 .app-alert-modal-actions button { min-width: 96px; flex: 0 0 auto; }
 .editor-project-thumbnail { display: grid; width: 100%; aspect-ratio: 16 / 9; place-items: center; overflow: hidden; color: var(--text-faint); background: #08090a; }

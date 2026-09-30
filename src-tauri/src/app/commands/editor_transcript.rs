@@ -219,7 +219,7 @@ async fn import_editor_transcript(
         label: String::from("Imported transcript"),
     });
     history.redo.clear();
-    *state.10.lock().unwrap() = Some(make_editor_session(output_path, edited.clone()));
+    *state.10.lock().unwrap() = Some(make_editor_session(&app, output_path, edited.clone()));
     Ok(OpResult::ok(EditorEditResult {
         project: edited,
         can_undo: true,

@@ -1,6 +1,6 @@
 use super::*;
 
-pub const AUTO_ZOOM_ALGORITHM_VERSION: u32 = 2;
+pub const AUTO_ZOOM_ALGORITHM_VERSION: u32 = 3;
 const MAX_FOCUS_POINTS_PER_SEGMENT: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -310,28 +310,28 @@ impl AutoZoomPlan {
 impl AutoZoomMotion {
     pub const fn activity_delay_ticks(self) -> u64 {
         match self {
-            Self::Smooth => 120_000,
+            Self::Smooth => 100_000,
             Self::Responsive => 80_000,
         }
     }
 
     pub const fn enter_duration_ticks(self) -> u64 {
         match self {
-            Self::Smooth => 800_000,
+            Self::Smooth => 680_000,
             Self::Responsive => 450_000,
         }
     }
 
     pub const fn exit_duration_ticks(self) -> u64 {
         match self {
-            Self::Smooth => 750_000,
+            Self::Smooth => 640_000,
             Self::Responsive => 400_000,
         }
     }
 
     pub const fn focus_glide_ticks(self) -> u64 {
         match self {
-            Self::Smooth => 700_000,
+            Self::Smooth => 600_000,
             Self::Responsive => 380_000,
         }
     }
@@ -481,6 +481,21 @@ mod tests {
     }
 
     #[test]
+    fn smooth_zoom_reaches_and_leaves_focus_without_a_long_lag() {
+        let click = InteractionEvent {
+            at_ticks: 1_000_000,
+            kind: InteractionKind::Click,
+            x: 2_500,
+            y: 3_500,
+            cursor: CursorAppearance::Arrow,
+        };
+        let plan = AutoZoomPlan::generate(AutoZoomSettings::default(), &[click], 4_000_000)
+            .expect("click should create a plan");
+        assert!(plan.transform_at(1_600_000).scale > 1.5);
+        assert!((plan.transform_at(2_720_000).scale - 1.0).abs() < 0.001);
+    }
+
+    #[test]
     fn nearby_clicks_merge_into_one_continuous_move() {
         let events = [
             InteractionEvent {
@@ -562,5 +577,32 @@ mod tests {
         assert_eq!(plan.algorithm_version, AUTO_ZOOM_ALGORITHM_VERSION);
         assert_eq!(plan.segments[0].focus.len(), 1);
         assert_eq!(plan.segments[0].focus[0].x, 8_000);
+    }
+
+    #[test]
+    fn updating_version_two_zoom_preserves_separate_cursor_rendering() {
+        let mut project = ProjectManifest::new("auto-zoom-timing-migration", 4.0, 60);
+        project.interactions.push(InteractionEvent {
+            at_ticks: 1_000_000,
+            kind: InteractionKind::Click,
+            x: 8_000,
+            y: 7_000,
+            cursor: CursorAppearance::Arrow,
+        });
+        project.auto_zoom = AutoZoomPlan::generate(
+            AutoZoomSettings::default(),
+            &project.interactions,
+            project.duration_ticks,
+        );
+        project.pointer_overlay = true;
+        project.baked_cursor = false;
+        project.auto_zoom.as_mut().unwrap().algorithm_version = 2;
+
+        let encoded = serde_json::to_vec(&project).unwrap();
+        let migrated = decode_manifest(&encoded, "unused").unwrap();
+        assert!(!migrated.baked_cursor);
+        let plan = migrated.auto_zoom.unwrap();
+        assert_eq!(plan.algorithm_version, AUTO_ZOOM_ALGORITHM_VERSION);
+        assert!(plan.transform_at(1_600_000).scale > 1.5);
     }
 }

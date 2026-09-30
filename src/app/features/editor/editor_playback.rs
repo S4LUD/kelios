@@ -99,6 +99,7 @@ pub(super) fn apply_editor_pointer_overlay(
     let zoom = plan
         .map(|plan| plan.transform_at(ticks))
         .unwrap_or_default();
+    let preview_scale = editor_pointer_preview_scale(&document);
     if baked_cursor
         && let Some(cursor) = document
             .get_element_by_id("editor-pointer-cursor")
@@ -120,15 +121,15 @@ pub(super) fn apply_editor_pointer_overlay(
             let _ = style.set_property("display", "block");
             let _ = style.set_property("left", &format!("{:.4}%", x * 100.0));
             let _ = style.set_property("top", &format!("{:.4}%", y * 100.0));
-            let cursor_size = 32.0 * zoom.scale;
+            let cursor_size = 32.0 * zoom.scale * preview_scale;
             let _ = style.set_property("width", &format!("{cursor_size:.3}px"));
             let _ = style.set_property("height", &format!("{cursor_size:.3}px"));
             let _ = style.set_property(
                 "transform",
                 &format!(
                     "translate(-{:.3}px, -{:.3}px)",
-                    f64::from(hotspot_x) * zoom.scale,
-                    f64::from(hotspot_y) * zoom.scale
+                    f64::from(hotspot_x) * zoom.scale * preview_scale,
+                    f64::from(hotspot_y) * zoom.scale * preview_scale
                 ),
             );
         } else {
@@ -159,7 +160,7 @@ pub(super) fn apply_editor_pointer_overlay(
         };
         let progress = ticks.saturating_sub(click.at_ticks) as f64 / 450_000.0;
         let eased = 1.0 - (1.0 - progress).powi(3);
-        let diameter = (10.0 + 34.0 * eased) * 2.0;
+        let diameter = (10.0 + 34.0 * eased) * 2.0 * preview_scale;
         let (x, y) = mapped_pointer_position(click, zoom);
         let style = ripple.style();
         let _ = style.set_property("display", "block");
@@ -167,7 +168,35 @@ pub(super) fn apply_editor_pointer_overlay(
         let _ = style.set_property("top", &format!("{:.4}%", y * 100.0));
         let _ = style.set_property("width", &format!("{diameter:.2}px"));
         let _ = style.set_property("height", &format!("{diameter:.2}px"));
+        let _ = style.set_property("border-width", &format!("{:.2}px", 3.0 * preview_scale));
+        let _ = style.set_property(
+            "box-shadow",
+            &format!("0 0 0 {:.2}px rgba(10, 10, 10, .7)", 1.5 * preview_scale),
+        );
         let _ = style.set_property("opacity", &format!("{:.4}", 1.0 - progress));
+    }
+}
+
+fn editor_pointer_preview_scale(document: &web_sys::Document) -> f64 {
+    let Some(stage) = document.get_element_by_id("editor-preview-stage") else {
+        return 1.0;
+    };
+    let Some(video) = editor_preview_media()
+        .and_then(|media| media.dyn_into::<web_sys::HtmlVideoElement>().ok())
+    else {
+        return 1.0;
+    };
+    let video_width = f64::from(video.video_width());
+    let video_height = f64::from(video.video_height());
+    if video_width <= 0.0 || video_height <= 0.0 {
+        return 1.0;
+    }
+    let scale = (f64::from(stage.client_width()) / video_width)
+        .min(f64::from(stage.client_height()) / video_height);
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
     }
 }
 

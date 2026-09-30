@@ -313,6 +313,7 @@ fn stop_recording(app: tauri::AppHandle, state: State<AppState>) -> OpResult<Don
         }
         *state.9.lock().unwrap() = Some(info.clone());
         let editor_session = make_editor_session(
+            &app,
             std::path::PathBuf::from(&info.output_path),
             info.project.clone(),
         );

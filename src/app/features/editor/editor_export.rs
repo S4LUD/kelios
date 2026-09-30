@@ -85,7 +85,7 @@ pub(super) fn EditorExportControl(project_path: String) -> Element {
                         h2 { id: "editor-export-quality-title", "Choose export quality" }
                         p {
                             id: "editor-export-quality-description",
-                            "Choose the balance of detail and file size for this video."
+                            "Export renders your edits into a new H.264 video. Bitrate and file size may differ from the recording, even at source resolution."
                         }
                     }
                     div { class: "editor-export-quality-options", role: "group", aria_label: "Export quality",
@@ -117,8 +117,8 @@ pub(super) fn EditorExportControl(project_path: String) -> Element {
                             aria_pressed: selected_quality() == "original",
                             onclick: move |_| selected_quality.set(String::from("original")),
                             span { class: "editor-export-quality-copy",
-                                strong { "Original" }
-                                small { "Source resolution · Maximum detail" }
+                                strong { "Source resolution" }
+                                small { "No downscaling · Re-encoded at high quality" }
                             }
                             span { class: "editor-export-quality-check", aria_hidden: "true" }
                         }

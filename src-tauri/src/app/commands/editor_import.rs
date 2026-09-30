@@ -45,8 +45,9 @@ async fn import_editor_assets(
     let import_kind = kind.clone();
     let output_path_string = current.output_path.clone();
     let original_project = current.project.clone();
+    let import_app = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        import_editor_assets_blocking(&app, &output_path, &original_project, &import_kind, &files)
+        import_editor_assets_blocking(&import_app, &output_path, &original_project, &import_kind, &files)
             .map(|project| (output_path, original_project, project))
     })
     .await
@@ -68,7 +69,7 @@ async fn import_editor_assets(
         },
     });
     history.redo.clear();
-    let session = make_editor_session(output_path, edited.clone());
+    let session = make_editor_session(&app, output_path, edited.clone());
     *state.10.lock().unwrap() = Some(session);
     Ok(OpResult::ok(EditorEditResult {
         project: edited,
@@ -290,7 +291,7 @@ fn create_editor_element(
         label: format!("Added {name}"),
     });
     history.redo.clear();
-    *state.10.lock().unwrap() = Some(make_editor_session(output_path, edited.clone()));
+    *state.10.lock().unwrap() = Some(make_editor_session(&app, output_path, edited.clone()));
     OpResult::ok(EditorEditResult {
         project: edited,
         can_undo: true,

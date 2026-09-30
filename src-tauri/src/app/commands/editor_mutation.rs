@@ -79,15 +79,9 @@ async fn delete_editor_recording(
                 .ok()
         })
         .is_some_and(|completed| completed == selected);
-    let thumbnail_cache = is_recording.then(|| {
-        recordings_root.join(".kelios-thumbnails").join(format!(
-            "{}.jpg",
-            selected
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("recording")
-        ))
-    });
+    let thumbnail_cache = is_recording
+        .then(|| editor_thumbnail_cache_path(&app, &selected).ok())
+        .flatten();
     let project_cache = is_recording
         .then(|| combined_cache_path(&app, &selected).ok())
         .flatten();
@@ -214,7 +208,7 @@ fn rename_editor_project(
         if let Err(error) = persist_editor_project(&app, &source, &project) {
             return OpResult::err(error);
         }
-        let session = make_editor_session(source, project);
+        let session = make_editor_session(&app, source, project);
         state.12.lock().unwrap().reset(&session.output_path);
         *state.10.lock().unwrap() = Some(session.clone());
         return OpResult::ok(session);
@@ -249,7 +243,7 @@ fn rename_editor_project(
         return OpResult::err(error);
     }
 
-    let session = make_editor_session(destination, project);
+    let session = make_editor_session(&app, destination, project);
     state.12.lock().unwrap().reset(&session.output_path);
     *state.10.lock().unwrap() = Some(session.clone());
     OpResult::ok(session)
@@ -381,7 +375,7 @@ fn apply_editor_edit(
         label,
     });
     history.redo.clear();
-    *state.10.lock().unwrap() = Some(make_editor_session(output_path, edited.clone()));
+    *state.10.lock().unwrap() = Some(make_editor_session(&app, output_path, edited.clone()));
     OpResult::ok(EditorEditResult {
         project: edited,
         can_undo: true,
@@ -453,7 +447,7 @@ fn restore_editor_history(
         can_undo: !history.undo.is_empty(),
         can_redo: !history.redo.is_empty(),
     };
-    *state.10.lock().unwrap() = Some(make_editor_session(output_path, target.project));
+    *state.10.lock().unwrap() = Some(make_editor_session(app, output_path, target.project));
     OpResult::ok(result)
 }
 
@@ -497,6 +491,6 @@ fn restore_editor_history_steps(
         can_redo: !candidate.redo.is_empty(),
     };
     *history_guard = candidate;
-    *state.10.lock().unwrap() = Some(make_editor_session(output_path, project));
+    *state.10.lock().unwrap() = Some(make_editor_session(&app, output_path, project));
     OpResult::ok(result)
 }

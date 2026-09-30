@@ -406,10 +406,20 @@ fn auto_zoom_state_expressions(
     plan: &kelios_project::AutoZoomPlan,
     time: &str,
 ) -> (String, String, String) {
+    auto_zoom_state_expressions_in_window(plan, time, None)
+}
+
+fn auto_zoom_state_expressions_in_window(
+    plan: &kelios_project::AutoZoomPlan,
+    time: &str,
+    window: Option<(u64, u64)>,
+) -> (String, String, String) {
     let mut zoom = String::from("1");
     let mut focus_x = String::from("0.5");
     let mut focus_y = String::from("0.5");
-    for segment in plan.segments.iter().rev() {
+    for segment in plan.segments.iter().rev().filter(|segment| {
+        window.is_none_or(|(start, end)| segment.start_ticks <= end && segment.end_ticks >= start)
+    }) {
         let start = ticks_seconds(segment.start_ticks);
         let enter_until = ticks_seconds(segment.enter_until_ticks);
         let hold = ticks_seconds(segment.hold_until_ticks);
@@ -458,9 +468,6 @@ fn append_pointer_overlays(
         return Ok(());
     }
     let time = String::from("t");
-    let (zoom, focus_x, focus_y) = auto_zoom
-        .map(|plan| auto_zoom_state_expressions(plan, &time))
-        .unwrap_or_else(|| (String::from("1"), String::from("0.5"), String::from("0.5")));
     // Click feedback is generated at export resolution after the screen zoom,
     // so its circular edge never passes through the screen resampler.
     let visible = recording_ranges_expression(recording_ranges, "t", 1.0);
@@ -474,6 +481,21 @@ fn append_pointer_overlays(
         if end <= start {
             continue;
         }
+        let (zoom, focus_x, focus_y) = auto_zoom
+            .map(|plan| {
+                auto_zoom_state_expressions_in_window(
+                    plan,
+                    &time,
+                    Some((
+                        click.at_ticks,
+                        click
+                            .at_ticks
+                            .saturating_add(450_000)
+                            .min(project.duration_ticks),
+                    )),
+                )
+            })
+            .unwrap_or_else(|| (String::from("1"), String::from("0.5"), String::from("0.5")));
         let source = format!("ripple-source-{sequence}");
         let next = format!("pointer-ripple-{sequence}");
         let progress = format!("N/{:.6}", fps.max(1.0) * 0.45);
@@ -527,8 +549,11 @@ fn append_pointer_overlays(
         let input = inputs.len();
         inputs.push(path.clone());
         let cursor_source = format!("pointer-cursor-source-{sequence}");
+        let (cursor_zoom, _, _) = auto_zoom
+            .map(|plan| auto_zoom_state_expressions(plan, &time))
+            .unwrap_or_else(|| (String::from("1"), String::from("0.5"), String::from("0.5")));
         graph.push(format!(
-            "[{input}:v:0]format=rgba,loop=loop=-1:size=1:start=0,setpts=N/{fps:.6}/TB,scale=w='32*({zoom})':h='32*({zoom})':eval=frame[{cursor_source}]"
+            "[{input}:v:0]format=rgba,loop=loop=-1:size=1:start=0,setpts=N/{fps:.6}/TB,scale=w='32*({cursor_zoom})':h='32*({cursor_zoom})':eval=frame[{cursor_source}]"
         ));
         let cursor_labels = if chunks.len() == 1 {
             vec![cursor_source]
@@ -549,6 +574,22 @@ fn append_pointer_overlays(
         };
         let (hotspot_x, hotspot_y) = cursor_hotspot(appearance);
         for (chunk_sequence, (chunk, cursor)) in chunks.into_iter().zip(cursor_labels).enumerate() {
+            let (zoom, focus_x, focus_y) = auto_zoom
+                .map(|plan| {
+                    auto_zoom_state_expressions_in_window(
+                        plan,
+                        &time,
+                        Some((
+                            cursor_events[chunk.start].at_ticks,
+                            if chunk.point_end == cursor_events.len() {
+                                project.duration_ticks
+                            } else {
+                                cursor_events[chunk.point_end - 1].at_ticks
+                            },
+                        )),
+                    )
+                })
+                .unwrap_or_else(|| (String::from("1"), String::from("0.5"), String::from("0.5")));
             let cursor_points = cursor_events[chunk.start..chunk.point_end]
                 .iter()
                 .map(|event| kelios_project::AutoZoomFocusPoint {
@@ -743,6 +784,32 @@ fn ticks_seconds(ticks: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pointer_zoom_expressions_include_only_overlapping_segments() {
+        let interactions = (0..50)
+            .map(|index| kelios_project::InteractionEvent {
+                at_ticks: 1_000_000 + index * 4_000_000,
+                kind: kelios_project::InteractionKind::Click,
+                x: 5_000,
+                y: 5_000,
+                cursor: kelios_project::CursorAppearance::Arrow,
+            })
+            .collect::<Vec<_>>();
+        let plan = kelios_project::AutoZoomPlan::generate(
+            kelios_project::AutoZoomSettings::default(),
+            &interactions,
+            202_000_000,
+        )
+        .unwrap();
+
+        let full = auto_zoom_state_expressions(&plan, "t");
+        let local = auto_zoom_state_expressions_in_window(&plan, "t", Some((1_000_000, 1_450_000)));
+        assert!(local.0.contains("1.100000000"));
+        assert!(!local.0.contains("5.100000000"));
+        assert!(full.0.len() > local.0.len() * 10);
+        assert!(full.1.len() > local.1.len() * 10);
+    }
 
     #[test]
     fn cursor_expression_interpolates_motion_and_holds_idle_gaps() {

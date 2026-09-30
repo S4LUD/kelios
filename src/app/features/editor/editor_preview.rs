@@ -199,6 +199,7 @@ pub(super) fn EditorPreview(
     use_future(move || {
         async move {
             let mut last_frame_ms = js_sys::Date::now();
+            let mut last_stage_size = None;
             loop {
                 if playback_clock() {
                     next_animation_frame().await;
@@ -272,6 +273,34 @@ pub(super) fn EditorPreview(
                     }
                 } else {
                     last_frame_ms = js_sys::Date::now();
+                    let stage_size = web_sys::window()
+                        .and_then(|window| window.document())
+                        .and_then(|document| document.get_element_by_id("editor-preview-stage"))
+                        .map(|stage| (stage.client_width(), stage.client_height()));
+                    if stage_size != last_stage_size {
+                        last_stage_size = stage_size;
+                        position_editor_camera_overlay();
+                        let active = session.read();
+                        if let Some(project) = active.as_ref().map(|active| &active.project) {
+                            let ticks_per_second = project.timebase.ticks_per_second.max(1);
+                            let timeline_ticks = (playback_playhead().max(0.0)
+                                * f64::from(ticks_per_second))
+                            .round() as u64;
+                            let source_seconds = project
+                                .recording_source_time_at(timeline_ticks)
+                                .map(|source| {
+                                    source.source_ticks as f64 / f64::from(ticks_per_second)
+                                });
+                            apply_editor_pointer_overlay(
+                                source_seconds.is_some() && project.pointer_overlay,
+                                project.baked_cursor,
+                                &project.interactions,
+                                project.auto_zoom.as_ref(),
+                                ticks_per_second,
+                                source_seconds.unwrap_or_default(),
+                            );
+                        }
+                    }
                     sleep_ms(50).await;
                 }
             }

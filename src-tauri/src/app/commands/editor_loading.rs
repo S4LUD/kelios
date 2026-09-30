@@ -1,4 +1,8 @@
-fn make_editor_session(output_path: std::path::PathBuf, project: ProjectManifest) -> EditorSession {
+fn make_editor_session(
+    app: &tauri::AppHandle,
+    output_path: std::path::PathBuf,
+    project: ProjectManifest,
+) -> EditorSession {
     let asset_root = if output_path.is_dir() {
         output_path.as_path()
     } else {
@@ -14,20 +18,13 @@ fn make_editor_session(output_path: std::path::PathBuf, project: ProjectManifest
                 AssetKind::Image => Some(path.to_string_lossy().into_owned()),
                 AssetKind::Video => {
                     let cache = if output_path.is_dir() {
-                        asset_root
+                        Some(asset_root
                             .join(".kelios-thumbnails")
-                            .join(format!("asset-{index}-{}.jpg", asset.id))
+                            .join(format!("asset-{index}-{}.jpg", asset.id)))
                     } else {
-                        asset_root.join(".kelios-thumbnails").join(format!(
-                            "{}-{}.jpg",
-                            output_path
-                                .file_name()
-                                .and_then(|name| name.to_str())
-                                .unwrap_or("recording"),
-                            asset.id,
-                        ))
+                        editor_thumbnail_cache_path(app, &path).ok()
                     };
-                    cached_editor_thumbnail(&path, &cache)
+                    cache.as_deref().and_then(|cache| cached_editor_thumbnail(&path, cache))
                         .map(|thumbnail| thumbnail.to_string_lossy().into_owned())
                 }
                 _ => None,
@@ -175,6 +172,16 @@ fn combined_cache_path(
         .map_err(|error| format!("could not locate Kelios application data: {error}"))?
         .join("editor-projects");
     Ok(cache_dir.join(format!("{hash:016x}.json")))
+}
+
+fn editor_thumbnail_cache_path(
+    app: &tauri::AppHandle,
+    source: &std::path::Path,
+) -> Result<std::path::PathBuf, String> {
+    let canonical_source = source
+        .canonicalize()
+        .map_err(|error| format!("could not resolve thumbnail source: {error}"))?;
+    Ok(combined_cache_path(app, &canonical_source)?.with_extension("jpg"))
 }
 
 fn write_combined_project_cache(
@@ -382,12 +389,7 @@ fn list_editor_recordings_blocking(app: &tauri::AppHandle) -> OpResult<Vec<Edito
             continue;
         };
         let cached_project = read_valid_combined_cache(app, &path);
-        let thumbnail_cache = canonical_root.join(".kelios-thumbnails").join(format!(
-            "{}.jpg",
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("recording")
-        ));
+        let thumbnail_cache = editor_thumbnail_cache_path(app, &path).ok();
         recordings.push(EditorRecordingEntry {
             path: path.to_string_lossy().into_owned(),
             name: path
@@ -395,7 +397,9 @@ fn list_editor_recordings_blocking(app: &tauri::AppHandle) -> OpResult<Vec<Edito
                 .and_then(|name| name.to_str())
                 .unwrap_or("Kelios recording")
                 .to_owned(),
-            thumbnail_path: cached_editor_thumbnail(&path, &thumbnail_cache)
+            thumbnail_path: thumbnail_cache
+                .as_deref()
+                .and_then(|cache| cached_editor_thumbnail(&path, cache))
                 .map(|thumbnail| thumbnail.to_string_lossy().into_owned()),
             duration_s: cached_project
                 .as_ref()
@@ -485,7 +489,7 @@ fn open_editor_recording(
         Ok(project) => project,
         Err(error) => return OpResult::err(error),
     };
-    let editor_session = make_editor_session(output_path, project);
+    let editor_session = make_editor_session(&app, output_path, project);
     state.12.lock().unwrap().reset(&editor_session.output_path);
     *state.10.lock().unwrap() = Some(editor_session);
     OpResult::ok(())

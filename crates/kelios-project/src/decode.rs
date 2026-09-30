@@ -96,7 +96,11 @@ pub fn decode_manifest(
         if let Some(previous) = manifest.auto_zoom.as_ref()
             && previous.algorithm_version != AUTO_ZOOM_ALGORITHM_VERSION
         {
-            manifest.baked_cursor = manifest.pointer_overlay;
+            // Version 1 baked the cursor into the recording. Later plans keep
+            // pointer rendering separate, so retain their stored cursor mode.
+            if previous.algorithm_version == 1 {
+                manifest.baked_cursor = manifest.pointer_overlay;
+            }
             manifest.auto_zoom = AutoZoomPlan::generate(
                 previous.settings,
                 &manifest.interactions,
