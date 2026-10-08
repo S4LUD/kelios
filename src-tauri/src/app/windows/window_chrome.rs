@@ -138,11 +138,19 @@ fn toggle_main_window_maximized(
         Ok(maximized) => maximized,
         Err(error) => return OpResult::err(format!("could not read window state: {error}")),
     };
-    let result = if was_maximized {
-        window.unmaximize()
-    } else {
-        window.maximize()
-    };
+    let result: Result<(), String> = (|| {
+        if was_maximized {
+            // Recompute against the current monitor, not the monitor where
+            // the editor happened to open before it was moved.
+            let (size, position) = editor_restored_window_bounds(&window)?;
+            window.set_min_size(Some(size)).map_err(|error| format!("could not set editor minimum size: {error}"))?;
+            window.unmaximize().map_err(|error| format!("could not restore the editor: {error}"))?;
+            transition_window_bounds(&window, size, position, false)?;
+        } else {
+            window.maximize().map_err(|error| format!("could not maximize the editor: {error}"))?;
+        }
+        Ok(())
+    })();
     match result {
         Ok(()) => {
             set_main_window_frame(&window, !was_maximized);

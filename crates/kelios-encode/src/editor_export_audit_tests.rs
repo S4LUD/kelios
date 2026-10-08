@@ -1,0 +1,826 @@
+use super::*;
+use kelios_project::*;
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicBool, AtomicU64},
+};
+
+struct Fixture(PathBuf);
+
+#[test]
+fn canvas_exports_preserve_source_pixel_geometry_and_detail() {
+    let fixture = Fixture::new();
+    let source = fixture.0.join("detail.mp4");
+    assert!(ffmpeg_command().args([
+        "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=10:duration=1",
+        "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p",
+    ]).arg(&source).status().unwrap().success());
+    let original = frame(&source, 0.0);
+    for aspect in [OutputAspect::Source, OutputAspect::Square, OutputAspect::Portrait] {
+        for padding_percent in [0, 10, 20] {
+            let mut project = ProjectManifest::new("canvas-detail", 1.0, 10);
+            project.add_recording_track(TrackKind::Screen, "detail.mp4");
+            project.output_canvas = OutputCanvas { aspect, padding_percent, ..OutputCanvas::default() };
+            let (width, height) = project.output_canvas.dimensions(320, 180);
+            let output = fixture.export(project, vec![("asset-screen".into(), source.clone())],
+                &format!("{aspect:?}-{padding_percent}.mp4"));
+            let probe = probe_media(&output).unwrap();
+            assert_eq!((probe.width, probe.height), (Some(width), Some(height)));
+            let exported = frame(&output, 0.0);
+            // H.264 4:2:0 padding aligns the source origin to a chroma pixel.
+            let x_offset = ((width - 320) / 2 & !1) as usize;
+            let y_offset = ((height - 180) / 2 & !1) as usize;
+            let mut error = 0u64;
+            for y in 0..180usize {
+                for x in 0..320usize {
+                    for (a, b) in pixel(&original, 320, x, y).iter()
+                        .zip(pixel(&exported, width as usize, x + x_offset, y + y_offset)) {
+                        error += u64::from(a.abs_diff(*b));
+                    }
+                }
+            }
+            let mean_error = error as f64 / (320.0 * 180.0 * 3.0);
+            assert!(mean_error < 5.0, "{aspect:?}, padding {padding_percent}: pixel error {mean_error}");
+        }
+    }
+}
+impl Fixture {
+    fn new() -> Self {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "kelios-export-audit-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        Self(root)
+    }
+    fn video(&self, name: &str, color: &str, size: &str, duration: f64, sound: bool) -> PathBuf {
+        let path = self.0.join(name);
+        let mut command = ffmpeg_command();
+        command.args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("color={color}:size={size}:rate=10:duration={duration}"),
+        ]);
+        if sound {
+            command.args([
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("sine=frequency=440:sample_rate=48000:duration={duration}"),
+                "-c:a",
+                "aac",
+            ]);
+        }
+        assert!(
+            command
+                .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        path
+    }
+    fn image(&self, name: &str, size: &str) -> PathBuf {
+        let path = self.0.join(name);
+        assert!(
+            ffmpeg_command()
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &format!("color=red:size={size}"),
+                    "-frames:v",
+                    "1"
+                ])
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        path
+    }
+    fn export(
+        &self,
+        project: ProjectManifest,
+        assets: Vec<(String, PathBuf)>,
+        name: &str,
+    ) -> PathBuf {
+        let path = self.0.join(name);
+        export_editor_project(
+            EditorExportRequest {
+                project,
+                assets,
+                destination: path.clone(),
+                quality: EditorExportQuality::Original,
+            },
+            EditorExportControl {
+                cancel: Arc::new(AtomicBool::new(false)),
+                progress_milli: Arc::new(AtomicU64::new(0)),
+            },
+        )
+        .unwrap();
+        path
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        assert!(
+            self.0
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("kelios-export-audit-")
+        );
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn frame(path: &Path, time: f64) -> Vec<u8> {
+    let output = ffmpeg_command()
+        .args(["-v", "error", "-ss", &time.to_string(), "-i"])
+        .arg(path)
+        .args([
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "pipe:1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+fn pixel(frame: &[u8], width: usize, x: usize, y: usize) -> &[u8] {
+    &frame[(y * width + x) * 3..(y * width + x) * 3 + 3]
+}
+fn rms(path: &Path, start: f64, duration: f64) -> f64 {
+    let output = ffmpeg_command()
+        .args(["-v", "error", "-ss", &start.to_string(), "-i"])
+        .arg(path)
+        .args([
+            "-t",
+            &duration.to_string(),
+            "-f",
+            "f32le",
+            "-ac",
+            "1",
+            "-ar",
+            "48000",
+            "pipe:1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let samples: Vec<_> = output
+        .stdout
+        .chunks_exact(4)
+        .map(|v| f64::from(f32::from_le_bytes(v.try_into().unwrap())))
+        .collect();
+    assert!(!samples.is_empty());
+    (samples.iter().map(|v| v * v).sum::<f64>() / samples.len() as f64).sqrt()
+}
+fn element(project: &mut ProjectManifest, size_scale: u16) {
+    project.assets.push(ProjectAsset {
+        id: "asset-element".into(),
+        kind: AssetKind::Image,
+        display_name: Some("Shape".into()),
+        is_element: true,
+        generated: true,
+        relative_path: "element.png".into(),
+        duration_ticks: project.duration_ticks,
+        waveform: None,
+    });
+    project
+        .apply_edit(EditOperation::AddAssetToTimeline {
+            asset_id: "asset-element".into(),
+            timeline_start_ticks: 0,
+            as_element: true,
+        })
+        .unwrap();
+    project
+        .tracks
+        .iter_mut()
+        .find(|track| track.kind == TrackKind::Stickers)
+        .unwrap()
+        .clips[0]
+        .visual
+        .scale_milli = size_scale;
+}
+
+#[test]
+fn legacy_camera_without_layout_is_visible_and_keeps_circle_mask() {
+    let root = Fixture::new();
+    let screen = root.video("screen.mp4", "black", "320x180", 1.0, false);
+    let camera = root.video("camera.mp4", "red", "80x80", 1.0, false);
+    let mut project = ProjectManifest::new("legacy-camera", 1.0, 10);
+    project.add_recording_track(TrackKind::Screen, "screen.mp4");
+    project.add_recording_track(TrackKind::Camera, "camera.mp4");
+    project.set_camera_mask(VisualMask::Circle);
+    assert!(project.tracks[1].clips[0].visual.composition.is_none());
+    let output = root.export(
+        project,
+        vec![
+            ("asset-screen".into(), screen),
+            ("asset-camera".into(), camera),
+        ],
+        "edited.mp4",
+    );
+    let pixels = frame(&output, 0.4);
+    assert!(
+        pixel(&pixels, 320, 291, 154)[0] > 180,
+        "Legacy camera must not disappear"
+    );
+    assert!(
+        pixel(&pixels, 320, 271, 134)[0] < 60,
+        "Circle corners must stay transparent"
+    );
+}
+
+#[test]
+fn rotated_element_keeps_the_top_tip_instead_of_clipping_to_wrong_bounds() {
+    let root = Fixture::new();
+    let screen = root.video("screen.mp4", "black", "300x180", 1.0, false);
+    let image = root.image("element.png", "100x60");
+    let mut project = ProjectManifest::new("rotation-bounds", 1.0, 10);
+    project.add_recording_track(TrackKind::Screen, "screen.mp4");
+    element(&mut project, 334);
+    project.tracks[1].clips[0].visual.rotation_milli_degrees = 45_000;
+    let output = root.export(
+        project,
+        vec![
+            ("asset-screen".into(), screen),
+            ("asset-element".into(), image),
+        ],
+        "edited.mp4",
+    );
+    assert!(
+        pixel(&frame(&output, 0.4), 300, 136, 40)[0] > 150,
+        "Rotated shape tip was clipped"
+    );
+}
+
+#[test]
+fn cursor_is_composited_above_an_opaque_element() {
+    let root = Fixture::new();
+    let screen = root.video("screen.mp4", "black", "320x180", 1.0, false);
+    let image = root.image("element.png", "320x180");
+    let mut project = ProjectManifest::new("cursor-order", 1.0, 10);
+    project.add_recording_track(TrackKind::Screen, "screen.mp4");
+    project.pointer_overlay = true;
+    project.interactions.push(InteractionEvent {
+        at_ticks: 0,
+        kind: InteractionKind::CursorMove,
+        x: 5000,
+        y: 5000,
+        cursor: CursorAppearance::Arrow,
+    });
+    element(&mut project, 1000);
+    let output = root.export(
+        project,
+        vec![
+            ("asset-screen".into(), screen),
+            ("asset-element".into(), image),
+        ],
+        "edited.mp4",
+    );
+    let pixels = frame(&output, 0.4);
+    let white = (80..125)
+        .flat_map(|y| (145..200).map(move |x| (x, y)))
+        .filter(|(x, y)| pixel(&pixels, 320, *x, *y).iter().all(|v| *v > 190))
+        .count();
+    assert!(white > 5, "Cursor was hidden under the opaque element");
+}
+
+#[test]
+fn square_element_scale_and_crop_preserve_the_preview_width_and_anchor() {
+    let root = Fixture::new();
+    let screen = root.video("screen.mp4", "black", "320x180", 1.0, false);
+    let image = root.image("element.png", "100x100");
+    let mut project = ProjectManifest::new("element-size", 1.0, 10);
+    project.add_recording_track(TrackKind::Screen, "screen.mp4");
+    element(&mut project, 350);
+    let baseline = root.export(
+        project.clone(),
+        vec![
+            ("asset-screen".into(), screen.clone()),
+            ("asset-element".into(), image.clone()),
+        ],
+        "size.mp4",
+    );
+    assert!(
+        pixel(&frame(&baseline, 0.4), 320, 110, 90)[0] > 180,
+        "Square must be 35% of frame width, not fitted to 35% of frame height"
+    );
+    project.tracks[1].clips[0].visual.crop_left = 5000;
+    let output = root.export(
+        project,
+        vec![
+            ("asset-screen".into(), screen),
+            ("asset-element".into(), image),
+        ],
+        "crop.mp4",
+    );
+    let pixels = frame(&output, 0.4);
+    assert!(
+        pixel(&pixels, 320, 140, 90)[0] < 30,
+        "Crop must remove pixels without recentering or zooming the element"
+    );
+    assert!(pixel(&pixels, 320, 200, 90)[0] > 180);
+}
+
+#[test]
+fn a_still_image_can_be_the_first_remaining_clip_without_losing_source_framing() {
+    let root = Fixture::new(); let screen = root.video("screen.mp4","black","320x180",1.0,false);
+    let image = root.image("element.png","100x100");
+    let mut project = ProjectManifest::new("image-first",1.0,10); project.add_recording_track(TrackKind::Screen,"screen.mp4");
+    project.assets.push(ProjectAsset { id:"image".into(),kind:AssetKind::Image,display_name:Some("image.png".into()),is_element:false,
+        generated:false,relative_path:"element.png".into(),duration_ticks:1_000_000,waveform:None });
+    project.apply_edit(EditOperation::AppendAssetToVideoTrack { asset_id:"image".into() }).unwrap();
+    project.apply_edit(EditOperation::DeleteClip { clip_id:"clip-screen".into() }).unwrap();
+    let output = root.export(project,vec![("asset-screen".into(),screen),("image".into(),image)],"image-first.mp4");
+    let probe = probe_media(&output).unwrap(); assert_eq!((probe.width,probe.height),(Some(320),Some(180)));
+    assert!(pixel(&frame(&output,0.8),320,160,90)[0]>180,"Still image must remain visible for its full clip duration");
+}
+
+#[test]
+fn downscaled_export_scales_cursor_pixels_from_source_resolution() {
+    let root = Fixture::new();
+    let mut project = ProjectManifest::new("cursor-resolution", 1.0, 10);
+    project.add_recording_track(TrackKind::Screen, "screen.mp4");
+    project.pointer_overlay = true;
+    project.interactions.push(InteractionEvent {
+        at_ticks: 0,
+        kind: InteractionKind::CursorMove,
+        x: 5000,
+        y: 5000,
+        cursor: CursorAppearance::Arrow,
+    });
+    let assets = HashMap::from([("asset-screen".into(), PathBuf::from("screen.mp4"))]);
+    let (_, graph, _, _) = super::editor_export_graph::build_export_graph(
+        super::editor_export_graph::ExportGraphContext {
+            project: &project,
+            assets: &assets,
+            size: (960, 540),
+            source_size: (1920, 1080),
+            fps: 10.0,
+            generated_assets: &root.0,
+            cancel: &AtomicBool::new(false),
+            progress_milli: &AtomicU64::new(0),
+        },
+    )
+    .unwrap();
+    assert!(graph.contains("32*0.500000000*"));
+}
+
+#[test]
+fn drawings_follow_different_visual_adjustments_on_each_side_of_a_cut() {
+    let root = Fixture::new();
+    let screen = root.video("screen.mp4", "black", "320x180", 2.0, false);
+    let path = root.0.join("annotations.json");
+    let document = AnnotationDocument {
+        version: 1,
+        snapshots: vec![AnnotationSnapshot {
+            at_ticks: 0,
+            view_box: AnnotationViewBox::default(),
+            strokes: vec![AnnotationStroke {
+                id: 1,
+                tool: AnnotationTool::Line,
+                color: [255, 0, 0, 255],
+                width_milli: 100,
+                points: vec![
+                    AnnotationPoint { x: 1000, y: 5000 },
+                    AnnotationPoint { x: 9000, y: 5000 },
+                ],
+            }],
+        }],
+    };
+    std::fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+    let mut project = ProjectManifest::new("drawing-cut", 2.0, 10);
+    project.add_recording_track(TrackKind::Screen, "screen.mp4");
+    project.add_recording_track(TrackKind::Annotations, "annotations.json");
+    project
+        .apply_edit(EditOperation::Split {
+            clip_id: "clip-screen".into(),
+            timeline_ticks: 1_000_000,
+        })
+        .unwrap();
+    project.tracks[0].clips[0].visual = VisualAdjustment {
+        crop_left: 5000,
+        scale_milli: 500,
+        position_y_milli: 200,
+        opacity_milli: 500,
+        ..Default::default()
+    };
+    project.tracks[0].clips[1].visual.position_x_milli = 250;
+    let diagnosis = HashMap::from([
+        ("asset-screen".into(), screen.clone()),
+        ("asset-annotations".into(), path.clone()),
+    ]);
+    super::editor_annotation_export::prepare_annotation_input(
+        &project,
+        &diagnosis,
+        320,
+        180,
+        &root.0,
+        &AtomicBool::new(false),
+        &AtomicU64::new(0),
+    )
+    .unwrap();
+    let raw_png = root.0.join("annotation-000000.png");
+    let raw = ffmpeg_command()
+        .args(["-v", "error", "-i"])
+        .arg(&raw_png)
+        .args([
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "pipe:1",
+        ])
+        .output()
+        .unwrap();
+    let rgba = &raw.stdout[(126 * 320 + 190) * 4..(126 * 320 + 190) * 4 + 4];
+    assert_eq!(
+        rgba,
+        &[255, 0, 0, 128],
+        "Intermediate drawing must use straight alpha at the requested opacity"
+    );
+    let output = root.export(
+        project,
+        vec![
+            ("asset-screen".into(), screen),
+            ("asset-annotations".into(), path),
+        ],
+        "drawn.mp4",
+    );
+    let first = frame(&output, 0.4);
+    let second = frame(&output, 1.4);
+    let dimmed = pixel(&first, 320, 190, 126)[0];
+    assert!(
+        dimmed > 90 && dimmed < 180,
+        "First clip drawing lost its transformed position/opacity: red={dimmed}"
+    );
+    assert!(
+        pixel(&first, 320, 130, 126)[0] < 30,
+        "Cropped drawing pixels remained visible"
+    );
+    assert!(
+        pixel(&second, 320, 160, 90)[0] > 180,
+        "Drawing did not change at the cut boundary"
+    );
+    assert!(
+        pixel(&second, 320, 190, 126)[0] < 30,
+        "Old drawing position survived the cut"
+    );
+}
+
+#[test]
+fn imported_video_sound_follows_the_video_after_a_speed_change() {
+    let root = Fixture::new();
+    let screen = root.video("screen.mp4", "black", "320x180", 1.0, false);
+    let imported = root.video("import.mp4", "red", "320x180", 1.0, true);
+    let mut project = ProjectManifest::new("import-sound", 1.0, 10);
+    project.add_recording_track(TrackKind::Screen, "screen.mp4");
+    project.assets.push(ProjectAsset {
+        id: "asset-import".into(),
+        kind: AssetKind::Video,
+        display_name: Some("import.mp4".into()),
+        is_element: false,
+        generated: false,
+        relative_path: "import.mp4".into(),
+        duration_ticks: 1_000_000,
+        waveform: None,
+    });
+    project.register_imported_video_audio("asset-import", None);
+    let audio_id = project
+        .imported_video_audio_asset("asset-import")
+        .unwrap()
+        .id
+        .clone();
+    project
+        .apply_edit(EditOperation::AppendAssetToVideoTrack {
+            asset_id: "asset-import".into(),
+        })
+        .unwrap();
+    project
+        .apply_edit(EditOperation::SetTrackSpeed {
+            track_id: "track-screen".into(),
+            speed_milli: 2000,
+        })
+        .unwrap();
+    assert_eq!(project.audio_clips().len(), 1);
+    assert_eq!(project.audio_clips()[0].1.timeline_start_ticks, 500_000);
+    assert_eq!(project.audio_clips()[0].1.duration_ticks, 500_000);
+    assert!(rms(&imported, 0.1, 0.5) > 0.05);
+    let output = root.export(
+        project,
+        vec![
+            ("asset-screen".into(), screen),
+            ("asset-import".into(), imported.clone()),
+            (audio_id, imported),
+        ],
+        "edited.mp4",
+    );
+    assert!(probe_media(&output).unwrap().has_audio);
+    let sound = rms(&output, 0.6, 0.3);
+    assert!(
+        sound > 0.05,
+        "Imported soundtrack is missing: RMS={sound}, whole={}, start={}, late={}",
+        rms(&output, 0.0, 1.0),
+        rms(&output, 0.0, 0.4),
+        rms(&output, 0.8, 0.1)
+    );
+    assert!(
+        rms(&output, 0.1, 0.2) < 0.005,
+        "Imported soundtrack played before its owning clip"
+    );
+}
+
+#[test]
+fn mixed_audio_is_not_automatically_attenuated_and_two_hundred_percent_gain_works() {
+    let root = Fixture::new();
+    let screen = root.video("screen.mp4", "black", "160x90", 1.0, false);
+    let audio = root.0.join("tone.wav");
+    assert!(
+        ffmpeg_command()
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=1"
+            ])
+            .arg(&audio)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut project = ProjectManifest::new("audio-mix", 1.0, 10);
+    project.add_recording_track(TrackKind::Screen, "screen.mp4");
+    project.add_recording_track(TrackKind::Microphone, "tone.wav");
+    let baseline = root.export(
+        project.clone(),
+        vec![
+            ("asset-screen".into(), screen.clone()),
+            ("asset-microphone".into(), audio.clone()),
+        ],
+        "baseline.mp4",
+    );
+    let baseline_rms = rms(&baseline, 0.2, 0.5);
+    project.tracks[1].clips[0].audio.gain_milli = 2000;
+    let gain = root.export(
+        project.clone(),
+        vec![
+            ("asset-screen".into(), screen.clone()),
+            ("asset-microphone".into(), audio.clone()),
+        ],
+        "gain.mp4",
+    );
+    assert!((rms(&gain, 0.2, 0.5) / baseline_rms - 2.0).abs() < 0.15);
+    project.tracks[1].clips[0].audio.gain_milli = 1000;
+    project.add_recording_track(TrackKind::SystemAudio, "tone.wav");
+    let mixed = root.export(
+        project,
+        vec![
+            ("asset-screen".into(), screen),
+            ("asset-microphone".into(), audio.clone()),
+            ("asset-system_audio".into(), audio),
+        ],
+        "mixed.mp4",
+    );
+    assert!((rms(&mixed, 0.2, 0.5) / baseline_rms - 2.0).abs() < 0.15);
+}
+
+#[test]
+fn mono_microphone_and_stereo_music_keep_equal_per_source_gain() {
+    let root = Fixture::new(); let screen = root.video("screen.mp4", "black", "160x90", 1.0, false);
+    let mono = root.0.join("mono.wav"); let stereo = root.0.join("stereo.wav");
+    assert!(ffmpeg_command().args(["-v","error","-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=1"])
+        .arg(&mono).status().unwrap().success());
+    assert!(ffmpeg_command().args(["-v","error","-i"]).arg(&mono)
+        .args(["-af","pan=stereo|c0=c0|c1=c0"]).arg(&stereo).status().unwrap().success());
+    assert!(probe_media(&mono).unwrap().audio_mono); assert!(!probe_media(&stereo).unwrap().audio_mono);
+    let mut project = ProjectManifest::new("channel-gain", 1.0, 10);
+    project.add_recording_track(TrackKind::Screen, "screen.mp4"); project.add_recording_track(TrackKind::SystemAudio, "stereo.wav");
+    let baseline = root.export(project.clone(), vec![("asset-screen".into(),screen.clone()),("asset-system_audio".into(),stereo.clone())], "baseline.mp4");
+    project.add_recording_track(TrackKind::Microphone, "mono.wav");
+    let mixed = root.export(project, vec![("asset-screen".into(),screen),("asset-system_audio".into(),stereo),("asset-microphone".into(),mono)], "mixed.mp4");
+    assert!((rms(&mixed,0.2,0.5)/rms(&baseline,0.2,0.5)-2.0).abs() < 0.15,
+        "Mono voice must not acquire a different rematrixing gain than stereo music");
+}
+
+#[test]
+fn ten_minute_timeline_keeps_end_caption_and_audio_after_global_speed_change() {
+    let root = Fixture::new();
+    let source = root.0.join("long.mp4");
+    assert!(
+        ffmpeg_command()
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=gray:size=160x90:rate=1:duration=600",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=600",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-shortest"
+            ])
+            .arg(&source)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut project = ProjectManifest::new("long-timeline", 600.0, 1);
+    project.add_recording_track(TrackKind::Screen, "long.mp4");
+    project.add_embedded_audio_track("long.mp4", None);
+    project
+        .apply_edit(EditOperation::AddCaption {
+            start_ticks: 598_000_000,
+            end_ticks: 600_000_000,
+            text: "The end".into(),
+        })
+        .unwrap();
+    project
+        .apply_edit(EditOperation::SetTrackSpeed {
+            track_id: "track-screen".into(),
+            speed_milli: 2000,
+        })
+        .unwrap();
+    let output = root.export(
+        project,
+        vec![
+            ("asset-screen".into(), source.clone()),
+            ("asset-embedded_audio".into(), source),
+        ],
+        "long-edited.mp4",
+    );
+    assert!((probe_media(&output).unwrap().duration_s - 300.0).abs() < 1.1);
+    assert!(
+        rms(&output, 299.0, 0.7) > 0.05,
+        "End-of-video sound disappeared"
+    );
+    let pixels = frame(&output, 299.0);
+    assert!(
+        pixels
+            .chunks_exact(3)
+            .any(|pixel| pixel.iter().all(|value| *value > 220)),
+        "End caption disappeared"
+    );
+}
+
+#[test]
+#[ignore = "explicit resource test: writes and streams a real 1.24GB raw-video MOV fixture"]
+fn streams_a_gigabyte_source_with_combined_visual_features() {
+    let root = Fixture::new();
+    let source = root.0.join("large.mov");
+    assert!(
+        ffmpeg_command()
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=gray:size=1280x720:rate=15:duration=30",
+                "-c:v",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24"
+            ])
+            .arg(&source)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let size = std::fs::metadata(&source).unwrap().len();
+    assert!(size > 1_000_000_000);
+    let camera = root.video("camera.mp4", "red", "128x128", 30.0, false);
+    let image = root.image("element.png", "100x60");
+    let mut project = ProjectManifest::new("large-composite", 30.0, 15);
+    project.add_recording_track(TrackKind::Screen, "large.mov");
+    project.add_recording_track(TrackKind::Camera, "camera.mp4");
+    project.set_camera_mask(VisualMask::Circle);
+    element(&mut project, 200);
+    project.tracks[2].clips[0].visual.rotation_milli_degrees = 45_000;
+    for (property, _) in VideoAdjustmentProperty::ALL {
+        project.video_adjustments.set(property, 10);
+    }
+    project.pointer_overlay = true;
+    project.interactions.push(InteractionEvent {
+        at_ticks: 0,
+        kind: InteractionKind::CursorMove,
+        x: 4000,
+        y: 4000,
+        cursor: CursorAppearance::Hand,
+    });
+    project.interactions.push(InteractionEvent {
+        at_ticks: 1_000_000,
+        kind: InteractionKind::Click,
+        x: 4000,
+        y: 4000,
+        cursor: CursorAppearance::Hand,
+    });
+    project.auto_zoom = AutoZoomPlan::generate(
+        AutoZoomSettings::default(),
+        &project.interactions,
+        project.duration_ticks,
+    );
+    project.output_canvas.aspect = OutputAspect::Square;
+    project.output_canvas.padding_percent = 5;
+    project.output_canvas.background_rgb = 0x20232f;
+    project
+        .apply_edit(EditOperation::AddCaption {
+            start_ticks: 28_000_000,
+            end_ticks: 30_000_000,
+            text: "Finished".into(),
+        })
+        .unwrap();
+    let annotations = root.0.join("annotations.json");
+    let document = AnnotationDocument {
+        version: 1,
+        snapshots: vec![AnnotationSnapshot {
+            at_ticks: 0,
+            view_box: AnnotationViewBox::default(),
+            strokes: vec![AnnotationStroke {
+                id: 1,
+                tool: AnnotationTool::Line,
+                color: [255, 0, 0, 255],
+                width_milli: 10,
+                points: vec![
+                    AnnotationPoint { x: 1000, y: 2000 },
+                    AnnotationPoint { x: 9000, y: 2000 },
+                ],
+            }],
+        }],
+    };
+    std::fs::write(&annotations, serde_json::to_vec(&document).unwrap()).unwrap();
+    project.add_recording_track(TrackKind::Annotations, "annotations.json");
+    let audio = root.0.join("tone.wav");
+    assert!(
+        ffmpeg_command()
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=30"
+            ])
+            .arg(&audio)
+            .status()
+            .unwrap()
+            .success()
+    );
+    project.add_recording_track(TrackKind::Microphone, "tone.wav");
+    let output = root.export(
+        project,
+        vec![
+            ("asset-screen".into(), source.clone()),
+            ("asset-camera".into(), camera),
+            ("asset-element".into(), image),
+            ("asset-annotations".into(), annotations),
+            ("asset-microphone".into(), audio),
+        ],
+        "large-edited.mp4",
+    );
+    let probe = probe_media(&output).unwrap();
+    assert!((probe.duration_s - 30.0).abs() < 0.2);
+    assert_eq!(std::fs::metadata(source).unwrap().len(), size);
+    assert_eq!(frame(&output, 29.0).len(), 1280 * 1280 * 3);
+    assert!(rms(&output, 29.0, 0.5) > 0.05);
+    println!("Successfully streamed {size} source bytes with combined effects");
+}

@@ -15,6 +15,7 @@
     "windows": [
       {
         "label": "main",
+        "devtools": false,
         "title": "kelios",
         "width": 500,
         "height": 640,
@@ -29,6 +30,7 @@
       },
       {
         "label": "splashscreen",
+        "devtools": false,
         "title": "Kelios",
         "url": "/splashscreen.html",
         "width": 340,
@@ -45,6 +47,7 @@
       },
       {
         "label": "cam-bubble",
+        "devtools": false,
         "url": "/#bubble",
         "width": 240,
         "height": 292,
@@ -63,6 +66,7 @@
       },
       {
         "label": "countdown-overlay",
+        "devtools": false,
         "url": "/#countdown",
         "width": 1,
         "height": 1,
@@ -79,6 +83,7 @@
       },
       {
         "label": "recording-controls",
+        "devtools": false,
         "url": "/#controls",
         "width": 410,
         "height": 64,
@@ -95,6 +100,7 @@
       },
       {
         "label": "camera-controls-menu",
+        "devtools": false,
         "url": "/#camera-controls-menu",
         "width": 216,
         "height": 62,
@@ -111,6 +117,7 @@
       },
       {
         "label": "recording-delete-confirmation",
+        "devtools": false,
         "url": "/#recording-delete-confirmation",
         "width": 286,
         "height": 66,
@@ -127,6 +134,7 @@
       },
       {
         "label": "microphone-controls-menu",
+        "devtools": false,
         "url": "/#microphone-controls-menu",
         "width": 216,
         "height": 126,
@@ -143,6 +151,7 @@
       },
       {
         "label": "recording-preview",
+        "devtools": false,
         "url": "/#recording-preview",
         "width": 420,
         "height": 236,
@@ -161,6 +170,7 @@
       },
       {
         "label": "annotation-overlay",
+        "devtools": false,
         "url": "/#annotations",
         "width": 1,
         "height": 1,
@@ -179,6 +189,7 @@
       },
       {
         "label": "teleprompter",
+        "devtools": false,
         "url": "/#teleprompter",
         "width": 780,
         "height": 320,
@@ -198,7 +209,29 @@
         "shadow": false
       },
       {
+        "label": "invisible-notes",
+        "devtools": false,
+        "url": "/#invisible-notes",
+        "width": 340,
+        "height": 260,
+        "minWidth": 220,
+        "minHeight": 140,
+        "decorations": false,
+        "transparent": true,
+        "backgroundColor": "#00000000",
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "visible": false,
+        "resizable": true,
+        "minimizable": false,
+        "maximizable": false,
+        "closable": false,
+        "shadow": false
+      },
+      {
         "label": "area-selection-overlay",
+        "devtools": false,
         "url": "/#area-selection",
         "width": 1,
         "height": 1,

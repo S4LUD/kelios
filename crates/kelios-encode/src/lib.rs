@@ -23,6 +23,7 @@ use tracing::{info, warn};
 use kelios_project::{AudioWaveform, DEFAULT_WAVEFORM_POINTS_PER_SECOND, WaveformPeak};
 
 mod editor_annotation_export;
+mod editor_caption_export;
 mod editor_export;
 mod editor_export_graph;
 mod editor_pointer_export;
@@ -30,6 +31,7 @@ mod editor_pointer_export;
 /// over the UI (the encoder is spawned from a windowed app).
 mod ffmpeg;
 mod finalize;
+mod editor_video_adjustments;
 mod model;
 mod pipeline;
 
@@ -45,8 +47,17 @@ pub use pipeline::spawn_encoder;
 /// Rasterizes a trusted SVG into a portable PNG for project-owned editor
 /// elements. Export and WebView preview then consume the exact same pixels.
 pub fn render_svg_asset(svg: &[u8], destination: &Path) -> Result<()> {
-    let tree = resvg::usvg::Tree::from_data(svg, &resvg::usvg::Options::default())
-        .context("could not parse element SVG")?;
+    static FONTS: std::sync::OnceLock<std::sync::Arc<resvg::usvg::fontdb::Database>> =
+        std::sync::OnceLock::new();
+    let fonts = FONTS.get_or_init(|| {
+        let mut database = resvg::usvg::fontdb::Database::new();
+        database.load_system_fonts();
+        std::sync::Arc::new(database)
+    });
+    let mut options = resvg::usvg::Options::default();
+    options.fontdb = fonts.clone();
+    let tree =
+        resvg::usvg::Tree::from_data(svg, &options).context("could not parse element SVG")?;
     let source = tree.size();
     let scale = (1024.0 / source.width().max(source.height())).min(1.0);
     let width = (source.width() * scale).round().max(1.0) as u32;
@@ -65,3 +76,5 @@ pub fn render_svg_asset(svg: &[u8], destination: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod editor_export_audit_tests;

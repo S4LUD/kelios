@@ -272,6 +272,40 @@ pub(super) struct TeleprompterSaveArgs {
     pub(super) document: TeleprompterDocument,
 }
 
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub(super) struct NotesDocument {
+    pub(super) text: String,
+    pub(super) font_size: u32,
+    pub(super) opacity: u32,
+}
+
+impl Default for NotesDocument {
+    fn default() -> Self {
+        Self { text: String::new(), font_size: 20, opacity: 85 }
+    }
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct NotesSnapshot {
+    pub(super) document: NotesDocument,
+    pub(super) visible: bool,
+    pub(super) revision: u64,
+}
+
+#[derive(Deserialize)]
+pub(super) struct NotesSaveResp {
+    pub(super) ok: bool,
+    pub(super) data: Option<NotesSnapshot>,
+    pub(super) error: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(super) struct NotesSaveArgs {
+    pub(super) document: NotesDocument,
+}
+
 #[derive(Serialize)]
 pub(super) struct TeleprompterPlayingArgs {
     pub(super) playing: bool,
@@ -449,11 +483,13 @@ pub(super) struct StartResp {
     pub(super) error: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 pub(super) struct EditorSessionInfo {
     pub(super) output_path: String,
     pub(super) project: ProjectManifest,
     pub(super) asset_paths: Vec<EditorAssetPath>,
+    #[serde(default)]
+    pub(super) source_aspect_ratio: Option<f64>,
     #[serde(default)]
     pub(super) recovery_notice: Option<String>,
 }
@@ -525,6 +561,8 @@ pub(super) struct EditorRenameArgs {
 #[derive(Serialize)]
 pub(super) struct EditorEditArgs {
     pub(super) operation: EditOperation,
+    #[serde(rename = "expectedOutputPath")]
+    pub(super) expected_output_path: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -537,6 +575,8 @@ pub(super) struct EditorImportAssetsArgs {
 pub(super) struct EditorCreateElementArgs {
     pub(super) kind: String,
     pub(super) timeline_start_ticks: u64,
+    pub(super) text: Option<String>,
+    pub(super) clip_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -579,6 +619,7 @@ pub(super) struct EditorPreviewAudio {
     pub(super) timeline_start: f64,
     pub(super) timeline_end: f64,
     pub(super) source_start: f64,
+    pub(super) source_duration: f64,
     pub(super) volume: f64,
     pub(super) muted: bool,
     pub(super) fade_in: f64,
@@ -592,6 +633,7 @@ pub(super) struct EditorPreviewVideo {
     pub(super) timeline_start: f64,
     pub(super) timeline_end: f64,
     pub(super) source_start: f64,
+    pub(super) source_duration: f64,
     pub(super) duration: f64,
     pub(super) project_duration: f64,
     pub(super) style: String,

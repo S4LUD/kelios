@@ -133,7 +133,6 @@ pub(super) fn TeleprompterScreen(workspace: Signal<String>) -> Element {
                     div { h1 { "Teleprompter" } p { "Your script stays visible to you and excluded from recordings." } }
                 }
                 div { class: "settings-save-area teleprompter-header-actions",
-                    if !notice.read().is_empty() { span { class: "teleprompter-save-status", "{notice}" } }
                     button {
                         class: "app-primary-action",
                         disabled: !loaded() || saving() || (!current.visible && current.document.script.trim().is_empty()),
@@ -210,7 +209,17 @@ fn TeleprompterRange(
     rsx! {
         label { class: "format-row teleprompter-option-row teleprompter-range-row",
             div { class: "setting-copy", strong { class: "format-label", "{label}" } small { class: "setting-note", "{value:.1}{suffix}" } }
-            input { r#type: "range", min: "{min}", max: "{max}", step: "{step}", value: "{value}", oninput: move |event| if let Ok(value) = event.value().parse::<f64>() { onchange.call(value); } }
+            SettingsSlider {
+                class: "teleprompter-slider",
+                aria_label: label.clone(),
+                min,
+                max,
+                step,
+                value,
+                disabled: false,
+                oninput: move |value: f64| onchange.call(value),
+                oncommit: move |_value: f64| {},
+            }
         }
     }
 }
@@ -273,13 +282,12 @@ pub(super) fn TeleprompterOverlay() -> Element {
     let opacity = current.document.opacity as f64 / 100.0;
     rsx! {
         Stylesheets {}
-        main { class: if current.playing { "teleprompter-overlay playing" } else { "teleprompter-overlay" }, style: "--teleprompter-opacity: {opacity}; --teleprompter-font-size: {current.document.font_size}px; --teleprompter-line-height: {current.document.line_height};",
+        main { class: if current.playing { "recording-utility-overlay teleprompter-overlay playing" } else { "recording-utility-overlay teleprompter-overlay" }, style: "--utility-opacity: {opacity}; --teleprompter-font-size: {current.document.font_size}px; --teleprompter-line-height: {current.document.line_height};",
             onpointerenter: move |_| async move { set_cursor_suppressed(true).await; },
             onpointerleave: move |_| async move { set_cursor_suppressed(false).await; },
-            div { class: "teleprompter-drag-bar", "data-tauri-drag-region": true,
-                onmousedown: move |_| { spawn(async move { let _ = ack_command("start_teleprompter_drag", JsValue::UNDEFINED).await; }); },
-                span { "data-tauri-drag-region": true, "Teleprompter" }
-                span { "data-tauri-drag-region": true, "{current.document.speed:.0} px/s" }
+            div { class: "recording-utility-drag-handle teleprompter-drag-bar", "data-tauri-drag-region": "deep", title: "Drag to move teleprompter",
+                span { "Teleprompter" }
+                span { "{current.document.speed:.0} px/s" }
             }
             div { class: "teleprompter-guide", aria_hidden: "true" }
             div { id: "teleprompter-scroll", class: "teleprompter-scroll",
@@ -310,14 +318,6 @@ async fn save_teleprompter_document(
             .error
             .unwrap_or_else(|| String::from("Could not save the teleprompter."))),
         Err(_) => Err(String::from("Unexpected teleprompter response.")),
-    }
-}
-
-async fn ack_command(command: &str, args: JsValue) -> Result<(), String> {
-    match serde_wasm_bindgen::from_value::<Ack>(invoke(command, args).await) {
-        Ok(response) if response.ok => Ok(()),
-        Ok(response) => Err(response.error.unwrap_or_else(|| String::from("Command failed."))),
-        Err(_) => Err(String::from("Unexpected command response.")),
     }
 }
 

@@ -365,6 +365,10 @@ button.secondary.compact:hover { background: #383a43; }
 .meter.disabled { opacity: 0.38; }
 .volume-control { display: flex; flex: 0 1 260px; align-items: center; gap: 12px; }
 input[type="range"] { margin: 0; accent-color: var(--accent); cursor: pointer; }
+.settings-slider { min-width: 0; height: 20px; appearance: none; background: transparent; }
+.settings-slider::-webkit-slider-runnable-track { height: 8px; border-radius: 999px; background: linear-gradient(to right, #5279e8 0 var(--settings-slider-fill), #e3e6ef var(--settings-slider-fill) 100%); }
+.settings-slider::-webkit-slider-thumb { width: 16px; height: 16px; margin-top: -4px; appearance: none; border: 0; border-radius: 50%; background: #5279e8; }
+.settings-slider:disabled { cursor: default; opacity: .38; }
 .volume-slider { width: 210px; accent-color: var(--accent); }
 .volume-slider:disabled { cursor: default; opacity: 0.38; }
 .volume-value { width: 42px; color: var(--text-soft); font-family: var(--mono); font-size: 10px; text-align: right; font-variant-numeric: tabular-nums; }

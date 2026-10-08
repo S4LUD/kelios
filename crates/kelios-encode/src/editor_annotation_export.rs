@@ -9,7 +9,7 @@ use std::{
     path::PathBuf,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
-use tiny_skia::{LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
+use tiny_skia::{LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform};
 
 #[derive(Clone)]
 struct TimedScene {
@@ -70,6 +70,21 @@ pub(super) fn prepare_annotation_input(
             false
         }
     });
+    // A cut can change the primary clip's crop/position/opacity even when no
+    // new drawing snapshot exists at that time. Split the raster stream there.
+    let boundaries: Vec<_> = project.tracks.iter().filter(|track| track.kind == TrackKind::Screen)
+        .flat_map(|track| &track.clips)
+        .flat_map(|clip| [clip.timeline_start_ticks, clip.timeline_start_ticks.saturating_add(clip.duration_ticks)])
+        .filter(|at| *at < project.duration_ticks).collect();
+    let mut additional = Vec::new();
+    for at in boundaries {
+        if scenes.iter().any(|scene| scene.at_ticks == at) { continue; }
+        let snapshot = scenes.iter().rev().find(|scene| scene.at_ticks <= at).and_then(|scene| scene.snapshot.clone());
+        additional.push(TimedScene { at_ticks: at, snapshot });
+    }
+    scenes.extend(additional);
+    scenes.sort_by_key(|scene| scene.at_ticks);
+    scenes.dedup_by_key(|scene| scene.at_ticks);
     if !scenes.iter().any(|scene| {
         scene
             .snapshot
@@ -106,6 +121,10 @@ pub(super) fn prepare_annotation_input(
             pair[0].snapshot.as_ref(),
             width,
             height,
+            project.tracks.iter().filter(|track| track.kind == TrackKind::Screen).flat_map(|track| &track.clips)
+                .find(|clip| pair[0].at_ticks >= clip.timeline_start_ticks
+                    && pair[0].at_ticks < clip.timeline_start_ticks.saturating_add(clip.duration_ticks))
+                .map(|clip| clip.visual).unwrap_or_default(),
             &directory.join(&name),
         )?;
         writeln!(concat, "file '{name}'")?;
@@ -127,7 +146,9 @@ fn append_clip_scenes(
     clip: &kelios_project::TimelineClip,
     document: &AnnotationDocument,
 ) {
-    let source_end = clip.source_start_ticks.saturating_add(clip.duration_ticks);
+    let source_end = clip
+        .source_start_ticks
+        .saturating_add(clip.source_duration_ticks());
     let initial = document.snapshot_at(clip.source_start_ticks).cloned();
     scenes.push(TimedScene {
         at_ticks: clip.timeline_start_ticks,
@@ -137,9 +158,9 @@ fn append_clip_scenes(
         snapshot.at_ticks > clip.source_start_ticks && snapshot.at_ticks < source_end
     }) {
         scenes.push(TimedScene {
-            at_ticks: clip
-                .timeline_start_ticks
-                .saturating_add(snapshot.at_ticks - clip.source_start_ticks),
+            at_ticks: clip.timeline_start_ticks.saturating_add(
+                clip.timeline_offset_at(snapshot.at_ticks - clip.source_start_ticks),
+            ),
             snapshot: Some(snapshot.clone()),
         });
     }
@@ -155,6 +176,7 @@ fn render_scene_png(
     snapshot: Option<&AnnotationSnapshot>,
     width: u32,
     height: u32,
+    visual: kelios_project::VisualAdjustment,
     destination: &std::path::Path,
 ) -> Result<()> {
     let mut pixmap = Pixmap::new(width, height).context("annotation canvas is too large")?;
@@ -163,9 +185,53 @@ fn render_scene_png(
             render_stroke(&mut pixmap, snapshot, stroke);
         }
     }
-    pixmap
+    // CSS clip-path removes pixels without changing the layer's dimensions.
+    // Apply that same operation before the centered scale/translation.
+    let left = u64::from(width) * u64::from(visual.crop_left) / 10_000;
+    let right = u64::from(width) * u64::from(10_000 - visual.crop_right) / 10_000;
+    let top = u64::from(height) * u64::from(visual.crop_top) / 10_000;
+    let bottom = u64::from(height) * u64::from(10_000 - visual.crop_bottom) / 10_000;
+    for (index, pixel) in pixmap.data_mut().chunks_exact_mut(4).enumerate() {
+        let x = index as u64 % u64::from(width); let y = index as u64 / u64::from(width);
+        if x < left || x >= right || y < top || y >= bottom { pixel.fill(0); }
+    }
+    let scale = f32::from(visual.scale_milli) / 1000.0;
+    let x = width as f32 * ((1.0-scale) * 0.5 + visual.position_x_milli as f32 / 1000.0);
+    let y = height as f32 * ((1.0-scale) * 0.5 + visual.position_y_milli as f32 / 1000.0);
+    let mut output = Pixmap::new(width, height).context("annotation canvas is too large")?;
+    output.draw_pixmap(0, 0, pixmap.as_ref(), &PixmapPaint {
+        opacity: f32::from(visual.opacity_milli) / 1000.0, ..Default::default()
+    }, Transform::from_row(scale, 0.0, 0.0, scale, x, y), None);
+    output
         .save_png(destination)
         .with_context(|| format!("could not render {}", destination.display()))
+}
+
+#[cfg(test)]
+mod transform_tests {
+    use super::*;
+
+    #[test]
+    fn rasterized_drawing_matches_crop_position_scale_and_opacity() {
+        let directory = std::env::temp_dir().join(format!("kelios-drawing-transform-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let snapshot = AnnotationSnapshot { at_ticks: 0, view_box: Default::default(), strokes: vec![AnnotationStroke {
+            id: 1, tool: AnnotationTool::Line, color: [255,0,0,255], width_milli: 30,
+            points: vec![kelios_project::AnnotationPoint { x: 1000, y: 5000 }, kelios_project::AnnotationPoint { x: 9000, y: 5000 }],
+        }] };
+        let path = directory.join("drawing.png");
+        let visual = kelios_project::VisualAdjustment { crop_left: 5000, position_y_milli: 200, scale_milli: 500,
+            opacity_milli: 500, ..Default::default() };
+        render_scene_png(Some(&snapshot), 320, 180, visual, &path).unwrap();
+        let pixmap = Pixmap::load_png(&path).unwrap();
+        let alpha = |x: usize, y: usize| pixmap.data()[(y * 320 + x) * 4 + 3];
+        assert!(alpha(190, 126) > 100 && alpha(190, 126) < 150, "Position/opacity must apply");
+        assert_eq!(alpha(130, 126), 0, "Crop must remove the left half before centered scaling");
+        assert_eq!(alpha(190, 90), 0, "Old drawing position must not remain visible");
+        assert_eq!(alpha(240, 126), 0, "Drawing must respect the reduced scale");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 }
 
 fn render_stroke(pixmap: &mut Pixmap, snapshot: &AnnotationSnapshot, stroke: &AnnotationStroke) {

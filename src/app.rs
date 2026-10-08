@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 
 use dioxus::prelude::*;
+use lucide_dioxus::{RotateCcw, SlidersHorizontal};
 use kelios_project::{
     AnnotationDocument, AnnotationPoint, AnnotationScene, AnnotationStroke, AnnotationTool,
     AssetKind, AudioWaveform, EditOperation, ElementAnimation, ProjectManifest, TimelineClip,
@@ -8,11 +9,11 @@ use kelios_project::{
 };
 use lucide_dioxus::{
     AppWindow, ArrowLeft, ArrowUpRight, AudioLines, BrushCleaning, Camera, CameraOff, Captions,
-    Check, ChevronDown, ChevronUp, Circle, Clapperboard, Clock3, Copy as CopyIcon, Ellipsis,
-    FastForward, Highlighter, Image, Maximize2, Mic, MicOff, Minimize2, Minus, Monitor,
+    Check, ChevronDown, ChevronUp, Circle, CircleGauge, Clapperboard, Clock3, Copy as CopyIcon,
+    Ellipsis, FastForward, Highlighter, Image, Maximize2, Mic, MicOff, Minimize2, Minus, Monitor,
     PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pause, Pencil, Play, Plus,
     RectangleHorizontal, RectangleVertical, Redo2, RefreshCw, Rewind, Scan, Scissors, Settings,
-    Sparkles, Square, Trash, Undo2, Volume2, VolumeX, X,
+    Sparkles, Square, StickyNote, Trash, Undo2, Volume2, VolumeX, X,
 };
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -39,6 +40,7 @@ pub fn App() -> Element {
     }
     let mut workspace = use_signal(|| String::from("recorder"));
     let workspace_transition = use_signal(|| WorkspaceTransition::Idle);
+    let initial_editor_session = use_signal(|| None::<EditorSessionInfo>);
     let theme = use_signal(stored_theme_preference);
     let mut status = use_signal(StatusInfo::default);
     let mut done = use_signal(|| None::<RecordingDone>);
@@ -389,7 +391,7 @@ pub fn App() -> Element {
     });
 
     let recording = status.read().recording;
-    let window_maximizable = workspace.read().starts_with("editor") || workspace() == "projects";
+    let window_maximizable = workspace.read().starts_with("editor");
     let stage_class = workspace_transition().class_name();
 
     rsx! {
@@ -400,18 +402,21 @@ pub fn App() -> Element {
         div { class: "workspace-stage {stage_class}",
             if workspace.read().starts_with("editor") {
                 EditorWindow {
-                    on_projects: move |_| transition_workspace_content("projects", workspace, workspace_transition),
+                    initial_session: initial_editor_session,
+                    on_projects: move |_| workspace_switcher::transition_main_workspace(false, "projects", workspace, error, workspace_transition),
                 }
             } else if workspace.read().as_str() == "projects" {
-                ProjectsScreen { workspace, error, transition: workspace_transition }
+                ProjectsScreen { workspace, error, transition: workspace_transition, initial_editor_session }
             } else if workspace.read().as_str() == "settings" {
                 SettingsScreen { workspace, error, busy, recording, preferences, mic_devices, system_devices: sys_devices, camera_devices: cam_devices, camera_background_busy, mic_level, system_level }
             } else if workspace.read().as_str() == "source-picker" {
                 SourcePicker { workspace, targets: capture_targets, capture_target, capture_region, initial_kind: source_picker_kind, disabled: busy() || recording }
             } else if workspace.read().as_str() == "teleprompter" {
                 TeleprompterScreen { workspace }
+            } else if workspace.read().as_str() == "notes" {
+                InvisibleNotesScreen { workspace }
             } else {
-                RecorderScreen { workspace, status, done, error, busy, capture_targets, capture_target, capture_region, camera_devices: cam_devices, microphone_devices: mic_devices, saved_path, preferences, on_open_source_picker: open_source_picker }
+                RecorderScreen { workspace, transition: workspace_transition, initial_editor_session, status, done, error, busy, capture_targets, capture_target, capture_region, camera_devices: cam_devices, microphone_devices: mic_devices, saved_path, preferences, on_open_source_picker: open_source_picker }
             }
         }
     }

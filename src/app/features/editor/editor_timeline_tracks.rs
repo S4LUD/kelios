@@ -22,11 +22,21 @@ pub(super) fn TimelineTracks(
     duration_seconds: f64,
     frame_rate_numerator: u32,
     frame_rate_denominator: u32,
-    snapping_enabled: bool,
-    hidden_tracks: Vec<String>,
 ) -> Element {
+    let mute_busy = use_signal(|| false);
+    let microphone_track = project
+        .tracks
+        .iter()
+        .find(|track| track.kind == TrackKind::Microphone);
+    let system_audio_track = project
+        .tracks
+        .iter()
+        .find(|track| track.kind == TrackKind::SystemAudio);
     rsx! {
-        for track in project.tracks.iter().filter(|track| !hidden_tracks.contains(&track.id)) {
+        for track in project.tracks.iter().filter(|track| !matches!(
+            track.kind,
+            TrackKind::Camera | TrackKind::Annotations | TrackKind::Microphone | TrackKind::SystemAudio
+        )) {
             div { class: "timeline-track-row", key: "{track.id}",
                 if matches!(
                     track.kind,
@@ -53,18 +63,76 @@ pub(super) fn TimelineTracks(
                             format!("Mute {}", track.name)
                         },
                         aria_pressed: track.muted,
-                        disabled: busy(),
+                        disabled: busy() || mute_busy(),
                         onclick: {
                             let track_id = track.id.clone();
                             let muted = track.muted;
-                            move |_| submit_editor_track_mute(
-                                track_id.clone(), !muted, EditorTrackMuteSignals {
-                                    session, busy, error, can_undo, can_redo,
-                                    playing, playhead_seconds,
-                                },
-                            )
+                            move |_| {
+                                if !busy() {
+                                    submit_editor_track_mute(
+                                        track_id.clone(), !muted, EditorTrackMuteSignals {
+                                            session, busy: mute_busy, error, can_undo, can_redo,
+                                            playing, playhead_seconds,
+                                        },
+                                    );
+                                }
+                            }
                         },
                         {timeline_track_icon(track.kind, track.muted)}
+                    }
+                } else if track.kind == TrackKind::Screen {
+                    div {
+                        class: "timeline-track-label timeline-recorded-audio-controls",
+                        for (audio_track, is_microphone) in [(microphone_track, true), (system_audio_track, false)] {
+                            {
+                                let track_id = audio_track.map(|audio_track| audio_track.id.clone()).unwrap_or_default();
+                                let muted = audio_track.map_or(true, |audio_track| audio_track.muted);
+                                let source_name = if is_microphone { "Microphone" } else { "System audio" };
+                                rsx! { button {
+                                    class: if audio_track.is_none() {
+                                        "timeline-recorded-audio-toggle unavailable"
+                                    } else if muted {
+                                        "timeline-recorded-audio-toggle muted"
+                                    } else {
+                                        "timeline-recorded-audio-toggle"
+                                    },
+                                    title: if audio_track.is_none() {
+                                        format!("No separate {source_name} in this recording")
+                                    } else if muted {
+                                        format!("Turn on {source_name}")
+                                    } else {
+                                        format!("Turn off {source_name}")
+                                    },
+                                    aria_label: if audio_track.is_none() {
+                                        format!("No separate {source_name} in this recording")
+                                    } else if muted {
+                                        format!("Turn on {source_name}")
+                                    } else {
+                                        format!("Turn off {source_name}")
+                                    },
+                                    aria_pressed: !muted,
+                                    disabled: busy() || mute_busy() || audio_track.is_none(),
+                                    onclick: move |_| {
+                                        if !busy() && !track_id.is_empty() {
+                                            submit_editor_track_mute(
+                                                track_id.clone(), !muted, EditorTrackMuteSignals {
+                                                    session, busy: mute_busy, error, can_undo, can_redo,
+                                                    playing, playhead_seconds,
+                                                },
+                                            );
+                                        }
+                                    },
+                                    if is_microphone {
+                                        if muted { MicOff { size: 14, stroke_width: 2 } }
+                                        else { Mic { size: 14, stroke_width: 2 } }
+                                    } else if muted {
+                                        VolumeX { size: 14, stroke_width: 2 }
+                                    } else {
+                                        Volume2 { size: 14, stroke_width: 2 }
+                                    }
+                                } }
+                            }
+                        }
                     }
                 } else {
                     div {
@@ -214,9 +282,6 @@ pub(super) fn TimelineTracks(
                                             / ruler_width
                                             * duration as f64;
                                         let snap_ticks = |raw_ticks: f64| {
-                                            if !snapping_enabled {
-                                                return raw_ticks.round().clamp(0.0, duration as f64) as u64;
-                                            }
                                             let snapped_seconds = snap_timeline_seconds(
                                                 raw_ticks / f64::from(ticks_per_second.max(1)),
                                                 duration_seconds,

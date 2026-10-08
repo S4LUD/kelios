@@ -422,6 +422,8 @@ struct EditorSession {
     project: ProjectManifest,
     asset_paths: Vec<EditorAssetPath>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    source_aspect_ratio: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     recovery_notice: Option<String>,
 }
 

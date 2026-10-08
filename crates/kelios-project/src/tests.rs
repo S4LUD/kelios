@@ -1,6 +1,486 @@
 use super::*;
 
 #[test]
+fn imported_sound_uses_its_video_clip_clock_through_split_move_speed_and_mute() {
+    let mut project = ProjectManifest::new("linked-import-sound", 3.0, 30);
+    project.add_recording_track(TrackKind::Screen, "screen.mp4");
+    project.assets.push(ProjectAsset { id: "import".into(), kind: AssetKind::Video, display_name: Some("demo.mp4".into()),
+        is_element: false, generated: false, relative_path: "assets/demo.mp4".into(), duration_ticks: 2_000_000, waveform: None });
+    project.register_imported_video_audio("import", None);
+    project.register_imported_video_audio("import", None);
+    assert_eq!(project.assets.iter().filter(|asset| asset.kind == AssetKind::Audio).count(), 1);
+    project.apply_edit(EditOperation::AppendAssetToVideoTrack { asset_id: "import".into() }).unwrap();
+    let clip = project.tracks[0].clips[1].id.clone();
+    project.apply_edit(EditOperation::Split { clip_id: clip, timeline_ticks: 4_000_000 }).unwrap();
+    project.apply_edit(EditOperation::SetTrackSpeed { track_id: "track-screen".into(), speed_milli: 2000 }).unwrap();
+    let linked = project.audio_clips();
+    assert_eq!(linked.len(), 2);
+    assert_eq!(linked[0].1.timeline_start_ticks, 1_500_000);
+    assert_eq!(linked[1].1.source_start_ticks, 1_000_000);
+    assert_eq!(linked[1].1.duration_ticks, 500_000);
+    let last = linked[1].1.id.clone();
+    project.apply_edit(EditOperation::Move { clip_id: last.clone(), delta_ticks: -2_000_000 }).unwrap();
+    project.apply_edit(EditOperation::SetAudio { clip_id: last.clone(), gain_milli: 2000, muted: true }).unwrap();
+    let moved = project.audio_clips().into_iter().find(|(_, clip, _)| clip.id == last).unwrap();
+    assert_eq!(moved.1.timeline_start_ticks, 0);
+    assert_eq!(moved.1.source_start_ticks, 1_000_000);
+    assert!(moved.1.audio.muted);
+    assert_eq!(moved.1.audio.gain_milli, 2000);
+    let bytes = serde_json::to_vec(&project).unwrap();
+    assert_eq!(decode_manifest(&bytes, "unused").unwrap(), project);
+}
+
+#[test]
+fn video_adjustments_round_trip_reset_and_reject_invalid_edits() {
+    let mut project = ProjectManifest::new("adjustments", 3.0, 30);
+    project.add_recording_track(TrackKind::Screen, "screen.mp4");
+    let tracks = project.tracks.clone();
+    for (property, _) in VideoAdjustmentProperty::ALL {
+        project.apply_edit(EditOperation::SetVideoAdjustment { property, value: 50 }).unwrap();
+    }
+    assert_eq!(project.tracks, tracks);
+    let encoded = serde_json::to_vec(&project).unwrap();
+    assert_eq!(decode_manifest(&encoded, "unused").unwrap(), project);
+    let before = project.clone();
+    assert!(project.apply_edit(EditOperation::SetVideoAdjustment { property: VideoAdjustmentProperty::Exposure, value: 101 }).is_err());
+    assert_eq!(project, before);
+    project.apply_edit(EditOperation::ResetVideoAdjustments).unwrap();
+    assert!(project.video_adjustments.neutral());
+    // Existing recordings without this field must retain their original look.
+    let mut old = serde_json::to_value(&project).unwrap();
+    old.as_object_mut().unwrap().remove("video_adjustments");
+    old["schema_version"] = serde_json::json!(13);
+    assert!(decode_manifest(&serde_json::to_vec(&old).unwrap(), "unused").unwrap().video_adjustments.neutral());
+}
+
+#[test]
+fn independent_canvas_controls_preserve_each_other_and_unrelated_settings() {
+    let mut project = ProjectManifest::new("independent-canvas", 5.0, 30);
+    project.add_recording_track(TrackKind::Screen, "screen.mp4");
+    project.add_recording_track(TrackKind::Microphone, "mic.wav");
+    let tracks = project.tracks.clone();
+    for operation in [
+        EditOperation::PatchOutputCanvas { aspect: None, background_rgb: None, padding_percent: Some(12) },
+        EditOperation::PatchOutputCanvas { aspect: Some(OutputAspect::Portrait), background_rgb: None, padding_percent: None },
+        EditOperation::PatchOutputCanvas { aspect: None, background_rgb: Some(0x123456), padding_percent: None },
+        EditOperation::PatchOutputCanvas { aspect: None, background_rgb: None, padding_percent: Some(8) },
+    ] {
+        // Exercise the same serialized IPC representation as editor controls.
+        let json = serde_json::to_string(&operation).unwrap();
+        project.apply_edit(serde_json::from_str(&json).unwrap()).unwrap();
+    }
+    assert_eq!(project.output_canvas, OutputCanvas {
+        aspect: OutputAspect::Portrait, background_rgb: 0x123456, padding_percent: 8,
+    });
+    assert_eq!(project.tracks, tracks);
+    let before = project.clone();
+    assert!(project.apply_edit(EditOperation::PatchOutputCanvas {
+        aspect: Some(OutputAspect::Wide), background_rgb: None, padding_percent: Some(21),
+    }).is_err());
+    assert_eq!(project, before);
+}
+
+#[test]
+fn independent_element_controls_do_not_restore_stale_sibling_values() {
+    let mut project = ProjectManifest::new("independent-element", 5.0, 30);
+    project.add_recording_track(TrackKind::Screen, "screen.mp4");
+    project.assets.push(ProjectAsset {
+        id: String::from("element"), kind: AssetKind::Image,
+        display_name: Some(String::from("image.png")), is_element: true, generated: false,
+        relative_path: String::from("assets/image.png"), duration_ticks: 0, waveform: None,
+    });
+    project.apply_edit(EditOperation::AddAssetToTimeline {
+        asset_id: String::from("element"), timeline_start_ticks: 0, as_element: true,
+    }).unwrap();
+    let clip = &project.tracks.iter().find(|track| track.kind == TrackKind::Stickers).unwrap().clips[0];
+    let clip_id = clip.id.clone();
+    let original = clip.visual;
+    let mut moved = original;
+    moved.position_x_milli = 250;
+    let mut faded = original;
+    faded.opacity_milli = 600;
+    let mut animated = original;
+    animated.entrance_animation = ElementAnimation::Fade;
+    for next in [moved, faded, animated] {
+        let operation = EditOperation::PatchElementVisual {
+            clip_id: clip_id.clone(), patch: ElementVisualPatch::between(original, next),
+        };
+        let json = serde_json::to_string(&operation).unwrap();
+        project.apply_edit(serde_json::from_str(&json).unwrap()).unwrap();
+    }
+    let visual = project.tracks.iter().find(|track| track.kind == TrackKind::Stickers).unwrap().clips[0].visual;
+    assert_eq!(visual.position_x_milli, 250);
+    assert_eq!(visual.opacity_milli, 600);
+    assert_eq!(visual.entrance_animation, ElementAnimation::Fade);
+    let before = project.clone();
+    assert!(project.apply_edit(EditOperation::PatchElementVisual {
+        clip_id, patch: ElementVisualPatch { scale_milli: Some(0), ..Default::default() },
+    }).is_err());
+    assert_eq!(project, before);
+}
+
+#[test]
+fn independent_audio_fade_controls_preserve_volume_and_each_other() {
+    let mut project = ProjectManifest::new("independent-audio", 5.0, 30);
+    project.add_recording_track(TrackKind::Screen, "screen.mp4");
+    project.assets.push(ProjectAsset {
+        id: String::from("music"), kind: AssetKind::Audio,
+        display_name: Some(String::from("music.wav")), is_element: false, generated: false,
+        relative_path: String::from("assets/music.wav"), duration_ticks: 5_000_000, waveform: None,
+    });
+    project.apply_edit(EditOperation::AddAssetToTimeline {
+        asset_id: String::from("music"), timeline_start_ticks: 0, as_element: false,
+    }).unwrap();
+    let clip_id = project.tracks.iter().find(|track| track.kind == TrackKind::Audio).unwrap().clips[0].id.clone();
+    project.apply_edit(EditOperation::SetAudio { clip_id: clip_id.clone(), gain_milli: 750, muted: false }).unwrap();
+    for (fade_in_ticks, fade_out_ticks) in [(Some(1_000_000), None), (None, Some(2_000_000))] {
+        project.apply_edit(EditOperation::PatchAudioFades { clip_id: clip_id.clone(), fade_in_ticks, fade_out_ticks }).unwrap();
+    }
+    let audio = project.tracks.iter().find(|track| track.kind == TrackKind::Audio).unwrap().clips[0].audio;
+    assert_eq!(audio.gain_milli, 750);
+    assert_eq!(audio.fade_in_ticks, 1_000_000);
+    assert_eq!(audio.fade_out_ticks, 2_000_000);
+    let before = project.clone();
+    assert!(project.apply_edit(EditOperation::PatchAudioFades { clip_id, fade_in_ticks: Some(4_000_000), fade_out_ticks: None }).is_err());
+    assert_eq!(project, before);
+}
+
+#[test]
+fn recorded_camera_movements_and_visibility_survive_splits_speed_and_cuts() {
+    let mut project = ProjectManifest::new("moving-camera", 4.0, 30);
+    project.add_recording_track(TrackKind::Screen, "screen.mp4");
+    project.add_recording_track(TrackKind::Camera, "camera.mp4");
+    let left = CompositionRect {
+        x_milli: 100,
+        y_milli: 100,
+        width_milli: 200,
+        height_milli: 200,
+    };
+    let right = CompositionRect {
+        x_milli: 700,
+        width_milli: 160,
+        height_milli: 506,
+        ..left
+    };
+    let mut first = project.tracks[1].clips[0].clone();
+    first.duration_ticks = 1_000_000;
+    first.visual.composition = Some(left);
+    first.visual.mask = VisualMask::Circle;
+    let mut second = first.clone();
+    second.id = String::from("camera-right");
+    second.timeline_start_ticks = 2_000_000;
+    second.source_start_ticks = 2_000_000;
+    second.duration_ticks = 2_000_000;
+    second.visual.composition = Some(right);
+    second.visual.mask = VisualMask::None;
+    project.tracks[1].clips = vec![first, second];
+    project
+        .apply_edit(EditOperation::Split {
+            clip_id: String::from("clip-screen"),
+            timeline_ticks: 500_000,
+        })
+        .unwrap();
+    assert_eq!(project.tracks[1].clips.len(), 3);
+    assert_eq!(project.tracks[1].clips[2].visual.composition, Some(right));
+    project
+        .apply_edit(EditOperation::SetTrackSpeed {
+            track_id: String::from("track-screen"),
+            speed_milli: 2_000,
+        })
+        .unwrap();
+    let camera = &project.tracks[1].clips;
+    assert_eq!(camera[2].timeline_start_ticks, 1_000_000);
+    assert_eq!(camera[2].duration_ticks, 1_000_000);
+    assert_eq!(camera[2].source_start_ticks, 2_000_000);
+    assert_eq!(camera[2].visual.composition, Some(right));
+    assert_eq!(camera[0].visual.mask, VisualMask::Circle);
+    assert_eq!(camera[2].visual.mask, VisualMask::None);
+    // The one-second source interval with camera off remains a gap at 2x.
+    assert_eq!(
+        camera[1].timeline_start_ticks + camera[1].duration_ticks,
+        500_000
+    );
+    let mut reordered = project.clone();
+    let first_screen = reordered.tracks[0].clips[0].id.clone();
+    reordered
+        .apply_edit(EditOperation::Move {
+            clip_id: first_screen,
+            delta_ticks: 2_000_000,
+        })
+        .unwrap();
+    assert_eq!(reordered.tracks[1].clips[1].visual.composition, Some(right));
+    assert_eq!(reordered.tracks[1].clips[1].timeline_start_ticks, 750_000);
+    assert_eq!(reordered.tracks[1].clips[2].visual.composition, Some(left));
+    assert_eq!(reordered.tracks[1].clips[2].source_start_ticks, 0);
+    assert_eq!(reordered.tracks[1].clips[2].visual.mask, VisualMask::Circle);
+    reordered.validate().unwrap();
+    let first_screen = project.tracks[0].clips[0].id.clone();
+    project
+        .apply_edit(EditOperation::DeleteClip {
+            clip_id: first_screen,
+        })
+        .unwrap();
+    assert_eq!(project.tracks[1].clips.len(), 2);
+    assert_eq!(project.tracks[1].clips[1].timeline_start_ticks, 750_000);
+    assert_eq!(project.tracks[1].clips[1].visual.composition, Some(right));
+    assert_eq!(project.tracks[1].clips[1].visual.mask, VisualMask::None);
+    project.validate().unwrap();
+}
+
+#[test]
+fn output_canvas_dimensions_and_settings_are_bounded() {
+    let mut project = ProjectManifest::new("canvas", 1.0, 30);
+    project.add_recording_track(TrackKind::Screen, "source.mp4");
+    for (aspect, expected) in [
+        (OutputAspect::Source, (402, 226)),
+        (OutputAspect::Wide, (402, 226)),
+        (OutputAspect::Square, (400, 400)),
+        (OutputAspect::Portrait, (400, 712)),
+    ] {
+        let canvas = OutputCanvas {
+            aspect,
+            padding_percent: 10,
+            ..OutputCanvas::default()
+        };
+        assert_eq!(canvas.dimensions(320, 180), expected);
+        let (width, height) = canvas.content_bounds(expected.0, expected.1);
+        assert!(width < expected.0 && height < expected.1);
+        assert!(width % 2 == 0 && height % 2 == 0);
+        assert!(width >= 320 && height >= 180);
+        project
+            .apply_edit(EditOperation::SetOutputCanvas { canvas })
+            .unwrap();
+    }
+    let old_canvas = project.output_canvas;
+    assert!(
+        project
+            .apply_edit(EditOperation::SetOutputCanvas {
+                canvas: OutputCanvas {
+                    padding_percent: 21,
+                    ..old_canvas
+                },
+            })
+            .is_err()
+    );
+    assert_eq!(project.output_canvas, old_canvas);
+}
+
+#[test]
+fn canvas_preserves_source_detail_for_every_shape_and_padding() {
+    for (width, height) in [(1920, 1080), (1080, 1920), (1366, 768), (640, 640), (2, 2)] {
+        for aspect in [OutputAspect::Source, OutputAspect::Wide, OutputAspect::Square, OutputAspect::Portrait] {
+            for padding_percent in 0..=20 {
+                let canvas = OutputCanvas { aspect, padding_percent, ..OutputCanvas::default() };
+                let (cw, ch) = canvas.dimensions(width, height);
+                let (available_width, available_height) = canvas.content_bounds(cw, ch);
+                assert!(available_width >= width && available_height >= height,
+                    "{width}x{height} {aspect:?} padding={padding_percent}: {cw}x{ch}");
+                assert_eq!((cw % 2, ch % 2), (0, 0));
+            }
+        }
+    }
+    let portrait = OutputCanvas { aspect: OutputAspect::Portrait, ..OutputCanvas::default() };
+    assert_eq!(portrait.dimensions(1920, 1080), (1920, 3414));
+    assert_eq!(OutputCanvas::default().dimensions(1920, 1080), (1920, 1080));
+}
+
+#[test]
+fn older_projects_keep_source_canvas_and_captions_off() {
+    let mut project = ProjectManifest::new("legacy", 1.0, 30);
+    project.add_recording_track(TrackKind::Screen, "source.mp4");
+    let mut json = serde_json::to_value(&project).unwrap();
+    let object = json.as_object_mut().unwrap();
+    object.remove("output_canvas");
+    object.remove("captions_enabled");
+    for track in object.get_mut("tracks").unwrap().as_array_mut().unwrap() {
+        for clip in track.get_mut("clips").unwrap().as_array_mut().unwrap() {
+            clip.as_object_mut().unwrap().remove("speed_milli");
+            clip.as_object_mut()
+                .unwrap()
+                .remove("source_duration_ticks");
+        }
+    }
+    let loaded: ProjectManifest = serde_json::from_value(json).unwrap();
+    assert_eq!(loaded.output_canvas, OutputCanvas::default());
+    assert!(!loaded.captions_enabled);
+    assert_eq!(loaded.tracks[0].clips[0].speed_milli, 1_000);
+    assert_eq!(loaded.tracks[0].clips[0].source_duration_ticks(), 1_000_000);
+    assert!(loaded.validate().is_ok());
+}
+
+#[test]
+fn speeding_one_split_clip_ripples_the_rest_and_keeps_source_mapping() {
+    let mut project = ProjectManifest::new("speed", 4.0, 30);
+    project.add_recording_track(TrackKind::Screen, "source.mp4");
+    project.add_recording_track(TrackKind::Microphone, "microphone.wav");
+    project
+        .apply_edit(EditOperation::Split {
+            clip_id: String::from("clip-screen"),
+            timeline_ticks: 2_000_000,
+        })
+        .unwrap();
+    project
+        .apply_edit(EditOperation::SetClipSpeed {
+            clip_id: String::from("clip-screen"),
+            speed_milli: 2_000,
+        })
+        .unwrap();
+    let screen = &project
+        .tracks
+        .iter()
+        .find(|track| track.kind == TrackKind::Screen)
+        .unwrap()
+        .clips;
+    assert_eq!(screen[0].duration_ticks, 1_000_000);
+    assert_eq!(screen[0].source_duration_ticks(), 2_000_000);
+    assert_eq!(screen[1].timeline_start_ticks, 1_000_000);
+    assert_eq!(screen[1].speed_milli, 1_000);
+    assert_eq!(project.duration_ticks, 3_000_000);
+    assert_eq!(
+        project
+            .recording_source_time_at(500_000)
+            .unwrap()
+            .source_ticks,
+        1_000_000
+    );
+    assert_eq!(
+        project
+            .recording_source_time_at(1_500_000)
+            .unwrap()
+            .source_ticks,
+        2_500_000
+    );
+    let mic = &project
+        .tracks
+        .iter()
+        .find(|track| track.kind == TrackKind::Microphone)
+        .unwrap()
+        .clips;
+    assert_eq!(mic[0].duration_ticks, 1_000_000);
+    assert_eq!(mic[0].source_duration_ticks(), 2_000_000);
+    assert_eq!(mic[1].timeline_start_ticks, 1_000_000);
+    assert!(project.validate().is_ok());
+    project
+        .apply_edit(EditOperation::SetClipSpeed {
+            clip_id: String::from("clip-screen"),
+            speed_milli: 1_000,
+        })
+        .unwrap();
+    assert_eq!(project.duration_ticks, 4_000_000);
+    let restored_screen = &project
+        .tracks
+        .iter()
+        .find(|track| track.kind == TrackKind::Screen)
+        .unwrap()
+        .clips;
+    assert_eq!(restored_screen[0].duration_ticks, 2_000_000);
+    assert_eq!(restored_screen[1].timeline_start_ticks, 2_000_000);
+}
+
+#[test]
+fn changing_video_track_speed_retains_all_split_source_ranges_and_sidecars() {
+    let mut project = ProjectManifest::new("track-speed", 4.0, 30);
+    project.add_recording_track(TrackKind::Screen, "source.mp4");
+    project.add_recording_track(TrackKind::Microphone, "microphone.wav");
+    project
+        .apply_edit(EditOperation::Split {
+            clip_id: String::from("clip-screen"),
+            timeline_ticks: 2_000_000,
+        })
+        .unwrap();
+    let track_id = project
+        .tracks
+        .iter()
+        .find(|track| track.kind == TrackKind::Screen)
+        .unwrap()
+        .id
+        .clone();
+    for (speed_milli, expected_clip_duration) in
+        [(2_000, 1_000_000), (500, 4_000_000), (1_000, 2_000_000)]
+    {
+        project
+            .apply_edit(EditOperation::SetTrackSpeed {
+                track_id: track_id.clone(),
+                speed_milli,
+            })
+            .unwrap();
+        let screen = &project
+            .tracks
+            .iter()
+            .find(|track| track.kind == TrackKind::Screen)
+            .unwrap()
+            .clips;
+        assert_eq!(screen.len(), 2);
+        assert!(screen.iter().all(|clip| {
+            clip.duration_ticks == expected_clip_duration
+                && clip.source_duration_ticks() == 2_000_000
+                && clip.speed_milli == speed_milli
+        }));
+        assert_eq!(screen[1].timeline_start_ticks, expected_clip_duration);
+        assert_eq!(project.duration_ticks, expected_clip_duration * 2);
+        let microphone = &project
+            .tracks
+            .iter()
+            .find(|track| track.kind == TrackKind::Microphone)
+            .unwrap()
+            .clips;
+        assert_eq!(microphone.len(), 2);
+        assert_eq!(microphone[1].timeline_start_ticks, expected_clip_duration);
+        assert!(
+            microphone
+                .iter()
+                .all(|clip| clip.speed_milli == speed_milli)
+        );
+        assert!(project.validate().is_ok());
+    }
+}
+
+#[test]
+fn sped_clip_keeps_recorded_pointer_on_source_clock_after_cut() {
+    let mut project = ProjectManifest::new("speed-pointer", 4.0, 30);
+    project.add_recording_track(TrackKind::Screen, "source.mp4");
+    project.interactions.push(InteractionEvent {
+        at_ticks: 1_500_000,
+        kind: InteractionKind::Click,
+        x: 5_000,
+        y: 5_000,
+        cursor: CursorAppearance::Arrow,
+    });
+    project
+        .apply_edit(EditOperation::Split {
+            clip_id: String::from("clip-screen"),
+            timeline_ticks: 2_000_000,
+        })
+        .unwrap();
+    project
+        .apply_edit(EditOperation::SetClipSpeed {
+            clip_id: String::from("clip-screen"),
+            speed_milli: 2_000,
+        })
+        .unwrap();
+    assert!(
+        project
+            .timeline_recording_interactions()
+            .iter()
+            .any(|event| { event.kind == InteractionKind::Click && event.at_ticks == 750_000 })
+    );
+    project
+        .apply_edit(EditOperation::DeleteRange {
+            start_ticks: 100_000,
+            end_ticks: 200_000,
+        })
+        .unwrap();
+    assert_eq!(project.interactions[0].at_ticks, 1_500_000);
+    assert!(
+        project
+            .timeline_recording_interactions()
+            .iter()
+            .any(|event| { event.kind == InteractionKind::Click && event.at_ticks == 650_000 })
+    );
+    assert!(project.validate().is_ok());
+}
+
+#[test]
 fn recording_tracks_share_the_project_clock() {
     let mut project = ProjectManifest::new("recording-1", 12.5, 60);
     project.add_recording_track(TrackKind::Screen, "screen.mp4");
@@ -398,6 +878,7 @@ fn add_test_transcript(project: &mut ProjectManifest) {
             id: String::from("sentence-1"),
             start_ticks: 1_000_000,
             end_ticks: 3_000_000,
+            linked_media: true,
             words: vec![
                 TranscriptWord {
                     id: String::from("word-1"),
@@ -477,6 +958,41 @@ fn deleting_a_transcript_word_ripple_edits_every_media_track() {
     assert_eq!(remaining.start_ticks, 1_000_000);
     assert_eq!(remaining.end_ticks, 2_000_000);
     assert!(project.validate().is_ok());
+}
+
+#[test]
+fn deleting_a_marked_range_keeps_screen_audio_and_captions_in_sync() {
+    let mut project = ProjectManifest::new("recording-1", 4.0, 30);
+    project.add_recording_track(TrackKind::Screen, "screen.mp4");
+    project.add_recording_track(TrackKind::Microphone, "microphone.wav");
+    add_test_transcript(&mut project);
+    project.captions_enabled = true;
+
+    project
+        .apply_edit(EditOperation::DeleteRange {
+            start_ticks: 1_000_000,
+            end_ticks: 2_000_000,
+        })
+        .unwrap();
+
+    assert_eq!(project.duration_ticks, 3_000_000);
+    assert!(project.captions_enabled);
+    for track in &project.tracks {
+        assert_eq!(track.clips.len(), 2);
+        assert_eq!(track.clips[1].timeline_start_ticks, 1_000_000);
+        assert_eq!(track.clips[1].source_start_ticks, 2_000_000);
+    }
+    assert_eq!(project.transcripts[0].segments[0].text(), "world");
+    assert_eq!(project.transcripts[0].segments[0].start_ticks, 1_000_000);
+    assert!(project.validate().is_ok());
+    assert!(
+        project
+            .apply_edit(EditOperation::DeleteRange {
+                start_ticks: 0,
+                end_ticks: 4_000_000,
+            })
+            .is_err()
+    );
 }
 
 #[test]
@@ -935,4 +1451,59 @@ fn image_elements_move_freely_and_can_extend_to_the_project_bounds() {
     assert_eq!(clip.source_start_ticks, 0);
     assert_eq!(clip.duration_ticks, 4_000_000);
     assert!(project.validate().is_ok());
+}
+#[test]
+fn manual_caption_deletion_does_not_cut_video() {
+    let mut project = ProjectManifest::new("manual-caption", 5.0, 30);
+    project.add_recording_track(TrackKind::Screen, "screen.mp4");
+    project
+        .apply_edit(EditOperation::AddCaption {
+            start_ticks: 1_000_000,
+            end_ticks: 3_000_000,
+            text: String::from("Hello world"),
+        })
+        .unwrap();
+    assert!(project.captions_enabled);
+    assert_eq!(project.transcripts[0].segments[0].text(), "Hello world");
+    assert!(!project.transcripts[0].segments[0].linked_media);
+    let word_id = project.transcripts[0].segments[0].words[0].id.clone();
+    project
+        .apply_edit(EditOperation::DeleteTranscriptWords {
+            transcript_id: String::from("manual-captions"),
+            word_ids: vec![word_id],
+        })
+        .unwrap();
+    assert_eq!(project.duration_ticks, 5_000_000);
+    assert_eq!(project.transcripts[0].segments[0].text(), "world");
+    project
+        .apply_edit(EditOperation::RemoveCaption {
+            segment_id: project.transcripts[0].segments[0].id.clone(),
+        })
+        .unwrap();
+    assert!(!project.captions_enabled);
+    assert!(project.transcripts.is_empty());
+}
+
+#[test]
+fn manual_caption_rejects_overlapping_times_without_mutating_project() {
+    let mut project = ProjectManifest::new("manual-caption-overlap", 5.0, 30);
+    project.add_recording_track(TrackKind::Screen, "screen.mp4");
+    project
+        .apply_edit(EditOperation::AddCaption {
+            start_ticks: 1_000_000,
+            end_ticks: 2_000_000,
+            text: String::from("First"),
+        })
+        .unwrap();
+    let original = project.clone();
+    assert!(
+        project
+            .apply_edit(EditOperation::AddCaption {
+                start_ticks: 1_500_000,
+                end_ticks: 2_500_000,
+                text: String::from("Overlap"),
+            })
+            .is_err()
+    );
+    assert_eq!(project, original);
 }

@@ -27,10 +27,8 @@ pub(super) fn TimelineView(
     let timeline_viewport_width = use_signal(|| 820.0f64);
     let timeline_scroll_width = use_signal(|| 820.0f64);
     let mut timeline_expanded = use_signal(|| false);
-    let mut timeline_menu_open = use_signal(|| false);
-    let mut snapping_enabled = use_signal(|| true);
-    let mut compact_tracks = use_signal(|| false);
-    let mut hidden_tracks = use_signal(Vec::<String>::new);
+    let mut speed_menu_open = use_signal(|| false);
+    let speed_busy = use_signal(|| false);
     use_future(move || async move {
         next_animation_frame().await;
         sync_editor_timeline_scroll_metrics(
@@ -72,6 +70,21 @@ pub(super) fn TimelineView(
                     .saturating_add(clip.duration_ticks)
     });
     let split_clip_id = split_target.map(|clip| clip.id.clone()).unwrap_or_default();
+    let video_track = project
+        .tracks
+        .iter()
+        .find(|track| track.kind == TrackKind::Screen)
+        .filter(|track| track.clips.iter().any(|clip| project.assets.iter().any(|asset| {
+            asset.id == clip.asset_id && asset.kind == AssetKind::Video
+        })));
+    let video_track_id = video_track.map(|track| track.id.clone());
+    let track_speed = video_track.and_then(|track| {
+        let mut speeds = track.clips.iter().filter(|clip| project.assets.iter().any(|asset| {
+            asset.id == clip.asset_id && asset.kind == AssetKind::Video
+        })).map(|clip| clip.speed_milli);
+        let first = speeds.next()?;
+        speeds.all(|speed| speed == first).then_some(first)
+    });
     let can_delete_selected = project
         .tracks
         .iter()
@@ -132,23 +145,23 @@ pub(super) fn TimelineView(
     let visible_track_count = project
         .tracks
         .iter()
-        .filter(|track| !hidden_tracks.read().contains(&track.id))
+        .filter(|track| {
+            !matches!(
+                track.kind,
+                TrackKind::Camera
+                    | TrackKind::Annotations
+                    | TrackKind::Microphone
+                    | TrackKind::SystemAudio
+            )
+        })
         .count();
-    let track_height = if compact_tracks() { 40 } else { 56 };
-    let timeline_natural_height = (136usize + visible_track_count * track_height).clamp(296, 416);
-    let has_toggleable_tracks = project.tracks.iter().any(|track| {
-        matches!(
-            track.kind,
-            TrackKind::Media | TrackKind::Audio | TrackKind::Stickers
-        )
-    });
+    let timeline_natural_height = (136usize + visible_track_count * 56).clamp(296, 416);
 
     rsx! {
         section { class: format!(
-                "editor-timeline{}{}{}",
+                "editor-timeline{}{}",
                 if timeline_expanded() { " expanded" } else { "" },
-                if compact_tracks() { " compact-tracks" } else { "" },
-                if timeline_menu_open() { " menu-open" } else { "" },
+                if speed_menu_open() { " menu-open" } else { "" },
             ),
             id: "editor-timeline",
             style: "--playhead-position: {playhead_percent:.5}%; --timeline-natural-height: {timeline_natural_height}px;",
@@ -206,6 +219,54 @@ pub(super) fn TimelineView(
                             );
                         },
                         Scissors { size: 17, stroke_width: 2 }
+                    }
+                    div { class: "timeline-more-wrap",
+                        button {
+                            class: "timeline-tool-button timeline-speed-control",
+                            title: "Video track speed",
+                            aria_label: "Video track speed",
+                            aria_expanded: speed_menu_open(),
+                            disabled: busy() || speed_busy() || video_track_id.is_none(),
+                            onclick: move |_| speed_menu_open.set(!speed_menu_open()),
+                            CircleGauge { size: 18, stroke_width: 2 }
+                        }
+                        if speed_menu_open() && let Some(track_id) = video_track_id.as_ref() {
+                            button {
+                                class: "timeline-menu-dismiss",
+                                aria_label: "Close speed menu",
+                                onclick: move |_| speed_menu_open.set(false)
+                            }
+                            div { class: "timeline-speed-menu", role: "group", aria_label: "Video track speed",
+                                onclick: move |event| event.stop_propagation(),
+                                for (label, speed_milli) in [("3×", 3_000u16), ("2×", 2_000), ("1×", 1_000), ("0.5×", 500), ("0.25×", 250)] {
+                                    {
+                                        let speed_track_id = track_id.clone();
+                                        rsx! { button {
+                                            class: if track_speed == Some(speed_milli) { "timeline-speed-option active" } else { "timeline-speed-option" },
+                                            aria_pressed: track_speed == Some(speed_milli),
+                                            aria_label: format!("Set video track speed to {label}"),
+                                            disabled: busy() || speed_busy(),
+                                            onclick: move |_| {
+                                                if busy() {
+                                                    return;
+                                                }
+                                                if track_speed == Some(speed_milli) {
+                                                    speed_menu_open.set(false);
+                                                    return;
+                                                }
+                                                submit_editor_track_speed_edit(
+                                                    speed_track_id.clone(), speed_milli,
+                                                    session, speed_busy, error, can_undo, can_redo,
+                                                    playing, playhead_seconds,
+                                                );
+                                                speed_menu_open.set(false);
+                                            },
+                                            "{label}"
+                                        } }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 div { class: "editor-preview-transport", aria_label: "Preview playback controls",
@@ -323,7 +384,7 @@ pub(super) fn TimelineView(
                         aria_label: if timeline_expanded() { "Restore editor layout" } else { "Expand timeline" },
                         aria_pressed: timeline_expanded(),
                         onclick: move |_| {
-                            timeline_menu_open.set(false);
+                            speed_menu_open.set(false);
                             let next = !timeline_expanded();
                             timeline_expanded.set(next);
                             spawn(async move {
@@ -339,72 +400,6 @@ pub(super) fn TimelineView(
                             Minimize2 { size: 17, stroke_width: 2 }
                         } else {
                             Maximize2 { size: 17, stroke_width: 2 }
-                        }
-                    }
-                    div { class: "timeline-more-wrap",
-                        button {
-                            class: "timeline-tool-button",
-                            title: "More timeline actions",
-                            aria_label: "More timeline actions",
-                            aria_expanded: timeline_menu_open(),
-                            onclick: move |_| timeline_menu_open.set(!timeline_menu_open()),
-                            Ellipsis { size: 18, stroke_width: 2 }
-                        }
-                        if timeline_menu_open() {
-                            button {
-                                class: "timeline-menu-dismiss",
-                                aria_label: "Close timeline menu",
-                                onclick: move |_| timeline_menu_open.set(false)
-                            }
-                            div {
-                                class: "timeline-menu",
-                                role: "menu",
-                                onclick: move |event| event.stop_propagation(),
-                                p { class: "timeline-menu-label", "View" }
-                                button {
-                                    class: "timeline-menu-item",
-                                    role: "menuitemcheckbox",
-                                    aria_checked: snapping_enabled(),
-                                    onclick: move |_| snapping_enabled.set(!snapping_enabled()),
-                                    span { "Snap to frames" }
-                                    if snapping_enabled() { Check { size: 15, stroke_width: 2 } }
-                                }
-                                button {
-                                    class: "timeline-menu-item",
-                                    role: "menuitemcheckbox",
-                                    aria_checked: compact_tracks(),
-                                    onclick: move |_| compact_tracks.set(!compact_tracks()),
-                                    span { "Compact track height" }
-                                    if compact_tracks() { Check { size: 15, stroke_width: 2 } }
-                                }
-                                if has_toggleable_tracks {
-                                    p { class: "timeline-menu-label", "Tracks" }
-                                    for track in project.tracks.iter() {
-                                        if matches!(track.kind, TrackKind::Media | TrackKind::Audio | TrackKind::Stickers) {
-                                            {
-                                                let track_id = track.id.clone();
-                                                let hidden = hidden_tracks.read().contains(&track.id);
-                                                rsx! { button {
-                                                    class: "timeline-menu-item",
-                                                    role: "menuitemcheckbox",
-                                                    aria_checked: !hidden,
-                                                    onclick: move |_| {
-                                                        let mut next = hidden_tracks();
-                                                        if let Some(index) = next.iter().position(|id| id == &track_id) {
-                                                            next.remove(index);
-                                                        } else {
-                                                            next.push(track_id.clone());
-                                                        }
-                                                        hidden_tracks.set(next);
-                                                    },
-                                                    span { "{track.name}" }
-                                                    if !hidden { Check { size: 15, stroke_width: 2 } }
-                                                } }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -433,16 +428,12 @@ pub(super) fn TimelineView(
                                 return;
                             };
                             let raw_seconds = duration_seconds * fraction;
-                            let snapped_seconds = if snapping_enabled() {
-                                snap_timeline_seconds(
-                                    raw_seconds,
-                                    duration_seconds,
-                                    frame_rate_numerator,
-                                    frame_rate_denominator,
-                                )
-                            } else {
-                                raw_seconds.clamp(0.0, duration_seconds)
-                            };
+                            let snapped_seconds = snap_timeline_seconds(
+                                raw_seconds,
+                                duration_seconds,
+                                frame_rate_numerator,
+                                frame_rate_denominator,
+                            );
                             let fraction = snapped_seconds / duration_seconds.max(f64::EPSILON);
                             if let Some(media) = editor_preview_media() {
                                 if let Some(ruler) = editor_timeline_ruler() {
@@ -469,16 +460,12 @@ pub(super) fn TimelineView(
                             {
                                 event.prevent_default();
                                 let raw_seconds = duration_seconds * fraction;
-                                let snapped_seconds = if snapping_enabled() {
-                                    snap_timeline_seconds(
-                                        raw_seconds,
-                                        duration_seconds,
-                                        frame_rate_numerator,
-                                        frame_rate_denominator,
-                                    )
-                                } else {
-                                    raw_seconds.clamp(0.0, duration_seconds)
-                                };
+                                let snapped_seconds = snap_timeline_seconds(
+                                    raw_seconds,
+                                    duration_seconds,
+                                    frame_rate_numerator,
+                                    frame_rate_denominator,
+                                );
                                 let fraction = snapped_seconds
                                     / duration_seconds.max(f64::EPSILON);
                                 seek_editor_preview_to_fraction(
@@ -493,16 +480,12 @@ pub(super) fn TimelineView(
                                 )
                             {
                                 let raw_seconds = duration_seconds * fraction;
-                                let snapped_seconds = if snapping_enabled() {
-                                    snap_timeline_seconds(
-                                        raw_seconds,
-                                        duration_seconds,
-                                        frame_rate_numerator,
-                                        frame_rate_denominator,
-                                    )
-                                } else {
-                                    raw_seconds.clamp(0.0, duration_seconds)
-                                };
+                                let snapped_seconds = snap_timeline_seconds(
+                                    raw_seconds,
+                                    duration_seconds,
+                                    frame_rate_numerator,
+                                    frame_rate_denominator,
+                                );
                                 let fraction = snapped_seconds / duration_seconds.max(f64::EPSILON);
                                 seek_editor_preview_to_fraction(
                                     fraction, duration_seconds, playhead_seconds, false,
@@ -558,8 +541,6 @@ pub(super) fn TimelineView(
                         duration_seconds,
                         frame_rate_numerator,
                         frame_rate_denominator,
-                        snapping_enabled: snapping_enabled(),
-                        hidden_tracks: hidden_tracks(),
                     }
                 }
             }

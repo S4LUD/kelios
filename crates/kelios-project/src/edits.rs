@@ -22,10 +22,15 @@ impl ProjectManifest {
             | EditOperation::TrimEnd { clip_id, .. }
             | EditOperation::Split { clip_id, .. }
             | EditOperation::Move { clip_id, .. }
+            | EditOperation::SetClipSpeed { clip_id, .. }
             | EditOperation::DeleteClip { clip_id } => self
                 .clip_position(clip_id)
                 .is_ok_and(|(track, _)| self.tracks[track].kind == TrackKind::Screen),
             EditOperation::StitchTrack { track_id } => self
+                .tracks
+                .iter()
+                .any(|track| track.id == *track_id && track.kind == TrackKind::Screen),
+            EditOperation::SetTrackSpeed { track_id, .. } => self
                 .tracks
                 .iter()
                 .any(|track| track.id == *track_id && track.kind == TrackKind::Screen),
@@ -74,18 +79,69 @@ impl ProjectManifest {
             let asset_id = default_clip.asset_id.clone();
             let asset_duration = asset_durations.get(&asset_id).copied().unwrap_or(0);
             let previous = track.clips.clone();
+            if track.kind == TrackKind::Camera {
+                let track_id = track.id.clone();
+                // Camera clips encode recorded placement/shape and visibility
+                // intervals. Intersect each interval with the edited screen
+                // source ranges instead of stretching one layout over a clip.
+                track.clips = source_clips
+                    .iter()
+                    .flat_map(|screen| {
+                        let track_id = &track_id;
+                        let screen_start = screen.source_start_ticks;
+                        let screen_end = screen_start
+                            .saturating_add(screen.source_duration_ticks())
+                            .min(asset_duration);
+                        previous
+                            .iter()
+                            .enumerate()
+                            .filter_map(move |(index, layout)| {
+                                let start = screen_start.max(layout.source_start_ticks);
+                                let end = screen_end.min(
+                                    layout
+                                        .source_start_ticks
+                                        .saturating_add(layout.source_duration_ticks()),
+                                );
+                                if end <= start {
+                                    return None;
+                                }
+                                let offset = screen.timeline_offset_at(start - screen_start);
+                                let end_offset = screen.timeline_offset_at(end - screen_start);
+                                let duration = end_offset.saturating_sub(offset);
+                                if duration == 0 {
+                                    return None;
+                                }
+                                let mut linked = layout.clone();
+                                linked.id =
+                                    format!("{track_id}-linked-{}-layout-{index}", screen.id);
+                                linked.timeline_start_ticks =
+                                    screen.timeline_start_ticks.saturating_add(offset);
+                                linked.source_start_ticks = start;
+                                linked.duration_ticks = duration;
+                                linked.source_duration_ticks = Some(end - start);
+                                linked.speed_milli = screen.speed_milli;
+                                linked.transition_out = None;
+                                Some(linked)
+                            })
+                    })
+                    .collect();
+                continue;
+            }
             track.clips = source_clips
                 .iter()
                 .filter_map(|screen_clip| {
                     let available = asset_duration.saturating_sub(screen_clip.source_start_ticks);
-                    let duration_ticks = screen_clip.duration_ticks.min(available);
+                    let source_duration = screen_clip.source_duration_ticks().min(available);
+                    let duration_ticks = screen_clip.timeline_offset_at(source_duration);
                     if duration_ticks == 0 {
                         return None;
                     }
                     let mut linked = previous
                         .iter()
                         .find(|clip| {
-                            let end = clip.source_start_ticks.saturating_add(clip.duration_ticks);
+                            let end = clip
+                                .source_start_ticks
+                                .saturating_add(clip.source_duration_ticks());
                             screen_clip.source_start_ticks >= clip.source_start_ticks
                                 && screen_clip.source_start_ticks < end
                         })
@@ -96,6 +152,8 @@ impl ProjectManifest {
                     linked.timeline_start_ticks = screen_clip.timeline_start_ticks;
                     linked.source_start_ticks = screen_clip.source_start_ticks;
                     linked.duration_ticks = duration_ticks;
+                    linked.source_duration_ticks = Some(source_duration);
+                    linked.speed_milli = screen_clip.speed_milli;
                     linked.transition_out = None;
                     linked.audio.fade_in_ticks = linked.audio.fade_in_ticks.min(duration_ticks);
                     linked.audio.fade_out_ticks = linked.audio.fade_out_ticks.min(duration_ticks);
@@ -116,16 +174,179 @@ impl ProjectManifest {
 
     fn apply_edit_unchecked(&mut self, operation: EditOperation) -> Result<(), ProjectEditError> {
         match operation {
+            EditOperation::SetTrackSpeed {
+                track_id,
+                speed_milli,
+            } => {
+                if !matches!(speed_milli, 250 | 500 | 1_000 | 2_000 | 3_000) {
+                    return Err(ProjectEditError::SpeedNotSupported);
+                }
+                let track = self
+                    .tracks
+                    .iter()
+                    .find(|track| track.id == track_id && track.kind == TrackKind::Screen)
+                    .ok_or(ProjectEditError::SpeedNotSupported)?;
+                let clip_ids = track
+                    .clips
+                    .iter()
+                    .filter(|clip| {
+                        self.assets.iter().any(|asset| {
+                            asset.id == clip.asset_id && asset.kind == AssetKind::Video
+                        })
+                    })
+                    .map(|clip| clip.id.clone())
+                    .collect::<Vec<_>>();
+                if clip_ids.is_empty() {
+                    return Err(ProjectEditError::SpeedNotSupported);
+                }
+                for clip_id in clip_ids {
+                    self.apply_edit_unchecked(EditOperation::SetClipSpeed {
+                        clip_id,
+                        speed_milli,
+                    })?;
+                }
+            }
+            EditOperation::SetClipSpeed {
+                clip_id,
+                speed_milli,
+            } => {
+                if !matches!(speed_milli, 250 | 500 | 1_000 | 2_000 | 3_000) {
+                    return Err(ProjectEditError::SpeedNotSupported);
+                }
+                let (track_index, clip_index) = self.clip_position(&clip_id)?;
+                if self.tracks[track_index].kind != TrackKind::Screen
+                    || self.clip_asset_kind(&clip_id)? != AssetKind::Video
+                {
+                    return Err(ProjectEditError::SpeedNotSupported);
+                }
+                let original = self.tracks[track_index].clips[clip_index].clone();
+                let source_duration = original.source_duration_ticks();
+                let new_duration = ((u128::from(source_duration) * 1_000
+                    + u128::from(speed_milli) / 2)
+                    / u128::from(speed_milli))
+                .max(1);
+                let new_duration = u64::try_from(new_duration)
+                    .map_err(|_| ProjectEditError::ArithmeticOverflow)?;
+                let old_start = original.timeline_start_ticks;
+                let old_end = old_start
+                    .checked_add(original.duration_ticks)
+                    .ok_or(ProjectEditError::ArithmeticOverflow)?;
+                let delta = i64::try_from(new_duration)
+                    .ok()
+                    .and_then(|new| {
+                        i64::try_from(original.duration_ticks)
+                            .ok()
+                            .and_then(|old| new.checked_sub(old))
+                    })
+                    .ok_or(ProjectEditError::ArithmeticOverflow)?;
+                self.duration_ticks = add_signed(self.duration_ticks, delta)?;
+                for track in &mut self.tracks {
+                    for clip in &mut track.clips {
+                        if clip.id == clip_id {
+                            clip.duration_ticks = new_duration;
+                            clip.source_duration_ticks = Some(source_duration);
+                            clip.speed_milli = speed_milli;
+                        } else if clip.timeline_start_ticks >= old_end {
+                            clip.timeline_start_ticks =
+                                add_signed(clip.timeline_start_ticks, delta)?;
+                        } else if track.kind != TrackKind::Screen
+                            && clip
+                                .timeline_start_ticks
+                                .saturating_add(clip.duration_ticks)
+                                > old_start
+                        {
+                            let old_source_duration = clip.source_duration_ticks();
+                            let old_clip_end = clip
+                                .timeline_start_ticks
+                                .saturating_add(clip.duration_ticks);
+                            let mapped_start = remap_speed_tick(
+                                clip.timeline_start_ticks,
+                                old_start,
+                                old_end,
+                                new_duration,
+                                delta,
+                            )?;
+                            let mapped_end = remap_speed_tick(
+                                old_clip_end,
+                                old_start,
+                                old_end,
+                                new_duration,
+                                delta,
+                            )?;
+                            clip.timeline_start_ticks = mapped_start;
+                            clip.duration_ticks = mapped_end.saturating_sub(mapped_start).max(1);
+                            clip.source_duration_ticks = Some(old_source_duration);
+                            clip.audio.fade_in_ticks =
+                                clip.audio.fade_in_ticks.min(clip.duration_ticks);
+                            clip.audio.fade_out_ticks = clip
+                                .audio
+                                .fade_out_ticks
+                                .min(clip.duration_ticks.saturating_sub(clip.audio.fade_in_ticks));
+                        }
+                    }
+                }
+                for transcript in &mut self.transcripts {
+                    for segment in &mut transcript.segments {
+                        for word in &mut segment.words {
+                            word.start_ticks = remap_speed_tick(
+                                word.start_ticks,
+                                old_start,
+                                old_end,
+                                new_duration,
+                                delta,
+                            )?;
+                            word.end_ticks = remap_speed_tick(
+                                word.end_ticks,
+                                old_start,
+                                old_end,
+                                new_duration,
+                                delta,
+                            )?;
+                            word.end_ticks = word.end_ticks.max(word.start_ticks.saturating_add(1));
+                        }
+                        if let (Some(first), Some(last)) =
+                            (segment.words.first(), segment.words.last())
+                        {
+                            segment.start_ticks = first.start_ticks;
+                            segment.end_ticks = last.end_ticks;
+                        }
+                    }
+                }
+            }
             EditOperation::TrimStart {
                 clip_id,
                 delta_ticks,
             } => {
                 let is_static_image = self.clip_asset_kind(&clip_id)? == AssetKind::Image;
                 let clip = self.clip_mut(&clip_id)?;
+                let source_removed = if delta_ticks >= 0 {
+                    clip.source_offset_at(delta_ticks as u64)
+                } else {
+                    // Extending before a retimed clip requires additional source
+                    // outside the saved span; keep that operation at 1× only.
+                    if clip.speed_milli != 1_000 {
+                        return Err(ProjectEditError::SpeedNotSupported);
+                    }
+                    delta_ticks.unsigned_abs()
+                };
                 clip.timeline_start_ticks = add_signed(clip.timeline_start_ticks, delta_ticks)?;
                 if !is_static_image {
-                    clip.source_start_ticks = add_signed(clip.source_start_ticks, delta_ticks)?;
+                    clip.source_start_ticks = add_signed(
+                        clip.source_start_ticks,
+                        if delta_ticks >= 0 {
+                            i64::try_from(source_removed)
+                                .map_err(|_| ProjectEditError::ArithmeticOverflow)?
+                        } else {
+                            -i64::try_from(source_removed)
+                                .map_err(|_| ProjectEditError::ArithmeticOverflow)?
+                        },
+                    )?;
                 }
+                clip.source_duration_ticks = Some(if delta_ticks >= 0 {
+                    clip.source_duration_ticks().saturating_sub(source_removed)
+                } else {
+                    clip.source_duration_ticks().saturating_add(source_removed)
+                });
                 clip.duration_ticks = subtract_signed(clip.duration_ticks, delta_ticks)?;
             }
             EditOperation::TrimEnd {
@@ -133,6 +354,23 @@ impl ProjectManifest {
                 delta_ticks,
             } => {
                 let clip = self.clip_mut(&clip_id)?;
+                if delta_ticks < 0 && clip.speed_milli != 1_000 {
+                    return Err(ProjectEditError::SpeedNotSupported);
+                }
+                let source_removed = if delta_ticks >= 0 {
+                    clip.source_duration_ticks().saturating_sub(
+                        clip.source_offset_at(
+                            clip.duration_ticks.saturating_sub(delta_ticks as u64),
+                        ),
+                    )
+                } else {
+                    delta_ticks.unsigned_abs()
+                };
+                clip.source_duration_ticks = Some(if delta_ticks >= 0 {
+                    clip.source_duration_ticks().saturating_sub(source_removed)
+                } else {
+                    clip.source_duration_ticks().saturating_add(source_removed)
+                });
                 clip.duration_ticks = subtract_signed(clip.duration_ticks, delta_ticks)?;
             }
             EditOperation::Move {
@@ -188,15 +426,23 @@ impl ProjectManifest {
                 }
                 let left_duration = timeline_ticks - original.timeline_start_ticks;
                 let right_duration = original.duration_ticks - left_duration;
+                let left_source_duration = original.source_offset_at(left_duration);
                 let mut right = original.clone();
                 right.id = self.unique_split_id(&original.id);
                 right.timeline_start_ticks = timeline_ticks;
                 right.source_start_ticks = original
                     .source_start_ticks
-                    .checked_add(left_duration)
+                    .checked_add(left_source_duration)
                     .ok_or(ProjectEditError::ArithmeticOverflow)?;
                 right.duration_ticks = right_duration;
+                right.source_duration_ticks = Some(
+                    original
+                        .source_duration_ticks()
+                        .saturating_sub(left_source_duration),
+                );
                 self.tracks[track_index].clips[clip_index].duration_ticks = left_duration;
+                self.tracks[track_index].clips[clip_index].source_duration_ticks =
+                    Some(left_source_duration);
                 self.tracks[track_index].clips[clip_index].transition_out = None;
                 self.tracks[track_index].clips.insert(clip_index + 1, right);
             }
@@ -252,7 +498,7 @@ impl ProjectManifest {
                 gain_milli,
                 muted,
             } => {
-                if self.clip_asset_kind(&clip_id)? != AssetKind::Audio {
+                if !self.clip_has_audio(&clip_id) {
                     return Err(ProjectEditError::AdjustmentNotSupported);
                 }
                 let audio = &mut self.clip_mut(&clip_id)?.audio;
@@ -264,12 +510,20 @@ impl ProjectManifest {
                 fade_in_ticks,
                 fade_out_ticks,
             } => {
-                if self.clip_asset_kind(&clip_id)? != AssetKind::Audio {
+                if !self.clip_has_audio(&clip_id) {
                     return Err(ProjectEditError::AdjustmentNotSupported);
                 }
                 let audio = &mut self.clip_mut(&clip_id)?.audio;
                 audio.fade_in_ticks = fade_in_ticks;
                 audio.fade_out_ticks = fade_out_ticks;
+            }
+            EditOperation::PatchAudioFades { clip_id, fade_in_ticks, fade_out_ticks } => {
+                if !self.clip_has_audio(&clip_id) {
+                    return Err(ProjectEditError::AdjustmentNotSupported);
+                }
+                let audio = &mut self.clip_mut(&clip_id)?.audio;
+                if let Some(value) = fade_in_ticks { audio.fade_in_ticks = value; }
+                if let Some(value) = fade_out_ticks { audio.fade_out_ticks = value; }
             }
             EditOperation::AddAssetToTimeline {
                 asset_id,
@@ -328,6 +582,8 @@ impl ProjectManifest {
                     timeline_start_ticks,
                     source_start_ticks: 0,
                     duration_ticks,
+                    source_duration_ticks: None,
+                    speed_milli: 1_000,
                     visual,
                     audio: AudioAdjustment::default(),
                     transition_out: None,
@@ -374,6 +630,8 @@ impl ProjectManifest {
                     timeline_start_ticks,
                     source_start_ticks: 0,
                     duration_ticks,
+                    source_duration_ticks: None,
+                    speed_milli: 1_000,
                     visual: VisualAdjustment::default(),
                     audio: AudioAdjustment::default(),
                     transition_out: None,
@@ -405,6 +663,22 @@ impl ProjectManifest {
                 visual.entrance_animation = entrance_animation;
                 visual.exit_animation = exit_animation;
                 visual.animation_duration_ticks = animation_duration_ticks;
+            }
+            EditOperation::PatchElementVisual { clip_id, patch } => {
+                let (track_index, clip_index) = self.clip_position(&clip_id)?;
+                if self.tracks[track_index].kind != TrackKind::Stickers
+                    || self.clip_asset_kind(&clip_id)? != AssetKind::Image {
+                    return Err(ProjectEditError::AdjustmentNotSupported);
+                }
+                let visual = &mut self.tracks[track_index].clips[clip_index].visual;
+                if let Some(value) = patch.position_x_milli { visual.position_x_milli = value; }
+                if let Some(value) = patch.position_y_milli { visual.position_y_milli = value; }
+                if let Some(value) = patch.scale_milli { visual.scale_milli = value; }
+                if let Some(value) = patch.opacity_milli { visual.opacity_milli = value; }
+                if let Some(value) = patch.rotation_milli_degrees { visual.rotation_milli_degrees = value; }
+                if let Some(value) = patch.entrance_animation { visual.entrance_animation = value; }
+                if let Some(value) = patch.exit_animation { visual.exit_animation = value; }
+                if let Some(value) = patch.animation_duration_ticks { visual.animation_duration_ticks = value; }
             }
             EditOperation::SetTransition {
                 clip_id,
@@ -463,14 +737,48 @@ impl ProjectManifest {
                     .ok_or(ProjectEditError::TranscriptWordsNotFound)?;
                 word.text = text.to_owned();
             }
+            EditOperation::SetCaptionsEnabled { enabled } => {
+                if enabled && self.transcripts.is_empty() {
+                    return Err(ProjectEditError::TranscriptNotFound);
+                }
+                self.captions_enabled = enabled;
+            }
+            EditOperation::SetCaptionStyle { style } => self.caption_style = style,
+            EditOperation::AddCaption {
+                start_ticks,
+                end_ticks,
+                text,
+            } => {
+                self.add_caption(start_ticks, end_ticks, &text)?;
+            }
+            EditOperation::RemoveCaption { segment_id } => {
+                self.remove_caption(&segment_id)?;
+            }
+            EditOperation::SetVideoAdjustment { property, value } => self.video_adjustments.set(property, value),
+            EditOperation::ResetVideoAdjustments => self.video_adjustments = VideoAdjustments::default(),
+            EditOperation::SetOutputCanvas { canvas } => self.output_canvas = canvas,
+            EditOperation::PatchOutputCanvas { aspect, background_rgb, padding_percent } => {
+                if let Some(aspect) = aspect { self.output_canvas.aspect = aspect; }
+                if let Some(rgb) = background_rgb { self.output_canvas.background_rgb = rgb; }
+                if let Some(padding) = padding_percent { self.output_canvas.padding_percent = padding; }
+            }
             EditOperation::DeleteTranscriptWords {
                 transcript_id,
                 word_ids,
             } => {
-                let (start_ticks, end_ticks) =
-                    self.transcript_word_range(&transcript_id, &word_ids)?;
-                self.delete_timeline_range(start_ticks, end_ticks)?;
+                let linked = self.transcript_words_linked(&transcript_id, &word_ids)?;
+                if linked {
+                    let (start_ticks, end_ticks) =
+                        self.transcript_word_range(&transcript_id, &word_ids)?;
+                    self.delete_timeline_range(start_ticks, end_ticks)?;
+                } else {
+                    self.remove_unlinked_transcript_words(&transcript_id, &word_ids)?;
+                }
             }
+            EditOperation::DeleteRange {
+                start_ticks,
+                end_ticks,
+            } => self.delete_timeline_range(start_ticks, end_ticks)?,
         }
         Ok(())
     }
@@ -535,6 +843,156 @@ impl ProjectManifest {
                     .all(|track| track.clips.iter().all(|clip| clip.id != *candidate))
             })
             .expect("finite project cannot exhaust clip IDs")
+    }
+
+    fn add_caption(
+        &mut self,
+        start_ticks: u64,
+        end_ticks: u64,
+        text: &str,
+    ) -> Result<(), ProjectEditError> {
+        let tokens = text.split_whitespace().collect::<Vec<_>>();
+        if start_ticks >= end_ticks
+            || end_ticks > self.duration_ticks
+            || text.len() > 1_000
+            || tokens.is_empty()
+            || tokens.len() > 80
+            || tokens.iter().any(|token| token.len() > 512)
+            || end_ticks - start_ticks < tokens.len() as u64
+        {
+            return Err(ProjectEditError::InvalidTranscriptText);
+        }
+        if self.transcripts.is_empty() {
+            self.transcripts.push(TranscriptTrack {
+                id: String::from("manual-captions"),
+                language: String::from("und"),
+                source_track_id: None,
+                segments: Vec::new(),
+            });
+        }
+        let transcript = &mut self.transcripts[0];
+        if transcript
+            .segments
+            .iter()
+            .any(|segment| start_ticks < segment.end_ticks && end_ticks > segment.start_ticks)
+        {
+            return Err(ProjectEditError::InvalidTranscriptText);
+        }
+        let segment_id = (1u64..)
+            .map(|number| format!("caption-{number}"))
+            .find(|id| {
+                self.transcripts
+                    .iter()
+                    .all(|transcript| transcript.segments.iter().all(|segment| segment.id != *id))
+            })
+            .ok_or(ProjectEditError::InvalidTranscriptText)?;
+        let duration = end_ticks - start_ticks;
+        let count = tokens.len() as u64;
+        let words = tokens
+            .into_iter()
+            .enumerate()
+            .map(|(index, token)| {
+                let index = index as u64;
+                TranscriptWord {
+                    id: format!("{segment_id}-word-{index}"),
+                    text: token.to_owned(),
+                    start_ticks: start_ticks
+                        + (u128::from(duration) * u128::from(index) / u128::from(count)) as u64,
+                    end_ticks: start_ticks
+                        + (u128::from(duration) * u128::from(index + 1) / u128::from(count)) as u64,
+                }
+            })
+            .collect();
+        self.transcripts[0].segments.push(TranscriptSegment {
+            id: segment_id,
+            start_ticks,
+            end_ticks,
+            linked_media: false,
+            words,
+        });
+        self.transcripts[0]
+            .segments
+            .sort_by_key(|segment| segment.start_ticks);
+        self.captions_enabled = true;
+        Ok(())
+    }
+
+    fn remove_caption(&mut self, segment_id: &str) -> Result<(), ProjectEditError> {
+        let transcript = self
+            .transcripts
+            .first_mut()
+            .ok_or(ProjectEditError::TranscriptNotFound)?;
+        let before = transcript.segments.len();
+        transcript
+            .segments
+            .retain(|segment| segment.id != segment_id);
+        if transcript.segments.len() == before {
+            return Err(ProjectEditError::TranscriptSegmentNotFound);
+        }
+        if transcript.segments.is_empty() {
+            self.transcripts.remove(0);
+            self.captions_enabled = false;
+        }
+        Ok(())
+    }
+
+    fn remove_unlinked_transcript_words(
+        &mut self,
+        transcript_id: &str,
+        word_ids: &[String],
+    ) -> Result<(), ProjectEditError> {
+        self.transcript_word_range(transcript_id, word_ids)?;
+        let selected = word_ids.iter().map(String::as_str).collect::<HashSet<_>>();
+        let transcript = self
+            .transcripts
+            .iter_mut()
+            .find(|track| track.id == transcript_id)
+            .ok_or(ProjectEditError::TranscriptNotFound)?;
+        for segment in &mut transcript.segments {
+            segment
+                .words
+                .retain(|word| !selected.contains(word.id.as_str()));
+            if let (Some(first), Some(last)) = (segment.words.first(), segment.words.last()) {
+                segment.start_ticks = first.start_ticks;
+                segment.end_ticks = last.end_ticks;
+            }
+        }
+        transcript
+            .segments
+            .retain(|segment| !segment.words.is_empty());
+        if transcript.segments.is_empty() {
+            self.transcripts.retain(|track| track.id != transcript_id);
+            self.captions_enabled = false;
+        }
+        Ok(())
+    }
+
+    fn transcript_words_linked(
+        &self,
+        transcript_id: &str,
+        word_ids: &[String],
+    ) -> Result<bool, ProjectEditError> {
+        self.transcript_word_range(transcript_id, word_ids)?;
+        let selected = word_ids.iter().map(String::as_str).collect::<HashSet<_>>();
+        let transcript = self
+            .transcripts
+            .iter()
+            .find(|track| track.id == transcript_id)
+            .ok_or(ProjectEditError::TranscriptNotFound)?;
+        let mut linked = None;
+        for segment in &transcript.segments {
+            if segment
+                .words
+                .iter()
+                .any(|word| selected.contains(word.id.as_str()))
+            {
+                if linked.is_some_and(|previous| previous != segment.linked_media) {
+                    return Err(ProjectEditError::TranscriptWordsNotContiguous);
+                }
+                linked = Some(segment.linked_media);
+            }
+        }
+        linked.ok_or(ProjectEditError::TranscriptWordsNotFound)
     }
 
     fn set_transcript_segment_text(
@@ -654,7 +1112,10 @@ impl ProjectManifest {
         end_ticks: u64,
     ) -> Result<(), ProjectEditError> {
         let removed_ticks = end_ticks.saturating_sub(start_ticks);
-        if removed_ticks == 0 || removed_ticks >= self.duration_ticks {
+        if start_ticks >= end_ticks
+            || end_ticks > self.duration_ticks
+            || removed_ticks >= self.duration_ticks
+        {
             return Err(ProjectEditError::CannotDeleteEntireTimeline);
         }
         let mut clip_ids = self
@@ -678,14 +1139,19 @@ impl ProjectManifest {
                 } else if clip.timeline_start_ticks < start_ticks && clip_end > end_ticks {
                     let mut left = clip.clone();
                     left.duration_ticks = start_ticks - clip.timeline_start_ticks;
+                    left.source_duration_ticks = Some(clip.source_offset_at(left.duration_ticks));
                     let mut right = clip;
                     right.id = (1u64..)
                         .map(|sequence| format!("{}-cut-{sequence}", right.id))
                         .find(|candidate| clip_ids.insert(candidate.clone()))
                         .expect("finite project cannot exhaust clip IDs");
+                    let removed_source =
+                        right.source_offset_at(end_ticks - right.timeline_start_ticks);
+                    right.source_duration_ticks =
+                        Some(right.source_duration_ticks().saturating_sub(removed_source));
                     right.source_start_ticks = right
                         .source_start_ticks
-                        .checked_add(end_ticks - right.timeline_start_ticks)
+                        .checked_add(removed_source)
                         .ok_or(ProjectEditError::ArithmeticOverflow)?;
                     right.timeline_start_ticks = start_ticks;
                     right.duration_ticks = clip_end - end_ticks;
@@ -693,11 +1159,19 @@ impl ProjectManifest {
                     next.push(right);
                 } else if clip.timeline_start_ticks < start_ticks {
                     let mut trimmed = clip;
-                    trimmed.duration_ticks = start_ticks - trimmed.timeline_start_ticks;
+                    let duration = start_ticks - trimmed.timeline_start_ticks;
+                    trimmed.source_duration_ticks = Some(trimmed.source_offset_at(duration));
+                    trimmed.duration_ticks = duration;
                     next.push(trimmed);
                 } else if clip_end > end_ticks {
                     let mut trimmed = clip;
-                    let removed_source = end_ticks - trimmed.timeline_start_ticks;
+                    let removed_source =
+                        trimmed.source_offset_at(end_ticks - trimmed.timeline_start_ticks);
+                    trimmed.source_duration_ticks = Some(
+                        trimmed
+                            .source_duration_ticks()
+                            .saturating_sub(removed_source),
+                    );
                     trimmed.source_start_ticks = trimmed
                         .source_start_ticks
                         .checked_add(removed_source)
@@ -731,18 +1205,25 @@ impl ProjectManifest {
                 .segments
                 .retain(|segment| !segment.words.is_empty());
         }
-        self.interactions.retain_mut(|event| {
-            if event.at_ticks < start_ticks {
-                true
-            } else if event.at_ticks >= end_ticks {
-                event.at_ticks -= removed_ticks;
-                true
-            } else {
-                false
-            }
-        });
+        // Recorded pointer/zoom metadata is source-clock data. The surviving
+        // screen clips project it into the new timeline; changing the source
+        // timestamps here would desynchronize later edits and speed changes.
+        if self.recording_source_asset_id.is_none() {
+            self.interactions.retain_mut(|event| {
+                if event.at_ticks < start_ticks {
+                    true
+                } else if event.at_ticks >= end_ticks {
+                    event.at_ticks -= removed_ticks;
+                    true
+                } else {
+                    false
+                }
+            });
+        }
         self.duration_ticks -= removed_ticks;
-        if let Some(plan) = self.auto_zoom.take() {
+        if self.recording_source_asset_id.is_none()
+            && let Some(plan) = self.auto_zoom.take()
+        {
             self.auto_zoom =
                 AutoZoomPlan::generate(plan.settings, &self.interactions, self.duration_ticks);
         }
@@ -814,6 +1295,25 @@ fn add_signed(value: u64, delta: i64) -> Result<u64, ProjectEditError> {
     }
 }
 
+fn remap_speed_tick(
+    tick: u64,
+    start: u64,
+    end: u64,
+    new_duration: u64,
+    delta: i64,
+) -> Result<u64, ProjectEditError> {
+    if tick <= start {
+        Ok(tick)
+    } else if tick >= end {
+        add_signed(tick, delta)
+    } else {
+        let offset = u128::from(tick - start) * u128::from(new_duration) / u128::from(end - start);
+        start
+            .checked_add(u64::try_from(offset).map_err(|_| ProjectEditError::ArithmeticOverflow)?)
+            .ok_or(ProjectEditError::ArithmeticOverflow)
+    }
+}
+
 fn subtract_signed(value: u64, delta: i64) -> Result<u64, ProjectEditError> {
     if delta >= 0 {
         value
@@ -835,6 +1335,7 @@ pub enum ProjectEditError {
     EditOutsideBounds,
     ArithmeticOverflow,
     AdjustmentNotSupported,
+    SpeedNotSupported,
     TransitionNotSupported,
     TranscriptNotFound,
     TranscriptSegmentNotFound,
@@ -857,6 +1358,9 @@ impl std::fmt::Display for ProjectEditError {
             Self::ArithmeticOverflow => formatter.write_str("edit timing is too large"),
             Self::AdjustmentNotSupported => {
                 formatter.write_str("that adjustment is not supported by this clip type")
+            }
+            Self::SpeedNotSupported => {
+                formatter.write_str("select a video clip and choose 0.25×, 0.5×, 1×, 2×, or 3×")
             }
             Self::TransitionNotSupported => {
                 formatter.write_str("select a screen clip that has another clip after it")

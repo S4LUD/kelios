@@ -2,21 +2,11 @@ use super::*;
 
 #[component]
 pub(super) fn EditorAiPanel(on_collapse: EventHandler<()>) -> Element {
-    let selected_model = use_signal(|| String::from("kelios-fast"));
-
     rsx! {
         aside { class: "editor-ai-panel", aria_label: "Kelios AI assistant",
             header { class: "editor-ai-header",
-                SettingsSelect {
-                    aria_label: String::from("AI model"),
-                    options: vec![
-                        (String::from("kelios-fast"), String::from("Kelios Fast")),
-                        (String::from("kelios-creative"), String::from("Kelios Creative")),
-                        (String::from("kelios-reasoning"), String::from("Kelios Reasoning")),
-                    ],
-                    selected: selected_model,
-                    disabled: false,
-                }
+                strong { "Assistant" }
+                span { class: "editor-ai-status", "Coming soon" }
                 button {
                     class: "editor-panel-collapse",
                     title: "Close AI assistant",
@@ -28,26 +18,13 @@ pub(super) fn EditorAiPanel(on_collapse: EventHandler<()>) -> Element {
 
             div { class: "editor-ai-conversation",
                 div { class: "editor-ai-empty",
-                    h2 { "Edit with AI" }
-                    p { "Ask Kelios to refine your recording, summarize changes, or suggest a cleaner cut." }
-                    div { class: "editor-ai-suggestions", aria_label: "Example prompts",
-                        span { "Remove long pauses" }
-                        span { "Generate captions" }
-                        span { "Improve the pacing" }
-                    }
-                }
-            }
-
-            div { class: "editor-ai-composer",
-                textarea {
-                    aria_label: "Message Kelios AI",
-                    placeholder: "Ask Kelios to edit your video…",
-                    rows: "3"
-                }
-                div { class: "editor-ai-composer-footer",
-                    small { "AI actions are coming soon" }
-                    button { aria_label: "Send message", disabled: true,
-                        ArrowUpRight { size: 17, stroke_width: 2 }
+                    span { class: "editor-ai-illustration", aria_hidden: "true", Sparkles { size: 24, stroke_width: 2 } }
+                    h2 { "Your editing assistant" }
+                    p { "AI editing isn’t available yet. All manual tools are ready to use in the left panel." }
+                    div { class: "editor-ai-roadmap", aria_label: "Planned assistant features",
+                        div { Scissors { size: 16, stroke_width: 2 } span { "Suggest cleaner cuts" } }
+                        div { Captions { size: 16, stroke_width: 2 } span { "Generate captions" } }
+                        div { SlidersHorizontal { size: 16, stroke_width: 2 } span { "Suggest visual improvements" } }
                     }
                 }
             }

@@ -107,11 +107,35 @@ impl EngineHandle {
         pip_width: u32,
         desktop_position: (i32, i32),
     ) -> bool {
-        let Some(timeline) = self.camera_layout_timeline.as_mut() else {
-            return false;
-        };
+        let (x, y, width, _) = crate::camera_composition::external_camera_layout(
+            pip_width,
+            CameraPlacement::Absolute {
+                x: desktop_position.0.saturating_sub(self.capture_bounds.x),
+                y: desktop_position.1.saturating_sub(self.capture_bounds.y),
+            },
+            shape,
+            self.source_size,
+            self.capture_bounds,
+        );
+        {
+            let mut feed = self
+                .camera_feed
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some(feed) = feed.as_mut() else {
+                return false;
+            };
+            feed.placement = CameraPlacement::Absolute {
+                x: x as i32,
+                y: y as i32,
+            };
+            feed.pip_width = Some(width);
+            feed.shape = shape;
+        }
         let at_ticks = self.clock.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
-        timeline.update(at_ticks, shape, pip_width, desktop_position);
+        if let Some(timeline) = self.camera_layout_timeline.as_mut() {
+            timeline.update_sampled(at_ticks, self.fps, shape, pip_width, desktop_position);
+        }
         true
     }
 

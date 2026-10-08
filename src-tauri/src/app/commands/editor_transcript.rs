@@ -132,6 +132,7 @@ fn parse_timed_transcript(
             id: segment_id.clone(),
             start_ticks,
             end_ticks,
+            linked_media: source_track_id.is_some(),
             words: timed_words(&segment_id, &text, start_ticks, end_ticks),
         });
     }

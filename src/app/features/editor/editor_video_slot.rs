@@ -38,6 +38,7 @@ pub(super) fn EditorVideoSlot(
             id: "{slot_id}",
             class: if video.active { "editor-preview-media" } else { "editor-preview-media editor-preview-media-buffered" },
             src: "{video.source}",
+            crossorigin: "anonymous",
             style: "{video.style}",
             preload: "auto",
             muted: true,
@@ -45,6 +46,7 @@ pub(super) fn EditorVideoSlot(
             "data-timeline-start": "{video.timeline_start}",
             "data-timeline-end": "{video.timeline_end}",
             "data-source-start": "{video.source_start}",
+            "data-source-duration": "{video.source_duration}",
             "data-duration": "{video.duration}",
             "data-project-duration": "{video.project_duration}",
             "data-position-x-percent": "{video.position_x_percent}",
@@ -66,7 +68,9 @@ pub(super) fn EditorVideoSlot(
                         timeline_start
                     };
                     let _ = media.set_attribute("data-ready", "false");
-                    media.set_current_time(source_start + timeline - timeline_start);
+                    media.set_current_time(source_start + (timeline - timeline_start)
+                        * video.source_duration / (timeline_end - timeline_start).max(0.000_001));
+                    media.set_playback_rate(video.source_duration / (timeline_end - timeline_start).max(0.000_001));
                     if active {
                         if let Some(video) = media.dyn_ref::<web_sys::HtmlVideoElement>() {
                             let height = video.video_height();
@@ -91,6 +95,12 @@ pub(super) fn EditorVideoSlot(
             onseeked: move |_| {
                 if let Some(media) = editor_preview_slot_media(&seeked_slot) {
                     let _ = media.set_attribute("data-ready", "true");
+                    if media.get_attribute("data-editor-video-active").as_deref() == Some("true")
+                        && playing()
+                        && media.paused()
+                    {
+                        let _ = media.play();
+                    }
                 }
             },
             ontimeupdate: move |_| {

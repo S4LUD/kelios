@@ -85,7 +85,7 @@ pub(super) fn EditorExportControl(project_path: String) -> Element {
                         h2 { id: "editor-export-quality-title", "Choose export quality" }
                         p {
                             id: "editor-export-quality-description",
-                            "Export renders your edits into a new H.264 video. Bitrate and file size may differ from the recording, even at source resolution."
+                            "Export renders your edits into a new H.264 video. Bitrate and file size may differ from the recording. Canvas adds space around the selected video resolution, so final dimensions may be larger."
                         }
                     }
                     div { class: "editor-export-quality-options", role: "group", aria_label: "Export quality",
@@ -95,7 +95,7 @@ pub(super) fn EditorExportControl(project_path: String) -> Element {
                             onclick: move |_| selected_quality.set(String::from("standard")),
                             span { class: "editor-export-quality-copy",
                                 strong { "Standard" }
-                                small { "Up to 720p · Smaller file" }
+                                small { "Video up to 720p · Smaller file" }
                             }
                             span { class: "editor-export-quality-check", aria_hidden: "true" }
                         }
@@ -108,7 +108,7 @@ pub(super) fn EditorExportControl(project_path: String) -> Element {
                                     strong { "High" }
                                     em { "Recommended" }
                                 }
-                                small { "Up to 1080p · Crisp, balanced output" }
+                                small { "Video up to 1080p · Crisp, balanced output" }
                             }
                             span { class: "editor-export-quality-check", aria_hidden: "true" }
                         }
@@ -134,6 +134,7 @@ pub(super) fn EditorExportControl(project_path: String) -> Element {
                             disabled: export_starting(),
                             onclick: move |_| async move {
                                 export_starting.set(true);
+                                editor_commands::flush_editor_edits().await;
                                 error.set(String::new());
                                 dismissed_failure.set(String::new());
                                 let Ok(args) = serde_wasm_bindgen::to_value(&EditorExportArgs {

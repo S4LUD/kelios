@@ -28,6 +28,7 @@ async fn open_project_picker_window(app: tauri::AppHandle) -> OpResult<()> {
         tauri::WebviewUrl::App("/#projects".into()),
     )
     .title("Kelios projects")
+    .devtools(false)
     .inner_size(picker_width, picker_height)
     .min_inner_size(720.0_f64.min(picker_width), 480.0_f64.min(picker_height))
     .decorations(false)

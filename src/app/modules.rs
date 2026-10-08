@@ -9,6 +9,10 @@ mod camera_settings;
 mod recording_toast;
 #[path = "components/settings_select.rs"]
 mod settings_select;
+#[path = "components/settings_slider.rs"]
+mod settings_slider;
+#[path = "components/invisible_notes.rs"]
+mod invisible_notes;
 #[path = "components/window_chrome.rs"]
 mod window_chrome;
 #[path = "components/workspace_switcher.rs"]
@@ -25,6 +29,8 @@ mod annotation_toolbar;
 mod editor_annotations;
 #[path = "features/editor/editor_ai_panel.rs"]
 mod editor_ai_panel;
+#[path = "features/editor/editor_audio_playback.rs"]
+mod editor_audio_playback;
 #[path = "features/editor/editor_camera_playback.rs"]
 mod editor_camera_playback;
 #[path = "features/editor/editor_commands.rs"]
@@ -35,6 +41,8 @@ mod editor_export;
 mod editor_playback;
 #[path = "features/editor/editor_preview.rs"]
 mod editor_preview;
+#[path = "features/editor/editor_video_adjustments.rs"]
+mod editor_video_adjustments;
 #[path = "features/editor/editor_timeline.rs"]
 mod editor_timeline;
 #[path = "features/editor/editor_timeline_support.rs"]
@@ -122,16 +130,18 @@ use recording_controls::{CameraControlsMenu, MicrophoneControlsMenu, RecordingCo
 use recording_settings::RecordingSettings;
 use recording_toast::RecordingToast;
 use runtime::{
-    Stylesheets, apply_theme_preference, complete_startup, next_animation_frame,
+    Stylesheets, ack_command, apply_theme_preference, complete_startup, next_animation_frame,
     prefers_reduced_motion, set_cursor_suppressed, sleep_ms, stored_theme_preference,
     stored_theme_preference_override,
 };
 use settings_screen::SettingsScreen;
 use settings_select::SettingsSelect;
+use settings_slider::SettingsSlider;
+use invisible_notes::{InvisibleNotesOverlay, InvisibleNotesScreen, InvisibleNotesUtility};
 use source_picker::SourcePicker;
 use teleprompter::{TeleprompterOverlay, TeleprompterScreen};
 use area_selection::AreaSelectionOverlay;
 use window_chrome::WindowChrome;
 use workspace_switcher::{
-    WorkspaceSwitcher, WorkspaceTransition, transition_workspace_content,
+    WorkspaceSwitcher, WorkspaceTransition,
 };

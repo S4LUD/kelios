@@ -5,6 +5,7 @@ pub(super) fn ProjectsScreen(
     workspace: Signal<String>,
     error: Signal<String>,
     transition: Signal<WorkspaceTransition>,
+    initial_editor_session: Signal<Option<EditorSessionInfo>>,
 ) -> Element {
     let recordings = use_signal(Vec::<EditorRecordingEntry>::new);
     let loading = use_signal(|| true);
@@ -43,7 +44,7 @@ pub(super) fn ProjectsScreen(
                                     aria_label: format!("Open {}", recording.name),
                                     onclick: {
                                         let path = recording.path.clone();
-                                        move |_| open_project(path.clone(), workspace, error, busy, transition)
+                                        move |_| open_project(path.clone(), workspace, error, busy, transition, initial_editor_session)
                                     },
                                     span { class: "project-picker-thumbnail",
                                         if let Some(path) = recording.thumbnail_path.as_ref() {
@@ -134,6 +135,7 @@ fn open_project(
     mut error: Signal<String>,
     mut busy: Signal<bool>,
     transition: Signal<WorkspaceTransition>,
+    mut initial_editor_session: Signal<Option<EditorSessionInfo>>,
 ) {
     if busy() {
         return;
@@ -142,7 +144,10 @@ fn open_project(
     error.set(String::new());
     spawn(async move {
         match load_editor_recording(path).await {
-            Ok(_) => transition_workspace_content("editor-direct", workspace, transition),
+            Ok(next) => {
+                initial_editor_session.set(Some(next));
+                workspace_switcher::transition_main_workspace(true, "editor-direct", workspace, error, transition);
+            }
             Err(message) => error.set(message),
         }
         busy.set(false);

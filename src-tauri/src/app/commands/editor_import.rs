@@ -162,6 +162,10 @@ fn import_editor_assets_blocking(
             duration_ticks,
             waveform,
         });
+        if kind == AssetKind::Video && probe.is_some_and(|probe| probe.has_audio) {
+            edited.register_imported_video_audio(&id,
+                kelios_encode::summarize_media_audio(&canonical_destination).unwrap_or(None));
+        }
         imported_asset_ids.push(id);
     }
     if requested_kind == "video_track" {
@@ -218,15 +222,61 @@ fn editor_element_definition(kind: &str) -> Option<(&'static str, &'static str)>
     })
 }
 
+fn text_element_svg(text: &str) -> Result<String, String> {
+    let text = text.trim();
+    if text.is_empty() || text.chars().count() > 80 || text.chars().any(char::is_control) {
+        return Err(String::from("text must be between 1 and 80 printable characters"));
+    }
+    let escaped = text.chars().map(|character| match character {
+        '&' => "&amp;".to_owned(),
+        '<' => "&lt;".to_owned(),
+        '>' => "&gt;".to_owned(),
+        '"' => "&quot;".to_owned(),
+        '\'' => "&apos;".to_owned(),
+        _ => character.to_string(),
+    }).collect::<String>();
+    let font_size = (1_100.0 / (text.chars().count().max(1) as f64 * 0.6))
+        .clamp(22.0, 76.0);
+    Ok(format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320"><text x="640" y="160" dominant-baseline="middle" text-anchor="middle" font-family="Arial, sans-serif" font-size="{font_size:.1}" font-weight="700" fill="#ffffff" stroke="#000000" stroke-width="7" stroke-linejoin="round" paint-order="stroke">{escaped}</text></svg>"##))
+}
+
+#[cfg(test)]
+mod text_element_tests {
+    use super::text_element_svg;
+
+    #[test]
+    fn text_is_escaped_before_svg_rendering() {
+        let svg = text_element_svg("A < B & C").unwrap();
+        assert!(svg.contains("A &lt; B &amp; C"));
+        assert!(!svg.contains("A < B"));
+        assert!(text_element_svg("\n").is_err());
+    }
+}
+
 #[tauri::command]
 fn create_editor_element(
     kind: String,
     timeline_start_ticks: u64,
+    text: Option<String>,
+    clip_id: Option<String>,
     app: tauri::AppHandle,
     state: State<AppState>,
 ) -> OpResult<EditorEditResult> {
-    let Some((name, svg)) = editor_element_definition(&kind) else {
-        return OpResult::err("unsupported element type");
+    let (name, svg) = if kind == "text" {
+        let value = text.unwrap_or_default();
+        let svg = match text_element_svg(&value) {
+            Ok(svg) => svg,
+            Err(error) => return OpResult::err(error),
+        };
+        (format!("Text: {}", value.trim()), svg)
+    } else {
+        let Some((name, svg)) = editor_element_definition(&kind) else {
+            return OpResult::err("unsupported element type");
+        };
+        if clip_id.is_some() {
+            return OpResult::err("only text elements can be edited this way");
+        }
+        (name.to_owned(), svg.to_owned())
     };
     let current = match state.10.lock().unwrap().clone() {
         Some(session) => session,
@@ -265,20 +315,40 @@ fn create_editor_element(
     edited.assets.push(ProjectAsset {
         id: asset_id.clone(),
         kind: AssetKind::Image,
-        display_name: Some(name.to_owned()),
+        display_name: Some(name.clone()),
         is_element: true,
         generated: true,
         relative_path,
-        duration_ticks: 5u64.saturating_mul(u64::from(edited.timebase.ticks_per_second)),
+        duration_ticks: if kind == "text" { edited.duration_ticks } else { 5u64.saturating_mul(u64::from(edited.timebase.ticks_per_second)) },
         waveform: None,
     });
-    if let Err(error) = edited.apply_edit(EditOperation::AddAssetToTimeline {
-        asset_id,
-        timeline_start_ticks,
-        as_element: true,
-    }) {
+    let change = if let Some(clip_id) = clip_id {
+        let Some(clip) = edited.tracks.iter_mut()
+            .find(|track| track.kind == TrackKind::Stickers)
+            .and_then(|track| track.clips.iter_mut().find(|clip| clip.id == clip_id)) else {
+            let _ = std::fs::remove_file(&destination);
+            return OpResult::err("selected text element is unavailable");
+        };
+        let previous_is_text = current.project.assets.iter()
+            .find(|asset| asset.id == clip.asset_id && asset.generated)
+            .and_then(|asset| asset.display_name.as_deref())
+            .is_some_and(|name| name.starts_with("Text: "));
+        if !previous_is_text {
+            let _ = std::fs::remove_file(&destination);
+            return OpResult::err("selected element is not editable text");
+        }
+        clip.asset_id = asset_id;
+        edited.validate().map_err(|error| error.to_string())
+    } else {
+        edited.apply_edit(EditOperation::AddAssetToTimeline {
+            asset_id,
+            timeline_start_ticks,
+            as_element: true,
+        }).map_err(|error| error.to_string())
+    };
+    if let Err(error) = change {
         let _ = std::fs::remove_file(destination);
-        return OpResult::err(error.to_string());
+        return OpResult::err(error);
     }
     if let Err(error) = persist_editor_project(&app, &output_path, &edited) {
         let _ = std::fs::remove_file(destination);
@@ -288,7 +358,7 @@ fn create_editor_element(
     history.ensure_project(&current.output_path);
     history.push_undo(EditorHistoryEntry {
         project: current.project,
-        label: format!("Added {name}"),
+        label: if kind == "text" { String::from("Changed text overlay") } else { format!("Added {name}") },
     });
     history.redo.clear();
     *state.10.lock().unwrap() = Some(make_editor_session(&app, output_path, edited.clone()));

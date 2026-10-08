@@ -4,6 +4,8 @@ use super::*;
 #[component]
 pub(super) fn RecorderScreen(
     workspace: Signal<String>,
+    transition: Signal<WorkspaceTransition>,
+    initial_editor_session: Signal<Option<EditorSessionInfo>>,
     status: Signal<StatusInfo>,
     done: Signal<Option<RecordingDone>>,
     error: Signal<String>,
@@ -81,7 +83,7 @@ pub(super) fn RecorderScreen(
             RecordingSettings { recording: current.recording, busy, error, actions, capture_targets, capture_target, capture_region, workspace, on_open_source_picker: target_picker }
             if !error.read().is_empty() { p { class: "recorder-error", role: "alert", "{error}" } }
             if let Some(info) = done.read().as_ref() {
-                RecordingToast { info: info.clone(), done, saved_path, workspace, error }
+                RecordingToast { info: info.clone(), done, saved_path, workspace, transition, initial_editor_session, error }
             }
         }
     }

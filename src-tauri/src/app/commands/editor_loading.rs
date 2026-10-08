@@ -1,14 +1,25 @@
 fn make_editor_session(
     app: &tauri::AppHandle,
     output_path: std::path::PathBuf,
-    project: ProjectManifest,
+    mut project: ProjectManifest,
 ) -> EditorSession {
     let asset_root = if output_path.is_dir() {
         output_path.as_path()
     } else {
         output_path.parent().unwrap_or(output_path.as_path())
     };
-    let asset_paths = project
+    // Backfill companion audio metadata for imports saved by earlier builds.
+    // No source rewriting or extra audio timeline is needed.
+    let imported_videos: Vec<_> = project.assets.iter().filter(|asset| asset.kind == AssetKind::Video
+        && asset.display_name.is_some() && !asset.is_element
+        && project.imported_video_audio_asset(&asset.id).is_none()).cloned().collect();
+    for asset in imported_videos {
+        let path = asset_root.join(&asset.relative_path);
+        if kelios_encode::probe_media(&path).is_ok_and(|probe| probe.has_audio) {
+            project.register_imported_video_audio(&asset.id, kelios_encode::summarize_media_audio(&path).unwrap_or(None));
+        }
+    }
+    let asset_paths: Vec<EditorAssetPath> = project
         .assets
         .iter()
         .enumerate()
@@ -36,6 +47,19 @@ fn make_editor_session(
             }
         })
         .collect();
+    let source_aspect_ratio = project.recording_source_asset_id.as_ref()
+        .and_then(|id| asset_paths.iter().find(|asset| &asset.asset_id == id))
+        .or_else(|| project
+        .tracks
+        .iter()
+        .find(|track| track.kind == TrackKind::Screen)
+        .and_then(|track| track.clips.first())
+        .and_then(|clip| asset_paths.iter().find(|asset| asset.asset_id == clip.asset_id)))
+        .and_then(|asset| kelios_encode::probe_media(std::path::Path::new(&asset.path)).ok())
+        .and_then(|probe| match (probe.width, probe.height) {
+            (Some(width), Some(height)) if height > 0 => Some(f64::from(width) / f64::from(height)),
+            _ => None,
+        });
     let recovery_notice = output_path
         .is_dir()
         .then(|| take_project_recovery_notice(&output_path))
@@ -44,6 +68,7 @@ fn make_editor_session(
         output_path: output_path.to_string_lossy().into_owned(),
         project,
         asset_paths,
+        source_aspect_ratio,
         recovery_notice,
     }
 }
@@ -246,7 +271,9 @@ fn read_valid_combined_cache(
         let Ok(metadata) = candidate.metadata() else { continue };
         if !metadata.is_file() || metadata.len() > MAX_CACHE_BYTES { continue; }
         let Ok(bytes) = std::fs::read(candidate) else { continue };
-        let Ok(cache) = serde_json::from_slice::<CombinedProjectCache>(&bytes) else { continue };
+        let Ok(mut cache) = serde_json::from_slice::<CombinedProjectCache>(&bytes) else { continue };
+        let Ok(project) = upgrade_combined_cache_project(&cache.project) else { continue };
+        cache.project = project;
         let valid = cache.source_path == canonical_source.to_string_lossy()
             && cache.source_len == source_len
             && cache.source_modified_ms == source_modified_ms
@@ -257,6 +284,31 @@ fn read_valid_combined_cache(
         if valid { return Some(cache.project); }
     }
     None
+}
+
+fn upgrade_combined_cache_project(project: &ProjectManifest) -> Result<ProjectManifest, String> {
+    let bytes = serde_json::to_vec(project).map_err(|error| error.to_string())?;
+    kelios_project::decode_manifest(&bytes, &project.project_id).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod combined_cache_migration_tests {
+    use super::*;
+
+    #[test]
+    fn upgrading_a_combined_cache_keeps_cuts_speed_and_visual_edits() {
+        let mut project = ProjectManifest::new("cached-edit", 4.0, 30);
+        project.add_recording_track(TrackKind::Screen, "recording.mp4");
+        project.apply_edit(EditOperation::Split { clip_id: "clip-screen".into(), timeline_ticks: 2_000_000 }).unwrap();
+        project.apply_edit(EditOperation::SetTrackSpeed { track_id: "track-screen".into(), speed_milli: 2000 }).unwrap();
+        project.tracks[0].clips[0].visual.crop_left = 1000;
+        project.schema_version = 13;
+        let upgraded = upgrade_combined_cache_project(&project).unwrap();
+        assert_eq!(upgraded.schema_version, kelios_project::CURRENT_SCHEMA_VERSION);
+        assert_eq!(upgraded.tracks, project.tracks);
+        assert_eq!(upgraded.duration_ticks, project.duration_ticks);
+        assert_eq!(project.schema_version, 13, "Migration must not modify the original object/file");
+    }
 }
 
 fn read_combined_recording(
@@ -382,7 +434,10 @@ fn list_editor_recordings_blocking(app: &tauri::AppHandle) -> OpResult<Vec<Edito
             .and_then(|extension| extension.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if !path.is_file() || !matches!(extension.as_str(), "mp4" | "mkv") {
+        if !path.is_file()
+            || !matches!(extension.as_str(), "mp4" | "mkv")
+            || !is_standalone_kelios_recording(&path)
+        {
             continue;
         }
         let Ok(metadata) = path.metadata() else {
@@ -420,6 +475,31 @@ fn list_editor_recordings_blocking(app: &tauri::AppHandle) -> OpResult<Vec<Edito
     });
     recordings.truncate(500);
     OpResult::ok(recordings)
+}
+
+/// Combined recordings created by the recorder have a reserved timestamp stem.
+/// Exported files may be saved beside them, but they are outputs, not projects.
+fn is_standalone_kelios_recording(path: &std::path::Path) -> bool {
+    let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+        return false;
+    };
+    let Some(timestamp) = stem.strip_prefix("kelios-") else {
+        return false;
+    };
+    (13..=20).contains(&timestamp.len()) && timestamp.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+#[cfg(test)]
+mod standalone_recording_tests {
+    use super::is_standalone_kelios_recording;
+    use std::path::Path;
+
+    #[test]
+    fn exported_files_are_not_projects() {
+        assert!(is_standalone_kelios_recording(Path::new("kelios-1790761224562.mp4")));
+        assert!(!is_standalone_kelios_recording(Path::new("kelios-1790761224562-edited.mp4")));
+        assert!(!is_standalone_kelios_recording(Path::new("finished-video.mp4")));
+    }
 }
 
 fn cached_editor_thumbnail(

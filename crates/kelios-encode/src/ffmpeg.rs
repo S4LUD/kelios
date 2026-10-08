@@ -54,6 +54,9 @@ pub struct MediaProbe {
     pub duration_s: f64,
     pub fps: u32,
     pub has_audio: bool,
+    /// Identifies a mono stream so the editor can explicitly duplicate it into
+    /// stereo, matching Web Audio's speaker upmix without a -3dB rematrix.
+    pub audio_mono: bool,
     pub width: Option<u32>,
     pub height: Option<u32>,
 }
@@ -65,14 +68,19 @@ pub fn probe_media(path: &Path) -> Result<MediaProbe> {
         .output()
         .with_context(|| format!("failed to inspect {}", path.display()))?;
     let description = String::from_utf8_lossy(&output.stderr);
-    let duration_s = parse_ffmpeg_duration(&description)
-        .with_context(|| format!("could not determine duration for {}", path.display()))?;
     let fps = parse_ffmpeg_fps(&description).unwrap_or(30).clamp(1, 240);
     let dimensions = parse_ffmpeg_dimensions(&description);
+    // Still-image inputs have dimensions but no container duration. Timeline
+    // placement supplies their duration; callers importing video/audio still
+    // reject a zero duration rather than inventing one.
+    let duration_s = parse_ffmpeg_duration(&description).or_else(|| dimensions.map(|_| 0.0))
+        .with_context(|| format!("could not determine duration for {}", path.display()))?;
     Ok(MediaProbe {
         duration_s,
         fps,
         has_audio: description.lines().any(|line| line.contains("Audio:")),
+        audio_mono: description.lines().filter(|line| line.contains("Audio:"))
+            .any(|line| line.split(',').any(|field| matches!(field.trim(), "mono" | "1 channels"))),
         width: dimensions.map(|value| value.0),
         height: dimensions.map(|value| value.1),
     })

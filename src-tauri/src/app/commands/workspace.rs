@@ -5,10 +5,11 @@ async fn set_main_workspace(
     app: tauri::AppHandle,
 ) -> Result<OpResult<()>, String> {
     let animate = !reduced_motion.unwrap_or(false);
-    let result =
-        tauri::async_runtime::spawn_blocking(move || configure_main_workspace(&app, editor, animate))
-            .await
-            .map_err(|error| format!("workspace transition did not complete: {error}"))?;
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        configure_main_workspace(&app, editor, animate)
+    })
+    .await
+    .map_err(|error| format!("workspace transition did not complete: {error}"))?;
     Ok(match result {
         Ok(()) => OpResult::ok(()),
         Err(error) => OpResult::err(error),
@@ -23,61 +24,91 @@ fn configure_main_workspace(
     let window = app
         .get_webview_window("main")
         .ok_or_else(|| String::from("main window is unavailable"))?;
-    let maximized = window.is_maximized().unwrap_or(false);
+    let maximized = window
+        .is_maximized()
+        .map_err(|error| format!("could not read window state: {error}"))?;
     let state: State<AppState> = app.state();
-    let mut workspace = state.18.lock().unwrap();
-
-    if editor == workspace.editor_active {
+    let (was_editor, compact_size, compact_position) = {
+        let workspace = state.18.lock().unwrap();
+        (
+            workspace.editor_active,
+            workspace.recorder_size,
+            workspace.recorder_position,
+        )
+    };
+    if editor == was_editor {
+        // Switching among Recorder, Projects, and utilities changes content
+        // only. No resize, recenter, or bounds updates are needed.
+        if editor && !maximized {
+            window
+                .maximize()
+                .map_err(|error| format!("could not maximize the editor: {error}"))?;
+        }
         return Ok(());
     }
+    let saved_size = if editor {
+        Some(
+            window
+                .inner_size()
+                .map_err(|error| format!("could not save the compact window size: {error}"))?,
+        )
+    } else {
+        compact_size
+    };
+    let saved_position = if editor {
+        Some(
+            window
+                .outer_position()
+                .map_err(|error| format!("could not save the compact window position: {error}"))?,
+        )
+    } else {
+        compact_position
+    };
     if editor {
-        if !maximized {
-            workspace.recorder_size = window.inner_size().ok();
-            workspace.recorder_position = window.outer_position().ok();
-        }
-        workspace.editor_active = true;
-        drop(workspace);
         window
             .set_maximizable(true)
-            .map_err(|error| format!("could not enable editor maximizing: {error}"))?;
+            .map_err(|error| format!("could not enable maximizing: {error}"))?;
         window
             .set_resizable(true)
-            .map_err(|error| format!("could not enable editor resizing: {error}"))?;
-        if !maximized {
-            let (width, height) = editor_workspace_size(&window);
-            let scale = window.scale_factor().unwrap_or(1.0);
-            let target_size = tauri::LogicalSize::new(width, height).to_physical(scale);
-            let target_position = centered_window_position(&window, target_size);
-            transition_window_bounds(&window, target_size, target_position, animate)?;
-        }
-        let _ = window.set_min_size(Some(tauri::LogicalSize::new(760.0, 520.0)));
-        return Ok(());
-    }
-
-    let recorder_size = workspace.recorder_size.take();
-    let recorder_position = workspace.recorder_position.take();
-    workspace.editor_active = false;
-    drop(workspace);
-    if maximized {
+            .map_err(|error| format!("could not enable resizing: {error}"))?;
+        // Seed the normal/restore rectangle before maximizing. Otherwise the
+        // OS restores the compact recorder rectangle on the first unmaximize.
+        let (editor_size, editor_position) = editor_restored_window_bounds(&window)?;
         window
-            .unmaximize()
-            .map_err(|error| format!("could not restore the recorder window: {error}"))?;
+            .set_min_size(Some(editor_size))
+            .map_err(|error| format!("could not set the editor minimum size: {error}"))?;
+        transition_window_bounds(&window, editor_size, editor_position, false)?;
+        window
+            .maximize()
+            .map_err(|error| format!("could not maximize the editor: {error}"))?;
+    } else {
+        if maximized {
+            window
+                .unmaximize()
+                .map_err(|error| format!("could not restore the compact window: {error}"))?;
+        }
+        window
+            .set_min_size(None::<tauri::LogicalSize<f64>>)
+            .map_err(|error| format!("could not clear the editor minimum size: {error}"))?;
+        if let Some(size) = saved_size {
+            let position =
+                saved_position.unwrap_or_else(|| centered_window_position(&window, size));
+            transition_window_bounds(&window, size, position, animate)?;
+        }
+        window
+            .set_resizable(false)
+            .map_err(|error| format!("could not restore compact sizing: {error}"))?;
+        window
+            .set_maximizable(false)
+            .map_err(|error| format!("could not disable compact maximizing: {error}"))?;
     }
-    let _ = window.set_min_size(None::<tauri::LogicalSize<f64>>);
-    if let Some(size) = recorder_size {
-        let position = recorder_position
-            .unwrap_or_else(|| centered_window_position(&window, size));
-        transition_window_bounds(&window, size, position, animate)?;
-    }
-    window
-        .set_resizable(false)
-        .map_err(|error| format!("could not restore recorder sizing: {error}"))?;
-    window
-        .set_maximizable(false)
-        .map_err(|error| format!("could not disable recorder maximizing: {error}"))?;
+    set_main_window_frame(&window, editor);
+    let mut workspace = state.18.lock().unwrap();
+    workspace.editor_active = editor;
+    workspace.recorder_size = if editor { saved_size } else { None };
+    workspace.recorder_position = if editor { saved_position } else { None };
     Ok(())
 }
-
 fn centered_window_position(
     window: &tauri::WebviewWindow,
     size: tauri::PhysicalSize<u32>,
@@ -91,6 +122,77 @@ fn centered_window_position(
         origin.x + (area.width.saturating_sub(size.width) / 2) as i32,
         origin.y + (area.height.saturating_sub(size.height) / 2) as i32,
     )
+}
+
+fn editor_restored_window_bounds(
+    window: &tauri::WebviewWindow,
+) -> Result<(tauri::PhysicalSize<u32>, tauri::PhysicalPosition<i32>), String> {
+    let monitor = window
+        .current_monitor()
+        .map_err(|error| format!("could not read the editor display: {error}"))?
+        .or_else(|| window.primary_monitor().ok().flatten())
+        .ok_or_else(|| String::from("no display is available for the editor"))?;
+    let area = monitor.work_area();
+    if area.size.width == 0 || area.size.height == 0 {
+        return Err(String::from("the editor display has an invalid work area"));
+    }
+    Ok(editor_bounds_for_work_area(area.position, area.size))
+}
+
+fn editor_bounds_for_work_area(
+    origin: tauri::PhysicalPosition<i32>,
+    area: tauri::PhysicalSize<u32>,
+) -> (tauri::PhysicalSize<u32>, tauri::PhysicalPosition<i32>) {
+    // Physical coordinates avoid double-applying DPI scaling on mixed-DPI
+    // monitors. Use the work area so taskbars/docks are never covered.
+    let size = tauri::PhysicalSize::new(
+        ((u64::from(area.width) * 3 / 4) as u32).max(1),
+        ((u64::from(area.height) * 3 / 4) as u32).max(1),
+    );
+    let centered = |start: i32, available: u32, extent: u32| {
+        (i64::from(start) + i64::from(available.saturating_sub(extent) / 2))
+            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+    };
+    let position = tauri::PhysicalPosition::new(
+        centered(origin.x, area.width, size.width),
+        centered(origin.y, area.height, size.height),
+    );
+    (size, position)
+}
+
+#[cfg(test)]
+mod editor_window_sizing_tests {
+    use super::*;
+
+    #[test]
+    fn restored_editor_uses_75_percent_and_centers_inside_work_area() {
+        let (size, position) = editor_bounds_for_work_area(
+            tauri::PhysicalPosition::new(0, 0),
+            tauri::PhysicalSize::new(1920, 1040),
+        );
+        assert_eq!(size, tauri::PhysicalSize::new(1440, 780));
+        assert_eq!(position, tauri::PhysicalPosition::new(240, 130));
+    }
+
+    #[test]
+    fn restored_editor_handles_negative_monitor_origins_and_high_dpi_pixels() {
+        let (size, position) = editor_bounds_for_work_area(
+            tauri::PhysicalPosition::new(-2880, 40),
+            tauri::PhysicalSize::new(2880, 1560),
+        );
+        assert_eq!(size, tauri::PhysicalSize::new(2160, 1170));
+        assert_eq!(position, tauri::PhysicalPosition::new(-2520, 235));
+    }
+
+    #[test]
+    fn small_display_sizes_stay_inside_the_display() {
+        let (size, position) = editor_bounds_for_work_area(
+            tauri::PhysicalPosition::new(0, 0),
+            tauri::PhysicalSize::new(1024, 600),
+        );
+        assert_eq!(size, tauri::PhysicalSize::new(768, 450));
+        assert_eq!(position, tauri::PhysicalPosition::new(128, 75));
+    }
 }
 
 /// Native windows do not inherit CSS transitions. Interpolate both dimensions
@@ -129,14 +231,14 @@ fn transition_window_bounds(
     for step in 1..=STEPS {
         let progress = step as f64 / STEPS as f64;
         let eased = 1.0 - (1.0 - progress).powi(3);
-        let width = interpolate(start_size.width as f64, target_size.width as f64, eased)
-            .round() as u32;
-        let height = interpolate(start_size.height as f64, target_size.height as f64, eased)
-            .round() as u32;
-        let x = interpolate(start_position.x as f64, target_position.x as f64, eased).round()
-            as i32;
-        let y = interpolate(start_position.y as f64, target_position.y as f64, eased).round()
-            as i32;
+        let width =
+            interpolate(start_size.width as f64, target_size.width as f64, eased).round() as u32;
+        let height =
+            interpolate(start_size.height as f64, target_size.height as f64, eased).round() as u32;
+        let x =
+            interpolate(start_position.x as f64, target_position.x as f64, eased).round() as i32;
+        let y =
+            interpolate(start_position.y as f64, target_position.y as f64, eased).round() as i32;
 
         window
             .set_position(tauri::PhysicalPosition::new(x, y))
@@ -153,21 +255,6 @@ fn transition_window_bounds(
 
 fn interpolate(start: f64, end: f64, progress: f64) -> f64 {
     start + (end - start) * progress
-}
-
-fn editor_workspace_size(window: &tauri::WebviewWindow) -> (f64, f64) {
-    let Ok(scale) = window.scale_factor() else {
-        return (1280.0, 800.0);
-    };
-    let Ok(Some(monitor)) = window.current_monitor() else {
-        return (1280.0, 800.0);
-    };
-    let available_width = monitor.size().width as f64 / scale - 64.0;
-    let available_height = monitor.size().height as f64 / scale - 64.0;
-    (
-        1280.0_f64.min(available_width.max(760.0)),
-        800.0_f64.min(available_height.max(520.0)),
-    )
 }
 
 fn notify_recording_complete(app: &tauri::AppHandle, state: &State<AppState>, info: &DoneInfo) {

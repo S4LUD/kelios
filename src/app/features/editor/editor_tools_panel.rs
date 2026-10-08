@@ -1,10 +1,12 @@
 use super::*;
 
-const EDITOR_TOOL_TABS: [(&str, &str); 5] = [
+const EDITOR_TOOL_TABS: [(&str, &str); 7] = [
     ("media", "Media"),
     ("captions", "Captions"),
     ("audio", "Audio"),
     ("elements", "Elements"),
+    ("canvas", "Canvas"),
+    ("enhance", "Enhance"),
     ("history", "History"),
 ];
 
@@ -20,6 +22,8 @@ fn tool_icon(tool: &str) -> Element {
         "captions" => rsx! { Captions { size: 18, stroke_width: 2 } },
         "audio" => rsx! { AudioLines { size: 18, stroke_width: 2 } },
         "elements" => rsx! { Image { size: 18, stroke_width: 2 } },
+        "canvas" => rsx! { Scan { size: 18, stroke_width: 2 } },
+        "enhance" => rsx! { SlidersHorizontal { size: 18, stroke_width: 2 } },
         "history" => rsx! { Clock3 { size: 18, stroke_width: 2 } },
         _ => rsx! { Clapperboard { size: 18, stroke_width: 2 } },
     }
@@ -27,7 +31,7 @@ fn tool_icon(tool: &str) -> Element {
 
 fn tool_description(tool: &str) -> &'static str {
     match tool {
-        "captions" => "Generate, review, and style captions for this project.",
+        "captions" => "Import, correct, and show timed captions in the video.",
         "audio" => "Add music, sound effects, and additional audio tracks.",
         "elements" => "Add shapes, stickers, images, and visual overlays.",
         _ => "Imported video, images, and recordings will appear here.",
@@ -36,6 +40,8 @@ fn tool_description(tool: &str) -> &'static str {
 
 #[component]
 pub(super) fn EditorToolsPanel(
+    active_tool: Signal<String>,
+    video_adjustment_draft: Signal<Option<kelios_project::VideoAdjustments>>,
     session: Signal<Option<EditorSessionInfo>>,
     busy: Signal<bool>,
     error: Signal<String>,
@@ -46,7 +52,24 @@ pub(super) fn EditorToolsPanel(
     playhead_seconds: Signal<f64>,
     on_collapse: EventHandler<()>,
 ) -> Element {
-    let mut active_tool = use_signal(|| String::from("media"));
+    let mut active_tool = active_tool;
+    use_effect(move || {
+        let _selected_tool = active_tool();
+        #[cfg(target_arch = "wasm32")]
+        if let Some(body) = web_sys::window().and_then(|window| window.document())
+            .and_then(|document| document.get_element_by_id("editor-tools-body")) {
+            body.set_scroll_top(0);
+        }
+    });
+    let mut canvas_padding_preview = use_signal(|| None::<u8>);
+    let mut canvas_padding_dragging = use_signal(|| false);
+    use_effect(move || {
+        let padding = session.read().as_ref().map(|active| active.project.output_canvas.padding_percent);
+        if canvas_padding_preview().is_some() && !canvas_padding_dragging()
+            && (canvas_padding_preview() == padding || editor_commands::editor_idle_revision().is_some()) {
+            canvas_padding_preview.set(None);
+        }
+    });
     let mut history_state = use_signal(EditorHistoryState::default);
     let mut pending_history_restore = use_signal(|| None::<HistoryRestoreRequest>);
     use_future(move || async move {
@@ -80,7 +103,10 @@ pub(super) fn EditorToolsPanel(
                         class: if active_tool() == value { "active" } else { "" },
                         aria_pressed: active_tool() == value,
                         title: "{label}",
-                        onclick: move |_| active_tool.set(String::from(value)),
+                        onclick: move |_| {
+                            if active_tool() == value { on_collapse.call(()); }
+                            else { active_tool.set(String::from(value)); }
+                        },
                         {tool_icon(value)}
                         span { "{label}" }
                     }
@@ -97,6 +123,7 @@ pub(super) fn EditorToolsPanel(
                         PanelLeftClose { size: 17, stroke_width: 2 }
                     }
                 }
+                div { id: "editor-tools-body", class: "editor-tools-body",
                 if active_tool() == "captions" {
                     TranscriptEditorPanel {
                         transcript,
@@ -128,6 +155,77 @@ pub(super) fn EditorToolsPanel(
                         can_redo,
                         playhead_seconds,
                         selected_clip,
+                    }
+                } else if active_tool() == "enhance" {
+                    editor_video_adjustments::VideoAdjustmentPanel {
+                        session, draft: video_adjustment_draft, busy, error, can_undo, can_redo,
+                    }
+                } else if active_tool() == "canvas" {
+                    if let Some(active) = session.read().as_ref() {
+                        {
+                            let canvas = active.project.output_canvas;
+                            let shown_padding = canvas_padding_preview().unwrap_or(canvas.padding_percent);
+                            rsx! { div { class: "editor-canvas-panel",
+                                p { "Frame, background, and spacing. Canvas adds space without shrinking the video; exports may have larger dimensions." }
+                                div { class: "editor-canvas-aspects",
+                                    for (aspect, label) in [
+                                        (kelios_project::OutputAspect::Source, "Source"),
+                                        (kelios_project::OutputAspect::Wide, "16:9"),
+                                        (kelios_project::OutputAspect::Square, "1:1"),
+                                        (kelios_project::OutputAspect::Portrait, "9:16"),
+                                    ] {
+                                        button {
+                                            class: if canvas.aspect == aspect { "selected" } else { "" },
+                                            aria_pressed: canvas.aspect == aspect,
+                                            onclick: move |_| submit_editor_edit(
+                                                EditOperation::PatchOutputCanvas { aspect: Some(aspect), background_rgb: None, padding_percent: None },
+                                                session, busy, error, can_undo, can_redo,
+                                            ),
+                                            "{label}"
+                                        }
+                                    }
+                                }
+                                label { class: "editor-canvas-setting",
+                                    span { "Background" }
+                                    input {
+                                        r#type: "color",
+                                        value: "#{canvas.background_rgb:06X}",
+                                        onchange: move |event| {
+                                            if let Ok(rgb) = u32::from_str_radix(event.value().trim_start_matches('#'), 16) {
+                                                submit_editor_edit(
+                                                    EditOperation::PatchOutputCanvas { aspect: None, background_rgb: Some(rgb), padding_percent: None },
+                                                    session, busy, error, can_undo, can_redo,
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                                label { class: "editor-canvas-setting",
+                                    span { "Padding: {shown_padding}%" }
+                                    SettingsSlider {
+                                        class: "canvas-padding-slider",
+                                        aria_label: "Canvas padding",
+                                        disabled: false,
+                                        min: 0.0,
+                                        max: 20.0,
+                                        step: 1.0,
+                                        value: f64::from(shown_padding),
+                                        oninput: move |value: f64| {
+                                            canvas_padding_preview.set(Some(value.round() as u8));
+                                            canvas_padding_dragging.set(true);
+                                        },
+                                        oncommit: move |value: f64| {
+                                            canvas_padding_dragging.set(false);
+                                            let padding_percent = value.round() as u8;
+                                            submit_editor_edit(
+                                                EditOperation::PatchOutputCanvas { aspect: None, background_rgb: None, padding_percent: Some(padding_percent) },
+                                                session, busy, error, can_undo, can_redo,
+                                            );
+                                        }
+                                    }
+                                }
+                            } }
+                        }
                     }
                 } else if active_tool() == "history" {
                     div { class: "editor-history-panel",
@@ -260,6 +358,7 @@ pub(super) fn EditorToolsPanel(
                         span { class: "editor-tools-coming-soon", "Coming soon" }
                     }
                 }
+                }
             }
         }
     }
@@ -275,6 +374,9 @@ fn EditorElementsPanel(
     playhead_seconds: Signal<f64>,
     selected_clip: Signal<String>,
 ) -> Element {
+    let mut new_text = use_signal(String::new);
+    let import_busy = use_signal(|| false);
+    let create_busy = use_signal(|| false);
     let ticks_per_second = session
         .read()
         .as_ref()
@@ -334,18 +436,38 @@ fn EditorElementsPanel(
             div { class: "editor-element-actions",
                 button {
                     class: "app-primary-action editor-panel-primary-action",
-                    disabled: busy(),
-                    onclick: move |_| submit_editor_asset_import("elements", session, busy, error, can_undo, can_redo),
+                    disabled: import_busy(),
+                    onclick: move |_| submit_editor_asset_import("elements", session, import_busy, error, can_undo, can_redo),
                     Plus { size: 15, stroke_width: 2 }
                     "Import image"
+                }
+            }
+            p { class: "editor-library-section-label", "Text" }
+            div { class: "editor-text-element-create",
+                input {
+                    r#type: "text",
+                    maxlength: "80",
+                    aria_label: "Text overlay",
+                    placeholder: "Title or label…",
+                    value: "{new_text}",
+                    oninput: move |event| new_text.set(event.value()),
+                }
+                button {
+                    class: "app-primary-action",
+                    disabled: create_busy() || new_text().trim().is_empty(),
+                    onclick: move |_| submit_editor_element_create(
+                        String::from("text"), playhead_ticks(), Some(new_text()), None,
+                        session, create_busy, error, can_undo, can_redo,
+                    ),
+                    "Add text"
                 }
             }
             p { class: "editor-library-section-label", "Shapes & stickers" }
             div { class: "editor-element-presets",
                 for (kind, label) in [("rectangle", "Rectangle"), ("circle", "Circle"), ("arrow", "Arrow"), ("star", "Star"), ("callout", "Callout")] {
                     button {
-                        disabled: busy(),
-                        onclick: move |_| submit_editor_element_create(String::from(kind), playhead_ticks(), session, busy, error, can_undo, can_redo),
+                        disabled: create_busy(),
+                        onclick: move |_| submit_editor_element_create(String::from(kind), playhead_ticks(), None, None, session, create_busy, error, can_undo, can_redo),
                         span { class: "editor-element-glyph editor-element-glyph-{kind}" }
                         "{label}"
                     }
@@ -361,7 +483,7 @@ fn EditorElementsPanel(
                             let thumbnail = asset_paths.iter().find(|path| path.asset_id == asset.id).and_then(|path| path.thumbnail_path.clone());
                             rsx! { button {
                                 class: "editor-element-library-card",
-                                disabled: busy(),
+                                disabled: false,
                                 title: "Add {name} at playhead",
                                 onclick: move |_| submit_editor_edit(EditOperation::AddAssetToTimeline {
                                     asset_id: id.clone(),
@@ -376,7 +498,19 @@ fn EditorElementsPanel(
                 }
             }
             if let Some(clip) = selected {
-                ElementControls { clip, session, busy, error, can_undo, can_redo }
+                {
+                    let selected_text = session.read().as_ref().and_then(|active| active.project.assets.iter()
+                        .find(|asset| asset.id == clip.asset_id && asset.generated)
+                        .and_then(|asset| asset.display_name.as_deref())
+                        .and_then(|name| name.strip_prefix("Text: "))
+                        .map(str::to_owned));
+                    rsx! { ElementControls {
+                        key: "{clip.id}",
+                        clip,
+                        selected_text,
+                        session, busy, error, can_undo, can_redo
+                    } }
+                }
             } else {
                 p { class: "editor-panel-hint", "Select an element on the timeline to position or animate it." }
             }
@@ -387,16 +521,42 @@ fn EditorElementsPanel(
 #[component]
 fn ElementControls(
     clip: TimelineClip,
+    selected_text: Option<String>,
     session: Signal<Option<EditorSessionInfo>>,
     busy: Signal<bool>,
     error: Signal<String>,
     can_undo: Signal<bool>,
     can_redo: Signal<bool>,
 ) -> Element {
+    let initial_text = selected_text.clone().unwrap_or_default();
+    let text_busy = use_signal(|| false);
+    let mut text_draft = use_signal(move || initial_text);
     let visual = clip.visual;
     let clip_duration = clip.duration_ticks;
     rsx! { section { class: "editor-element-controls",
         h3 { "Selected element" }
+        if selected_text.is_some() {
+            div { class: "editor-text-element-edit",
+                input {
+                    r#type: "text",
+                    maxlength: "80",
+                    aria_label: "Edit text overlay",
+                    value: "{text_draft}",
+                    oninput: move |event| text_draft.set(event.value()),
+                }
+                button {
+                    disabled: text_busy() || text_draft().trim().is_empty(),
+                    onclick: {
+                        let clip_id = clip.id.clone();
+                        move |_| submit_editor_element_create(
+                            String::from("text"), 0, Some(text_draft()), Some(clip_id.clone()),
+                            session, text_busy, error, can_undo, can_redo,
+                        )
+                    },
+                    "Update text"
+                }
+            }
+        }
         for (label, property, value, min, max, step) in [
             ("Horizontal", "x", visual.position_x_milli, -1000, 1000, 10),
             ("Vertical", "y", visual.position_y_milli, -1000, 1000, 10),
@@ -408,8 +568,10 @@ fn ElementControls(
                 let clip_id = clip.id.clone();
                 rsx! { label {
                 span { "{label}" small { "{value}" } }
-                input { r#type: "range", min: "{min}", max: "{max}", step: "{step}", value: "{value}",
-                    onchange: move |event| if let Ok(value) = event.value().parse::<i32>() {
+                SettingsSlider { class: "editor-adjustment-slider", aria_label: label.to_owned(), min: min as f64, max: max as f64, step: step as f64, value: value as f64, disabled: false,
+                    oninput: move |_value: f64| {},
+                    oncommit: move |value: f64| {
+                        let value = value.round() as i32;
                         let mut next = visual;
                         match property {
                             "x" => next.position_x_milli = value,
@@ -418,7 +580,7 @@ fn ElementControls(
                             "rotation" => next.rotation_milli_degrees = value * 1000,
                             _ => next.opacity_milli = value as u16,
                         }
-                        submit_element_visual_edit(clip_id.clone(), clip_duration, next, EditorElementSignals { session, busy, error, can_undo, can_redo });
+                        submit_element_visual_edit(clip_id.clone(), clip_duration, visual, next, EditorElementSignals { session, busy, error, can_undo, can_redo });
                     }
                 }
             } }
@@ -429,7 +591,7 @@ fn ElementControls(
             for (animation, label) in [(ElementAnimation::None, "None"), (ElementAnimation::Fade, "Fade"), (ElementAnimation::Scale, "Scale"), (ElementAnimation::SlideUp, "Slide up")] {
                 {
                     let clip_id = clip.id.clone();
-                    rsx! { button { class: if visual.entrance_animation == animation { "active" } else { "" }, onclick: move |_| { let mut next = visual; next.entrance_animation = animation; submit_element_visual_edit(clip_id.clone(), clip_duration, next, EditorElementSignals { session, busy, error, can_undo, can_redo }); }, "{label}" } }
+                    rsx! { button { class: if visual.entrance_animation == animation { "active" } else { "" }, onclick: move |_| { let mut next = visual; next.entrance_animation = animation; submit_element_visual_edit(clip_id.clone(), clip_duration, visual, next, EditorElementSignals { session, busy, error, can_undo, can_redo }); }, "{label}" } }
                 }
             }
         }
@@ -438,13 +600,16 @@ fn ElementControls(
             for (animation, label) in [(ElementAnimation::None, "None"), (ElementAnimation::Fade, "Fade"), (ElementAnimation::Scale, "Scale"), (ElementAnimation::SlideUp, "Slide up")] {
                 {
                     let clip_id = clip.id.clone();
-                    rsx! { button { class: if visual.exit_animation == animation { "active" } else { "" }, onclick: move |_| { let mut next = visual; next.exit_animation = animation; submit_element_visual_edit(clip_id.clone(), clip_duration, next, EditorElementSignals { session, busy, error, can_undo, can_redo }); }, "{label}" } }
+                    rsx! { button { class: if visual.exit_animation == animation { "active" } else { "" }, onclick: move |_| { let mut next = visual; next.exit_animation = animation; submit_element_visual_edit(clip_id.clone(), clip_duration, visual, next, EditorElementSignals { session, busy, error, can_undo, can_redo }); }, "{label}" } }
                 }
             }
         }
         label {
             span { "Animation duration" small { "{visual.animation_duration_ticks / 1000}ms" } }
-            input { r#type: "range", min: "100", max: "1000", step: "50", value: "{visual.animation_duration_ticks / 1000}", onchange: { let clip_id = clip.id.clone(); move |event| if let Ok(value) = event.value().parse::<u64>() { let mut next = visual; next.animation_duration_ticks = value * 1000; submit_element_visual_edit(clip_id.clone(), clip_duration, next, EditorElementSignals { session, busy, error, can_undo, can_redo }); } } }
+            SettingsSlider { class: "editor-adjustment-slider", aria_label: "Animation duration", min: 100.0, max: 1000.0, step: 50.0, value: (visual.animation_duration_ticks / 1000) as f64, disabled: false,
+                oninput: move |_value: f64| {},
+                oncommit: { let clip_id = clip.id.clone(); move |value: f64| { let mut next = visual; next.animation_duration_ticks = value.round() as u64 * 1000; submit_element_visual_edit(clip_id.clone(), clip_duration, visual, next, EditorElementSignals { session, busy, error, can_undo, can_redo }); } }
+            }
         }
     } }
 }
@@ -460,21 +625,16 @@ struct EditorElementSignals {
 fn submit_element_visual_edit(
     clip_id: String,
     clip_duration: u64,
-    next: kelios_project::VisualAdjustment,
+    previous: kelios_project::VisualAdjustment,
+    mut next: kelios_project::VisualAdjustment,
     signals: EditorElementSignals,
 ) {
     let EditorElementSignals { session, busy, error, can_undo, can_redo } = signals;
+    next.animation_duration_ticks = next.animation_duration_ticks.min(clip_duration);
     submit_editor_edit(
-        EditOperation::SetElementVisual {
+        EditOperation::PatchElementVisual {
             clip_id,
-            position_x_milli: next.position_x_milli,
-            position_y_milli: next.position_y_milli,
-            scale_milli: next.scale_milli,
-            opacity_milli: next.opacity_milli,
-            rotation_milli_degrees: next.rotation_milli_degrees,
-            entrance_animation: next.entrance_animation,
-            exit_animation: next.exit_animation,
-            animation_duration_ticks: next.animation_duration_ticks.min(clip_duration),
+            patch: kelios_project::ElementVisualPatch::between(previous, next),
         },
         session,
         busy,
@@ -496,6 +656,7 @@ fn EditorAssetLibrary(
     selected_clip: Signal<String>,
 ) -> Element {
     let audio = kind == "audio";
+    let import_busy = use_signal(|| false);
     let assets = session
         .read()
         .as_ref()
@@ -547,9 +708,7 @@ fn EditorAssetLibrary(
             .flat_map(|track| &track.clips)
             .find(|clip| {
                 clip.id == selected_clip()
-                    && active.project.assets.iter().any(|asset| {
-                        asset.id == clip.asset_id && asset.kind == AssetKind::Audio
-                    })
+                    && active.project.clip_has_audio(&clip.id)
             })
             .cloned()
     });
@@ -557,11 +716,11 @@ fn EditorAssetLibrary(
         div { class: "editor-asset-library",
             button {
                 class: "app-primary-action editor-panel-primary-action",
-                disabled: busy(),
+                disabled: import_busy(),
                 onclick: move |_| submit_editor_asset_import(
                     if audio { "audio" } else { "media" },
                     session,
-                    busy,
+                    import_busy,
                     error,
                     can_undo,
                     can_redo,
@@ -601,7 +760,7 @@ fn EditorAssetLibrary(
                                     class: "editor-asset-add",
                                     title: if audio { "Add at playhead" } else { "Add to video track" },
                                     aria_label: if audio { "Add {name} at playhead" } else { "Add {name} to video track" },
-                                    disabled: busy(),
+                                    disabled: false,
                                     onclick: move |_| {
                                         let operation = if audio {
                                             EditOperation::AddAssetToTimeline {
@@ -639,35 +798,29 @@ fn EditorAssetLibrary(
                         h3 { "Selected clip" }
                         label {
                             span { "Volume" small { "{gain / 10}%" } }
-                            input {
-                                r#type: "range", min: "0", max: "2000", step: "10", value: "{gain}",
-                                oninput: move |event| if let Ok(value) = event.value().parse::<u16>() {
-                                    submit_editor_edit(EditOperation::SetAudio {
-                                        clip_id: clip_id.clone(), gain_milli: value, muted: false,
-                                    }, session, busy, error, can_undo, can_redo);
-                                }
+                            SettingsSlider { class: "editor-adjustment-slider", aria_label: "Selected audio volume", min: 0.0, max: 2000.0, step: 10.0, value: f64::from(gain), disabled: false,
+                                oninput: move |_value: f64| {},
+                                oncommit: move |value: f64| submit_editor_edit(EditOperation::SetAudio {
+                                    clip_id: clip_id.clone(), gain_milli: value.round() as u16, muted: false,
+                                }, session, busy, error, can_undo, can_redo),
                             }
                         }
                         label {
                             span { "Fade in" small { "{fade_in_ms as f64 / 1000.0:.1}s" } }
-                            input {
-                                r#type: "range", min: "0", max: "{duration_ms.saturating_sub(fade_out_ms)}", step: "100", value: "{fade_in_ms}",
-                                oninput: move |event| if let Ok(value) = event.value().parse::<u64>() {
-                                    submit_editor_edit(EditOperation::SetAudioFades {
-                                        clip_id: fade_in_clip_id.clone(), fade_in_ticks: value * 1_000, fade_out_ticks: fade_out_ms * 1_000,
-                                    }, session, busy, error, can_undo, can_redo);
-                                }
+                            SettingsSlider { class: "editor-adjustment-slider", aria_label: "Fade in", min: 0.0, max: duration_ms.saturating_sub(fade_out_ms) as f64, step: 100.0, value: fade_in_ms as f64, disabled: false,
+                                oninput: move |_value: f64| {},
+                                oncommit: move |value: f64| submit_editor_edit(EditOperation::PatchAudioFades {
+                                    clip_id: fade_in_clip_id.clone(), fade_in_ticks: Some(value.round() as u64 * 1_000), fade_out_ticks: None,
+                                }, session, busy, error, can_undo, can_redo),
                             }
                         }
                         label {
                             span { "Fade out" small { "{fade_out_ms as f64 / 1000.0:.1}s" } }
-                            input {
-                                r#type: "range", min: "0", max: "{duration_ms.saturating_sub(fade_in_ms)}", step: "100", value: "{fade_out_ms}",
-                                oninput: move |event| if let Ok(value) = event.value().parse::<u64>() {
-                                    submit_editor_edit(EditOperation::SetAudioFades {
-                                        clip_id: fade_out_clip_id.clone(), fade_in_ticks: fade_in_ms * 1_000, fade_out_ticks: value * 1_000,
-                                    }, session, busy, error, can_undo, can_redo);
-                                }
+                            SettingsSlider { class: "editor-adjustment-slider", aria_label: "Fade out", min: 0.0, max: duration_ms.saturating_sub(fade_in_ms) as f64, step: 100.0, value: fade_out_ms as f64, disabled: false,
+                                oninput: move |_value: f64| {},
+                                oncommit: move |value: f64| submit_editor_edit(EditOperation::PatchAudioFades {
+                                    clip_id: fade_out_clip_id.clone(), fade_in_ticks: None, fade_out_ticks: Some(value.round() as u64 * 1_000),
+                                }, session, busy, error, can_undo, can_redo),
                             }
                         }
                     } }
@@ -703,13 +856,19 @@ fn TranscriptEditorPanel(
     playhead_seconds: Signal<f64>,
 ) -> Element {
     let mut selected_word = use_signal(String::new);
+    let import_busy = use_signal(|| false);
+    let mut caption_text = use_signal(String::new);
+    let mut caption_start = use_signal(|| String::from("0.0"));
+    let mut caption_end = use_signal(|| String::from("3.0"));
+    let mut caption_error = use_signal(String::new);
+    let has_transcript = transcript.is_some();
     let selected = transcript.as_ref().and_then(|transcript| {
         transcript
             .segments
             .iter()
-            .flat_map(|segment| segment.words.iter())
-            .find(|word| word.id == selected_word())
-            .map(|word| (transcript.id.clone(), word.clone()))
+            .find_map(|segment| segment.words.iter()
+                .find(|word| word.id == selected_word())
+                .map(|word| (transcript.id.clone(), word.clone(), segment.linked_media)))
     });
     rsx! {
         div { class: "editor-transcript-panel",
@@ -720,20 +879,127 @@ fn TranscriptEditorPanel(
                 }
                 button {
                     class: "app-primary-action editor-panel-primary-action",
-                    disabled: busy(),
+                    disabled: import_busy(),
                     onclick: move |_| submit_editor_transcript_import(
-                        session, busy, error, can_undo, can_redo,
+                        session, import_busy, error, can_undo, can_redo,
                     ),
                     if transcript.is_some() { "Replace" } else { "Import SRT/VTT" }
                 }
             }
+            details { class: "editor-caption-create", open: !has_transcript,
+                summary { "New caption" }
+            div { class: "editor-manual-caption-form",
+                label { "Caption text",
+                    input {
+                        r#type: "text",
+                        maxlength: "1000",
+                        value: "{caption_text}",
+                        placeholder: "Write a caption…",
+                        oninput: move |event| caption_text.set(event.value()),
+                    }
+                }
+                div { class: "editor-manual-caption-timing",
+                    label { "Start (s)",
+                        input {
+                            r#type: "number", min: "0", step: "0.1",
+                            value: "{caption_start}",
+                            oninput: move |event| caption_start.set(event.value()),
+                        }
+                    }
+                    label { "End (s)",
+                        input {
+                            r#type: "number", min: "0", step: "0.1",
+                            value: "{caption_end}",
+                            oninput: move |event| caption_end.set(event.value()),
+                        }
+                    }
+                }
+                div { class: "editor-manual-caption-actions",
+                    button {
+                        title: "Start caption at playhead",
+                        onclick: move |_| {
+                            let duration = session.read().as_ref().map(|active| active.project.duration_seconds()).unwrap_or(0.0);
+                            let start = playhead_seconds().clamp(0.0, duration);
+                            caption_start.set(format!("{start:.1}"));
+                            caption_end.set(format!("{:.1}", (start + 3.0).min(duration)));
+                        },
+                        "Use playhead"
+                    }
+                    button {
+                        class: "app-primary-action",
+                        disabled: false,
+                        onclick: move |_| {
+                            let start = caption_start().parse::<f64>().ok();
+                            let end = caption_end().parse::<f64>().ok();
+                            let text = caption_text();
+                            let duration = session.read().as_ref().map(|active| active.project.duration_seconds()).unwrap_or(0.0);
+                            match (start, end) {
+                                (Some(start), Some(end)) if start.is_finite() && end.is_finite()
+                                    && start >= 0.0 && end > start && end <= duration
+                                    && !text.trim().is_empty() && text.len() <= 1_000 => {
+                                        caption_error.set(String::new());
+                                        submit_editor_edit(
+                                            EditOperation::AddCaption {
+                                                start_ticks: kelios_project::seconds_to_ticks(start),
+                                                end_ticks: kelios_project::seconds_to_ticks(end),
+                                                text,
+                                            },
+                                            session, busy, error, can_undo, can_redo,
+                                        );
+                                    }
+                                _ => caption_error.set(String::from("Enter caption text and valid start/end times within the video.")),
+                            }
+                        },
+                        "Add caption"
+                    }
+                }
+                if !caption_error().is_empty() {
+                    p { class: "editor-caption-form-error", "{caption_error}" }
+                }
+            }
+            }
             if let Some(transcript) = transcript {
+                div { class: "editor-caption-output-row",
+                    span { "Show captions in video" }
+                    button {
+                        class: if session.read().as_ref().is_some_and(|active| active.project.captions_enabled) { "editor-caption-output-toggle enabled" } else { "editor-caption-output-toggle" },
+                        aria_pressed: session.read().as_ref().is_some_and(|active| active.project.captions_enabled),
+                        disabled: false,
+                        onclick: move |_| {
+                            let enabled = session.read().as_ref().is_some_and(|active| active.project.captions_enabled);
+                            submit_editor_edit(
+                                EditOperation::SetCaptionsEnabled { enabled: !enabled },
+                                session, busy, error, can_undo, can_redo,
+                            );
+                        },
+                        if session.read().as_ref().is_some_and(|active| active.project.captions_enabled) { "On" } else { "Off" }
+                    }
+                }
+                div { class: "editor-caption-style-picker", aria_label: "Caption style",
+                    for (style, label) in [
+                        (kelios_project::CaptionStyle::Box, "Box"),
+                        (kelios_project::CaptionStyle::Outline, "Outline"),
+                        (kelios_project::CaptionStyle::Minimal, "Minimal"),
+                    ] {
+                        button {
+                            class: if session.read().as_ref().is_some_and(|active| active.project.caption_style == style) { "selected" } else { "" },
+                            aria_pressed: session.read().as_ref().is_some_and(|active| active.project.caption_style == style),
+                            disabled: false,
+                            onclick: move |_| submit_editor_edit(
+                                EditOperation::SetCaptionStyle { style },
+                                session, busy, error, can_undo, can_redo,
+                            ),
+                            "{label}"
+                        }
+                    }
+                }
                 div { class: "editor-transcript-list",
                     for segment in transcript.segments.iter() {
                         {
                             let transcript_id = transcript.id.clone();
                             let delete_transcript_id = transcript_id.clone();
                             let segment_id = segment.id.clone();
+                            let delete_segment_id = segment_id.clone();
                             let segment_text = segment.text();
                             let sentence_word_ids = segment
                                 .words
@@ -741,6 +1007,7 @@ fn TranscriptEditorPanel(
                                 .map(|word| word.id.clone())
                                 .collect::<Vec<_>>();
                             let segment_start = segment.start_ticks;
+                            let linked_media = segment.linked_media;
                             rsx! {
                                 article { class: "editor-transcript-segment", key: "{segment.id}",
                                     div { class: "editor-transcript-segment-heading",
@@ -758,14 +1025,14 @@ fn TranscriptEditorPanel(
                                         }
                                         button {
                                             class: "editor-transcript-delete-sentence",
-                                            title: "Remove sentence and linked media",
-                                            aria_label: "Remove sentence and linked media",
-                                            disabled: busy(),
+                                            title: if linked_media { "Remove sentence and linked media" } else { "Remove caption" },
+                                            aria_label: if linked_media { "Remove sentence and linked media" } else { "Remove caption" },
+                                            disabled: false,
                                             onclick: move |_| submit_editor_edit(
-                                                EditOperation::DeleteTranscriptWords {
+                                                if linked_media { EditOperation::DeleteTranscriptWords {
                                                     transcript_id: delete_transcript_id.clone(),
                                                     word_ids: sentence_word_ids.clone(),
-                                                },
+                                                }} else { EditOperation::RemoveCaption { segment_id: delete_segment_id.clone() } },
                                                 session, busy, error, can_undo, can_redo,
                                             ),
                                             Trash { size: 14, stroke_width: 2 }
@@ -775,7 +1042,7 @@ fn TranscriptEditorPanel(
                                         class: "editor-transcript-sentence",
                                         aria_label: "Transcript sentence",
                                         value: "{segment_text}",
-                                        disabled: busy(),
+                                        disabled: false,
                                         onchange: move |event| {
                                             let next = event.value();
                                             if next.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -820,13 +1087,13 @@ fn TranscriptEditorPanel(
                         }
                     }
                 }
-                if let Some((transcript_id, word)) = selected {
+                if let Some((transcript_id, word, linked_media)) = selected {
                     div { class: "editor-transcript-selection",
                         div {
                             input {
                                 aria_label: "Selected transcript word",
                                 value: "{word.text}",
-                                disabled: busy(),
+                                disabled: false,
                                 onchange: {
                                     let transcript_id = transcript_id.clone();
                                     let word_id = word.id.clone();
@@ -863,7 +1130,7 @@ fn TranscriptEditorPanel(
                             }
                         }
                         button {
-                            disabled: busy(),
+                            disabled: false,
                             onclick: move |_| {
                                 selected_word.set(String::new());
                                 submit_editor_edit(
@@ -875,16 +1142,12 @@ fn TranscriptEditorPanel(
                                 );
                             },
                             Trash { size: 14, stroke_width: 2 }
-                            span { "Remove from video" }
+                            span { if linked_media { "Remove from video" } else { "Remove word" } }
                         }
                     }
                 }
             } else {
-                div { class: "editor-tools-empty editor-transcript-empty",
-                    Captions { size: 24, stroke_width: 2 }
-                    strong { "No timed transcript" }
-                    p { "Import an SRT or VTT file to edit words and sentences against the recording." }
-                }
+                p { class: "editor-panel-hint", "Manual captions appear in the preview and export." }
             }
         }
     }

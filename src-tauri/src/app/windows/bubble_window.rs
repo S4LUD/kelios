@@ -73,6 +73,35 @@ fn record_camera_layout_change(
     }
 }
 
+/// Native move events include dragging the bubble's descendants. Process them
+/// in order off the UI thread: recording commands may hold the engine mutex
+/// while waiting for a native window operation, so locking it here can deadlock.
+fn record_camera_bubble_moved(window: &tauri::Window, position: tauri::PhysicalPosition<i32>) {
+    type CameraMove = (tauri::AppHandle, tauri::PhysicalPosition<i32>, f64);
+    static MOVES: OnceLock<std::sync::mpsc::Sender<CameraMove>> = OnceLock::new();
+    let sender = MOVES.get_or_init(|| {
+        let (sender, receiver) = std::sync::mpsc::channel::<CameraMove>();
+        std::thread::spawn(move || {
+            while let Ok((app, position, scale)) = receiver.recv() {
+                let state: State<AppState> = app.state();
+                let appearance = bubble_appearance(&state.3.lock().unwrap());
+                let width = (f64::from(appearance.width) * scale).round().max(1.0) as u32;
+                let mut recording = state.0.lock().unwrap();
+                if let Some(recording) = recording.as_mut() {
+                    recording.update_external_camera_layout(
+                        appearance.shape.engine(),
+                        width,
+                        (position.x, position.y),
+                    );
+                }
+            }
+        });
+        sender
+    });
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+    let _ = sender.send((window.app_handle().clone(), position, scale));
+}
+
 /// Applies transparency to both the webview and its native host window.
 /// Tauri's static `transparent`/`shadow` flags are sufficient on Windows,
 /// while AppKit may otherwise retain an opaque backing surface and recompute

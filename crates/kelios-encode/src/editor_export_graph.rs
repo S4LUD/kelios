@@ -7,6 +7,7 @@ pub(super) struct ExportGraphContext<'a> {
     pub project: &'a ProjectManifest,
     pub assets: &'a HashMap<String, PathBuf>,
     pub size: (u32, u32),
+    pub source_size: (u32, u32),
     pub fps: f64,
     pub generated_assets: &'a Path,
     pub cancel: &'a AtomicBool,
@@ -31,6 +32,22 @@ fn input_for(
     Ok(index)
 }
 
+fn atempo_filters(mut rate: f64) -> String {
+    let mut filters = String::new();
+    while rate > 2.0 {
+        filters.push_str(",atempo=2.0");
+        rate /= 2.0;
+    }
+    while rate < 0.5 {
+        filters.push_str(",atempo=0.5");
+        rate /= 0.5;
+    }
+    if (rate - 1.0).abs() > 0.000_001 {
+        filters.push_str(&format!(",atempo={rate:.9}"));
+    }
+    filters
+}
+
 pub(super) fn build_export_graph(
     context: ExportGraphContext<'_>,
 ) -> Result<(Vec<PathBuf>, String, String, Option<String>)> {
@@ -38,6 +55,7 @@ pub(super) fn build_export_graph(
         project,
         assets,
         size: (width, height),
+        source_size,
         fps,
         generated_assets,
         cancel,
@@ -56,10 +74,13 @@ pub(super) fn build_export_graph(
     let timeline_auto_zoom = project.timeline_auto_zoom();
     let recording_ranges = project.timeline_recording_ranges();
     let mut videos = Vec::new();
+    let video_adjustments = super::editor_video_adjustments::adjustment_filters(project.video_adjustments, generated_assets)?;
     for (sequence, clip) in screen.clips.iter().enumerate() {
         let input = input_for(&clip.asset_id, assets, &mut inputs, &mut indices)?;
         let start = clip.source_start_ticks as f64 / timebase;
         let duration = clip.duration_ticks as f64 / timebase;
+        let source_duration = clip.source_duration_ticks() as f64 / timebase;
+        let time_scale = duration / source_duration;
         let content = format!("screencontent{sequence}");
         let base = format!("screenbase{sequence}");
         let label = format!("screen{sequence}");
@@ -99,8 +120,18 @@ pub(super) fn build_export_graph(
         graph.push(format!(
             "color=c=black:s={width}x{height}:r={fps:.6}:d={duration:.6}[{base}]"
         ));
+        let mut processed_source = format!("{source}trim=start={start:.6}:duration={source_duration:.6},setpts=(PTS-STARTPTS)*{time_scale:.9},fps={fps:.6}{video_adjustments},");
+        if project.video_adjustments.grain != 0 || project.video_adjustments.vignette != 0 {
+            let raw_label = format!("adjustedsource{sequence}");
+            graph.push(format!("{}[{raw_label}]", processed_source.trim_end_matches(',')));
+            let source_path = assets.get(&clip.asset_id).context("video source is unavailable")?;
+            let dimensions = probe_media(source_path).ok().and_then(|probe| Some((probe.width?,probe.height?))).unwrap_or(source_size);
+            let label = super::editor_video_adjustments::append_spatial_filters(project.video_adjustments,
+                dimensions, fps, sequence, generated_assets, &mut inputs, &mut graph, raw_label)?;
+            processed_source = format!("[{label}]");
+        }
         graph.push(format!(
-            "{source}trim=start={start:.6}:duration={duration:.6},setpts=PTS-STARTPTS,fps={fps:.6},scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,crop={crop_width}:{crop_height}:{crop_x}:{crop_y},scale={scaled_width}:{scaled_height},format=rgba,colorchannelmixer=aa={opacity:.4}[{content}]"
+            "{processed_source}scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,crop={crop_width}:{crop_height}:{crop_x}:{crop_y},scale={scaled_width}:{scaled_height},format=rgba,colorchannelmixer=aa={opacity:.4}[{content}]"
         ));
         graph.push(format!(
             "[{base}][{content}]overlay=x={x:.2}:y={y:.2}:shortest=1,format=yuv420p,setsar=1[{label}]"
@@ -139,19 +170,6 @@ pub(super) fn build_export_graph(
         ));
         video_label = String::from("screenzoomed");
     }
-    if project.pointer_overlay {
-        append_pointer_overlays(
-            project,
-            &timeline_interactions,
-            timeline_auto_zoom.as_ref(),
-            &recording_ranges,
-            fps,
-            generated_assets,
-            &mut inputs,
-            &mut graph,
-            &mut video_label,
-        )?;
-    }
     for (sequence, clip) in project
         .tracks
         .iter()
@@ -173,10 +191,11 @@ pub(super) fn build_export_graph(
         let start = clip.source_start_ticks as f64 / timebase;
         let timeline = clip.timeline_start_ticks as f64 / timebase;
         let duration = clip.duration_ticks as f64 / timebase;
+        let source_duration = clip.source_duration_ticks() as f64 / timebase;
+        let time_scale = duration / source_duration;
         let visual = clip.visual;
         let scale = f64::from(visual.scale_milli) / 1_000.0;
         let target_width = (f64::from(width) * scale).round().max(2.0) as u64 & !1;
-        let target_height = (f64::from(height) * scale).round().max(2.0) as u64 & !1;
         let crop_width =
             f64::from(10_000u16.saturating_sub(visual.crop_left + visual.crop_right)) / 10_000.0;
         let crop_height =
@@ -247,7 +266,7 @@ pub(super) fn build_export_graph(
         }
         let rotation = if is_element && visual.rotation_milli_degrees != 0 {
             format!(
-                ",rotate={:.6}*PI/180:ow=rotw(iw):oh=roth(ih):c=none",
+                ",rotate={0:.6}*PI/180:ow=ceil(rotw({0:.6}*PI/180)):oh=ceil(roth({0:.6}*PI/180)):c=none",
                 f64::from(visual.rotation_milli_degrees) / 1_000.0
             )
         } else {
@@ -261,10 +280,10 @@ pub(super) fn build_export_graph(
             format!("[{input}:v:0]")
         };
         graph.push(format!(
-            "{source_prelude}trim=start={start:.6}:duration={duration:.6},setpts=PTS-STARTPTS+{timeline:.6}/TB,crop=w='iw*{crop_width:.6}':h='ih*{crop_height:.6}':x='iw*{crop_x:.6}':y='ih*{crop_y:.6}',scale={target_width}:{target_height}:force_original_aspect_ratio=decrease,format=rgba,colorchannelmixer=aa={opacity:.4}{animation_filters}{rotation}[{source}]"
+            "{source_prelude}trim=start={start:.6}:duration={source_duration:.6},setpts=(PTS-STARTPTS)*{time_scale:.9}+{timeline:.6}/TB,scale={target_width}:-2,format=rgba,crop=w='iw*{crop_width:.6}':h='ih*{crop_height:.6}':x='iw*{crop_x:.6}':y='ih*{crop_y:.6}':exact=1,pad=w='iw/{crop_width:.6}':h='ih/{crop_height:.6}':x='iw/{crop_width:.6}*{crop_x:.6}':y='ih/{crop_height:.6}*{crop_y:.6}':color=black@0.0,colorchannelmixer=aa={opacity:.4}{animation_filters}{rotation}[{source}]"
         ));
         graph.push(format!(
-            "[{video_label}][{source}]overlay=x='(main_w-overlay_w)/2+{x_offset:.3}':y='{animated_y}':enable='between(t,{timeline:.6},{:.6})':eof_action=pass[{next}]",
+            "[{video_label}][{source}]overlay=x='(main_w-overlay_w)/2+{x_offset:.3}':y='{animated_y}':enable='gte(t,{timeline:.6})*lt(t,{:.6})':format=rgb:eof_action=pass[{next}]",
             timeline + duration
         ));
         video_label = next;
@@ -276,13 +295,14 @@ pub(super) fn build_export_graph(
         .flat_map(|track| &track.clips)
         .enumerate()
     {
-        let Some(rect) = clip.visual.composition else {
-            continue;
-        };
+        let rect = clip.visual.composition.unwrap_or_else(|| kelios_project::default_camera_composition(
+            clip.visual.mask, f64::from(width) / f64::from(height.max(1))));
         let input = input_for(&clip.asset_id, assets, &mut inputs, &mut indices)?;
         let start = clip.source_start_ticks as f64 / timebase;
         let timeline = clip.timeline_start_ticks as f64 / timebase;
         let duration = clip.duration_ticks as f64 / timebase;
+        let source_duration = clip.source_duration_ticks() as f64 / timebase;
+        let time_scale = duration / source_duration;
         let camera = format!("camera{sequence}");
         let next = format!("video{sequence}");
         let mut camera_width = (u64::from(width) * u64::from(rect.width_milli) / 1_000).max(2) & !1;
@@ -302,7 +322,7 @@ pub(super) fn build_export_graph(
             ""
         };
         let opacity = f64::from(clip.visual.opacity_milli) / 1_000.0;
-        graph.push(format!("[{input}:v:0]trim=start={start:.6}:duration={duration:.6},setpts=PTS-STARTPTS+{timeline:.6}/TB,scale={camera_width}:{camera_height}:force_original_aspect_ratio=increase,crop={camera_width}:{camera_height}{circle_mask},colorchannelmixer=aa={opacity:.4}[{camera}]"));
+        graph.push(format!("[{input}:v:0]trim=start={start:.6}:duration={source_duration:.6},setpts=(PTS-STARTPTS)*{time_scale:.9}+{timeline:.6}/TB,scale={camera_width}:{camera_height}:force_original_aspect_ratio=increase,crop={camera_width}:{camera_height}{circle_mask},colorchannelmixer=aa={opacity:.4}[{camera}]"));
         graph.push(format!("[{video_label}][{camera}]overlay={x}:{y}:enable='between(t,{timeline:.6},{:.6})':eof_action=pass[{next}]", timeline + duration));
         video_label = next;
     }
@@ -321,40 +341,49 @@ pub(super) fn build_export_graph(
             "[{input}:v:0]fps={fps:.6},scale={width}:{height},format=rgba[annotations]"
         ));
         graph.push(format!(
-            "[{video_label}][annotations]overlay=0:0:eof_action=pass[annotated]"
+            "[{video_label}][annotations]overlay=0:0:format=rgb:eof_action=pass[annotated]"
         ));
         video_label = String::from("annotated");
     }
-    let mut audio = Vec::new();
-    for (sequence, (track, clip)) in project
-        .tracks
-        .iter()
-        .filter(|track| {
-            matches!(
-                track.kind,
-                TrackKind::Microphone
-                    | TrackKind::Audio
-                    | TrackKind::SystemAudio
-                    | TrackKind::SoundEffects
-                    | TrackKind::GeneratedVoice
-            )
-        })
-        .flat_map(|track| track.clips.iter().map(move |clip| (track, clip)))
-        .enumerate()
+    if project.pointer_overlay {
+        let pixel_scale = (f64::from(width) / f64::from(source_size.0.max(1)))
+            .min(f64::from(height) / f64::from(source_size.1.max(1)));
+        append_pointer_overlays(project, &timeline_interactions, timeline_auto_zoom.as_ref(),
+            &recording_ranges, fps, pixel_scale, generated_assets, &mut inputs, &mut graph, &mut video_label)?;
+    }
+    if super::editor_caption_export::prepare_caption_script(
+        project,
+        (width, height),
+        generated_assets,
+    )? {
+        graph.push(format!(
+            "[{video_label}]ass=filename=captions.ass[captioned]"
+        ));
+        video_label = String::from("captioned");
+    }
+    let (canvas_width, canvas_height) = project.output_canvas.dimensions(width, height);
+    if (canvas_width, canvas_height) != (width, height)
+        || project.output_canvas.padding_percent != 0
     {
-        if track.muted || clip.audio.muted {
-            continue;
-        }
-        let asset = project
-            .assets
-            .iter()
-            .find(|asset| asset.id == clip.asset_id);
-        if asset.is_none_or(|asset| asset.kind != AssetKind::Audio) {
-            continue;
-        }
-        let input = input_for(&clip.asset_id, assets, &mut inputs, &mut indices)?;
+        graph.push(format!(
+            "[{video_label}]pad={canvas_width}:{canvas_height}:(ow-iw)/2:(oh-ih)/2:color=0x{:06X},setsar=1[canvasout]",
+            project.output_canvas.background_rgb
+        ));
+        video_label = String::from("canvasout");
+    }
+    let mut audio = Vec::new();
+    let mut audio_layouts = HashMap::new();
+    for (sequence, (track, clip, asset)) in project.audio_clips().into_iter().enumerate() {
+        if track.muted || clip.audio.muted { continue; }
+        let input = input_for(&asset.id, assets, &mut inputs, &mut indices)?;
+        let source_path = assets.get(&asset.id).context("audio source is unavailable")?;
+        let mono = *audio_layouts.entry(source_path.clone()).or_insert_with(||
+            probe_media(source_path).is_ok_and(|probe| probe.audio_mono));
+        let layout = if mono { ",pan=stereo|c0=c0|c1=c0" } else { ",aformat=channel_layouts=stereo" };
         let start = clip.source_start_ticks as f64 / timebase;
         let duration = clip.duration_ticks as f64 / timebase;
+        let source_duration = clip.source_duration_ticks() as f64 / timebase;
+        let tempo = atempo_filters(source_duration / duration);
         let delay = clip.timeline_start_ticks.saturating_mul(1_000)
             / project.timebase.ticks_per_second.max(1) as u64;
         let gain = f64::from(clip.audio.gain_milli) / 1_000.0;
@@ -371,12 +400,15 @@ pub(super) fn build_export_graph(
             ));
         }
         let label = format!("audio{sequence}");
-        graph.push(format!("[{input}:a:0]atrim=start={start:.6}:duration={duration:.6},asetpts=PTS-STARTPTS,volume={gain:.4}{fades},adelay={delay}:all=1[{label}]"));
+        // atempo changes sample counts. Rebuild timestamps from output sample
+        // positions before fades/delay and again after padding, so compressed
+        // input timestamps cannot cause the final trim to discard real sound.
+        graph.push(format!("[{input}:a:0]atrim=start={start:.6}:duration={source_duration:.6},asetpts=PTS-STARTPTS{tempo},asetpts=N/SR/TB{layout},volume={gain:.4}{fades},adelay={delay}:all=1,asetpts=N/SR/TB[{label}]"));
         audio.push(format!("[{label}]"));
     }
     let audio_label = (!audio.is_empty()).then(|| {
         graph.push(format!(
-            "{}amix=inputs={}:duration=longest:dropout_transition=0,atrim=duration={:.6}[audioout]",
+            "{}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0,atrim=duration={:.6}[audioout]",
             audio.join(""),
             audio.len(),
             project.duration_seconds()
@@ -455,6 +487,7 @@ fn append_pointer_overlays(
     auto_zoom: Option<&kelios_project::AutoZoomPlan>,
     recording_ranges: &[(u64, u64)],
     fps: f64,
+    pixel_scale: f64,
     generated_assets: &Path,
     inputs: &mut Vec<PathBuf>,
     graph: &mut Vec<String>,
@@ -464,9 +497,6 @@ fn append_pointer_overlays(
         .iter()
         .filter(|event| event.kind == kelios_project::InteractionKind::CursorMove)
         .collect::<Vec<_>>();
-    if cursor_events.is_empty() {
-        return Ok(());
-    }
     let time = String::from("t");
     // Click feedback is generated at export resolution after the screen zoom,
     // so its circular edge never passes through the screen resampler.
@@ -504,14 +534,14 @@ fn append_pointer_overlays(
         let distance = format!(r"abs(hypot(X-48\,Y-48)-({radius}))");
         let alpha = format!(r"230*(1-({progress}))*max(0\,min(1\,3.25-({distance})))");
         graph.push(format!(
-            r"color=c=black@0.0:s=96x96:r={fps:.6}:d=0.45,format=rgba,geq=r='if(lte({distance}\,1.75)\,255\,10)':g='if(lte({distance}\,1.75)\,255\,10)':b='if(lte({distance}\,1.75)\,255\,10)':a='{alpha}',setpts=PTS+{start:.9}/TB[{source}]"
+            r"color=c=black@0.0:s=96x96:r={fps:.6}:d=0.45,format=rgba,geq=r='if(lte({distance}\,1.75)\,255\,10)':g='if(lte({distance}\,1.75)\,255\,10)':b='if(lte({distance}\,1.75)\,255\,10)':a='{alpha}',scale=w='max(2,96*{pixel_scale:.9})':h='max(2,96*{pixel_scale:.9})',setpts=PTS+{start:.9}/TB[{source}]"
         ));
         let raw_x = f64::from(click.x) / 10_000.0;
         let raw_y = f64::from(click.y) / 10_000.0;
         let mapped_x = format!("({focus_x})+({raw_x:.6}-({focus_x}))*({zoom})");
         let mapped_y = format!("({focus_y})+({raw_y:.6}-({focus_y}))*({zoom})");
         graph.push(format!(
-            r"[{video_label}][{source}]overlay=x='main_w*({mapped_x})-48':y='main_h*({mapped_y})-48':enable='between(t\,{start:.9}\,{end:.9})*({visible})':eof_action=pass[{next}]"
+            r"[{video_label}][{source}]overlay=x='main_w*({mapped_x})-overlay_w/2':y='main_h*({mapped_y})-overlay_h/2':enable='between(t\,{start:.9}\,{end:.9})*({visible})':eof_action=pass[{next}]"
         ));
         *video_label = next;
     }
@@ -553,7 +583,7 @@ fn append_pointer_overlays(
             .map(|plan| auto_zoom_state_expressions(plan, &time))
             .unwrap_or_else(|| (String::from("1"), String::from("0.5"), String::from("0.5")));
         graph.push(format!(
-            "[{input}:v:0]format=rgba,loop=loop=-1:size=1:start=0,setpts=N/{fps:.6}/TB,scale=w='32*({cursor_zoom})':h='32*({cursor_zoom})':eval=frame[{cursor_source}]"
+            "[{input}:v:0]format=rgba,loop=loop=-1:size=1:start=0,setpts=N/{fps:.6}/TB,scale=w='max(2,32*{pixel_scale:.9}*({cursor_zoom}))':h='max(2,32*{pixel_scale:.9}*({cursor_zoom}))':eval=frame[{cursor_source}]"
         ));
         let cursor_labels = if chunks.len() == 1 {
             vec![cursor_source]
@@ -858,6 +888,7 @@ mod tests {
             project: &project,
             assets: &assets,
             size: (320, 180),
+            source_size: (320, 180),
             fps: 30.0,
             generated_assets: &temporary,
             cancel: &AtomicBool::new(false),
@@ -891,6 +922,7 @@ mod tests {
             project: &project,
             assets: &assets,
             size: (320, 180),
+            source_size: (320, 180),
             fps: 30.0,
             generated_assets: &temporary,
             cancel: &AtomicBool::new(false),
@@ -951,6 +983,7 @@ mod tests {
             project: &project,
             assets: &assets,
             size: (320, 180),
+            source_size: (320, 180),
             fps: 30.0,
             generated_assets: &temporary,
             cancel: &AtomicBool::new(false),

@@ -76,6 +76,7 @@ include!("app/windows/bubble_window.rs");
 include!("app/windows/splashscreen.rs");
 include!("app/windows/system_tray.rs");
 include!("app/windows/teleprompter.rs");
+include!("app/windows/invisible_notes.rs");
 
 // Camera preview and binary frame IPC.
 include!("app/media/camera.rs");
@@ -91,6 +92,13 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .manage(AppState::default())
+        .on_page_load(|webview, _| {
+            // Suppress WebView's browser menu without stopping contextmenu events;
+            // components can still handle right-clicks with their own menus.
+            let _ = webview.eval(
+                "document.addEventListener('contextmenu', event => event.preventDefault(), true);",
+            );
+        })
         .setup(|app| {
             install_dev_page_reloader(app.handle().clone());
             install_system_tray(app)?;
@@ -111,6 +119,11 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == "cam-bubble" {
+                if let tauri::WindowEvent::Moved(position) = event {
+                    record_camera_bubble_moved(window, *position);
+                }
+            }
             if window.label() == "teleprompter"
                 && matches!(
                     event,
@@ -118,6 +131,11 @@ pub fn run() {
                 )
             {
                 persist_teleprompter_bounds(window);
+            }
+            if window.label() == "invisible-notes"
+                && matches!(event, tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_))
+            {
+                persist_notes_bounds(window);
             }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Resized(_)) {
                 if let Some(main) = window.app_handle().get_webview_window("main") {
@@ -172,7 +190,10 @@ pub fn run() {
             hide_teleprompter,
             set_teleprompter_playing,
             restart_teleprompter,
-            start_teleprompter_drag,
+            get_notes_state,
+            save_notes,
+            show_notes,
+            hide_notes,
             close_annotation_mode,
             set_annotation_scene,
             begin_area_selection,

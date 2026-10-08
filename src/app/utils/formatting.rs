@@ -109,7 +109,7 @@ pub(super) fn waveform_svg_path(
     }
     let start = (clip.source_start_ticks as u128 * waveform.points_per_second as u128
         / ticks_per_second as u128) as usize;
-    let requested_end = ((clip.source_start_ticks + clip.duration_ticks) as u128
+    let requested_end = ((clip.source_start_ticks.saturating_add(clip.source_duration_ticks())) as u128
         * waveform.points_per_second as u128
         / ticks_per_second as u128) as usize;
     let start = start.min(waveform.peaks.len() - 1);

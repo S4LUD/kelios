@@ -6,19 +6,24 @@ pub(super) fn RecordingToast(
     done: Signal<Option<RecordingDone>>,
     saved_path: Signal<String>,
     workspace: Signal<String>,
+    transition: Signal<WorkspaceTransition>,
+    initial_editor_session: Signal<Option<EditorSessionInfo>>,
     error: Signal<String>,
 ) -> Element {
     let mut done = done;
+    let mut opening_editor = use_signal(|| false);
     let dismiss_path = info.output_path.clone();
 
     use_future(move || {
         let dismiss_path = dismiss_path.clone();
         async move {
             sleep_ms(6_000).await;
-            if done
-                .read()
-                .as_ref()
-                .is_some_and(|current| current.output_path == dismiss_path)
+            if !opening_editor()
+                && transition() == WorkspaceTransition::Idle
+                && done
+                    .read()
+                    .as_ref()
+                    .is_some_and(|current| current.output_path == dismiss_path)
             {
                 done.set(None);
             }
@@ -61,32 +66,41 @@ pub(super) fn RecordingToast(
             }
         }
     };
+    let edit_path = info.output_path.clone();
     let edit_recording = move |_| {
-        to_owned![done, error, workspace];
+        to_owned![done, error, workspace, initial_editor_session];
+        let output_path = edit_path.clone();
         async move {
-            match serde_wasm_bindgen::from_value::<Ack>(
-                invoke(
-                    "set_main_workspace",
-                    serde_wasm_bindgen::to_value(&WorkspaceArgs {
-                        editor: true,
-                        reduced_motion: prefers_reduced_motion(),
-                    })
-                    .unwrap(),
-                )
-                .await,
-            ) {
-                Ok(response) if response.ok => {
-                    done.set(None);
-                    error.set(String::new());
-                    workspace.set(String::from("editor-direct"));
-                }
-                Ok(response) => error.set(
-                    response
-                        .error
-                        .unwrap_or_else(|| String::from("could not open editor")),
-                ),
-                Err(_) => error.set(String::from("unexpected editor response")),
+            if opening_editor() || transition() != WorkspaceTransition::Idle {
+                return;
             }
+            opening_editor.set(true);
+            let ready_session = match serde_wasm_bindgen::from_value::<Option<EditorSessionInfo>>(
+                invoke("get_editor_session", JsValue::UNDEFINED).await,
+            ) {
+                Ok(Some(active)) if active.output_path == output_path => Ok(active),
+                _ => load_editor_recording(output_path).await,
+            };
+            let ready_session = match ready_session {
+                Ok(active) => active,
+                Err(message) => {
+                    error.set(message);
+                    opening_editor.set(false);
+                    return;
+                }
+            };
+            initial_editor_session.set(Some(ready_session));
+            // Loading belongs to the toast; navigation belongs to App. The
+            // toast can disappear without cancelling the transition cleanup.
+            opening_editor.set(false);
+            workspace_switcher::transition_main_workspace_after(
+                true,
+                "editor-direct",
+                workspace,
+                error,
+                transition,
+                move || done.set(None),
+            );
         }
     };
 
@@ -116,7 +130,9 @@ pub(super) fn RecordingToast(
                 {if info.audio && !info.separate_media { " · Audio" } else { "" }}
             }
             div { class: "toast-actions",
-                button { class: "toast-btn toast-btn-primary", onclick: edit_recording, "Edit" }
+                button { class: "toast-btn toast-btn-primary", disabled: opening_editor() || transition() != WorkspaceTransition::Idle, onclick: edit_recording,
+                    if opening_editor() || transition() != WorkspaceTransition::Idle { "Opening editor…" } else { "Edit" }
+                }
                 button { class: "toast-btn", onclick: open_file, "Open" }
                 button { class: "toast-btn", onclick: reveal_file, "Location" }
             }

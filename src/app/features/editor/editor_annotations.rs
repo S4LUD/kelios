@@ -7,6 +7,7 @@ pub(super) fn EditorAnnotations(
     timeline_start_ticks: u64,
     timeline_end_ticks: u64,
     source_start_ticks: u64,
+    source_duration_ticks: u64,
     ticks_per_second: u32,
     playing: Signal<bool>,
     playhead_seconds: Signal<f64>,
@@ -62,7 +63,11 @@ pub(super) fn EditorAnnotations(
                 (timeline_seconds.max(0.0) * f64::from(ticks_per_second.max(1))).round() as u64;
             let active_ticks = (timeline_ticks >= timeline_start_ticks
                 && timeline_ticks < timeline_end_ticks)
-                .then(|| source_start_ticks.saturating_add(timeline_ticks - timeline_start_ticks));
+                .then(|| source_start_ticks.saturating_add(
+                    ((u128::from(timeline_ticks - timeline_start_ticks)
+                        * u128::from(source_duration_ticks))
+                        / u128::from(timeline_end_ticks.saturating_sub(timeline_start_ticks).max(1))) as u64
+                ));
             let next = active_ticks.and_then(|ticks| {
                 document
                     .read()

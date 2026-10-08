@@ -45,6 +45,10 @@ pub(super) fn auxiliary_window() -> Option<Element> {
         set_transparent_document_background();
         return Some(rsx! { TeleprompterOverlay {} });
     }
+    if window_hash_is("#invisible-notes") {
+        set_transparent_document_background();
+        return Some(rsx! { InvisibleNotesOverlay {} });
+    }
     None
 }
 

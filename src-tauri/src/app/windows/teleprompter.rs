@@ -257,17 +257,6 @@ fn restart_teleprompter() -> OpResult<()> {
     OpResult::ok(())
 }
 
-#[tauri::command]
-fn start_teleprompter_drag(app: tauri::AppHandle) -> OpResult<()> {
-    let Some(window) = app.get_webview_window("teleprompter") else {
-        return OpResult::err("teleprompter window is unavailable");
-    };
-    match window.start_dragging() {
-        Ok(()) => OpResult::ok(()),
-        Err(error) => OpResult::err(format!("could not move teleprompter: {error}")),
-    }
-}
-
 fn position_teleprompter(
     app: &tauri::AppHandle,
     window: &tauri::WebviewWindow,

@@ -16,9 +16,24 @@ impl ProjectManifest {
         if self.frame_rate.numerator == 0 || self.frame_rate.denominator == 0 {
             return Err(ProjectValidationError::InvalidFrameRate);
         }
+        if !self.video_adjustments.valid() {
+            return Err(ProjectValidationError::InvalidVideoAdjustments);
+        }
+        if self.output_canvas.background_rgb > 0x00ff_ffff
+            || self.output_canvas.padding_percent > 20
+        {
+            return Err(ProjectValidationError::InvalidOutputCanvas);
+        }
+        let recording_duration = self
+            .recording_source_asset_id
+            .as_ref()
+            .and_then(|owner| self.assets.iter().find(|asset| &asset.id == owner))
+            .map_or(self.duration_ticks, |asset| {
+                asset.duration_ticks.max(self.duration_ticks)
+            });
         if self.interactions.len() > 1_000_000
             || self.interactions.iter().any(|event| {
-                event.at_ticks > self.duration_ticks || event.x > 10_000 || event.y > 10_000
+                event.at_ticks > recording_duration || event.x > 10_000 || event.y > 10_000
             })
             || self
                 .interactions
@@ -39,7 +54,7 @@ impl ProjectManifest {
                     segment.start_ticks > segment.enter_until_ticks
                         || segment.enter_until_ticks > segment.hold_until_ticks
                         || segment.hold_until_ticks > segment.end_ticks
-                        || segment.end_ticks > self.duration_ticks
+                        || segment.end_ticks > recording_duration
                         || !(1_000..=4_000).contains(&segment.scale_milli)
                         || segment.focus.is_empty()
                         || segment
@@ -109,6 +124,11 @@ impl ProjectManifest {
                 if clip.duration_ticks == 0 {
                     return Err(ProjectValidationError::EmptyClip(clip.id.clone()));
                 }
+                if !matches!(clip.speed_milli, 250 | 500 | 1_000 | 2_000 | 3_000)
+                    || clip.source_duration_ticks() == 0
+                {
+                    return Err(ProjectValidationError::ClipOutsideAsset(clip.id.clone()));
+                }
                 if !asset_ids.contains(clip.asset_id.as_str()) {
                     return Err(ProjectValidationError::MissingAsset {
                         clip_id: clip.id.clone(),
@@ -142,7 +162,9 @@ impl ProjectManifest {
                         asset_id: asset.id.clone(),
                     });
                 }
-                let Some(source_end) = clip.source_start_ticks.checked_add(clip.duration_ticks)
+                let Some(source_end) = clip
+                    .source_start_ticks
+                    .checked_add(clip.source_duration_ticks())
                 else {
                     return Err(ProjectValidationError::ClipTimeOverflow(clip.id.clone()));
                 };
@@ -220,7 +242,7 @@ impl ProjectManifest {
         let mut transcript_segment_ids = HashSet::new();
         let mut transcript_word_ids = HashSet::new();
         let mut total_words = 0usize;
-        if self.transcripts.len() > 32 {
+        if self.transcripts.len() > 32 || (self.captions_enabled && self.transcripts.is_empty()) {
             return Err(ProjectValidationError::InvalidTranscript);
         }
         for transcript in &self.transcripts {
@@ -281,6 +303,8 @@ pub enum ProjectValidationError {
     EmptyProjectId,
     InvalidTimebase,
     InvalidFrameRate,
+    InvalidOutputCanvas,
+    InvalidVideoAdjustments,
     InvalidInteractions,
     InvalidAutoZoomPlan,
     InvalidRecordingSource,
@@ -311,6 +335,8 @@ impl std::fmt::Display for ProjectValidationError {
             Self::EmptyProjectId => formatter.write_str("project ID is empty"),
             Self::InvalidTimebase => formatter.write_str("timeline timebase must be non-zero"),
             Self::InvalidFrameRate => formatter.write_str("frame rate must be non-zero"),
+            Self::InvalidOutputCanvas => formatter.write_str("output canvas settings are invalid"),
+            Self::InvalidVideoAdjustments => formatter.write_str("video adjustments are outside supported ranges"),
             Self::InvalidInteractions => formatter.write_str("interaction metadata is invalid"),
             Self::InvalidAutoZoomPlan => formatter.write_str("Auto-Zoom plan is invalid"),
             Self::InvalidRecordingSource => {

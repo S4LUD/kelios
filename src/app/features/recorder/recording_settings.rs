@@ -57,6 +57,7 @@ pub(super) fn RecordingSettings(
                 ChevronDown { size: 17, stroke_width: 2 }
             }
             div { class: "recorder-destination-actions",
+                InvisibleNotesUtility { workspace }
                 button {
                     aria_label: "Open teleprompter",
                     title: "Open teleprompter",

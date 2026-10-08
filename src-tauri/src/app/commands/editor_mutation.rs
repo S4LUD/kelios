@@ -301,6 +301,7 @@ fn editor_edit_label(operation: &EditOperation) -> String {
         EditOperation::Split { .. } => String::from("Split clip"),
         EditOperation::Move { .. } => String::from("Moved clip"),
         EditOperation::DeleteClip { .. } => String::from("Deleted clip"),
+        EditOperation::DeleteRange { .. } => String::from("Removed timeline range"),
         EditOperation::StitchTrack { .. } => String::from("Closed track gaps"),
         EditOperation::SetCrop { .. } => String::from("Changed clip crop"),
         EditOperation::SetVisual { .. } => String::from("Changed clip appearance"),
@@ -311,12 +312,12 @@ fn editor_edit_label(operation: &EditOperation) -> String {
                 String::from("Changed clip audio")
             }
         }
-        EditOperation::SetAudioFades { .. } => String::from("Changed audio fades"),
+        EditOperation::SetAudioFades { .. } | EditOperation::PatchAudioFades { .. } => String::from("Changed audio fades"),
         EditOperation::AddAssetToTimeline { .. } => String::from("Added media to timeline"),
         EditOperation::AppendAssetToVideoTrack { .. } => {
             String::from("Added media to video track")
         }
-        EditOperation::SetElementVisual { .. } => String::from("Changed element appearance"),
+        EditOperation::SetElementVisual { .. } | EditOperation::PatchElementVisual { .. } => String::from("Changed element appearance"),
         EditOperation::SetTransition { transition, .. } => {
             if transition.is_some() {
                 String::from("Changed clip transition")
@@ -335,6 +336,25 @@ fn editor_edit_label(operation: &EditOperation) -> String {
             String::from("Corrected transcript")
         }
         EditOperation::SetTranscriptWordText { .. } => String::from("Corrected transcript word"),
+        EditOperation::SetCaptionsEnabled { enabled } => {
+            if *enabled {
+                String::from("Showed captions in video")
+            } else {
+                String::from("Hid captions from video")
+            }
+        }
+        EditOperation::SetCaptionStyle { .. } => String::from("Changed caption style"),
+        EditOperation::AddCaption { .. } => String::from("Added caption"),
+        EditOperation::RemoveCaption { .. } => String::from("Removed caption"),
+        EditOperation::SetVideoAdjustment { property, .. } => format!("Changed video {property:?}"),
+        EditOperation::ResetVideoAdjustments => String::from("Reset video adjustments"),
+        EditOperation::SetOutputCanvas { .. } | EditOperation::PatchOutputCanvas { .. } => String::from("Changed output canvas"),
+        EditOperation::SetClipSpeed { speed_milli, .. } => {
+            format!("Changed clip speed to {:.2}×", f64::from(*speed_milli) / 1_000.0)
+        }
+        EditOperation::SetTrackSpeed { speed_milli, .. } => {
+            format!("Changed video track speed to {:.2}×", f64::from(*speed_milli) / 1_000.0)
+        }
         EditOperation::DeleteTranscriptWords { word_ids, .. } => {
             if word_ids.len() == 1 {
                 String::from("Removed transcript word and media")
@@ -348,17 +368,26 @@ fn editor_edit_label(operation: &EditOperation) -> String {
 #[tauri::command]
 fn apply_editor_edit(
     operation: EditOperation,
+    expected_output_path: Option<String>,
     app: tauri::AppHandle,
     state: State<AppState>,
 ) -> OpResult<EditorEditResult> {
     if matches!(&operation, EditOperation::SetTransition { .. }) {
         return OpResult::err("clip transitions are currently unavailable");
     }
+    // Serialize the read-modify-write transaction before reading the project.
+    // Canvas saves can run alongside unrelated editor controls.
+    let mut history = state.12.lock().unwrap();
     let current = match state.10.lock().unwrap().clone() {
         Some(session) => session,
         None => return OpResult::err("no editor project is open"),
     };
-    let mut history = state.12.lock().unwrap();
+    if expected_output_path
+        .as_deref()
+        .is_some_and(|expected| expected != current.output_path)
+    {
+        return OpResult::err("the editor project changed before the edit was applied");
+    }
     history.ensure_project(&current.output_path);
     let label = editor_edit_label(&operation);
     let original = current.project;

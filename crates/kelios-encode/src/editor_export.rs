@@ -65,10 +65,10 @@ pub fn export_editor_project(
         bail!("export destination cannot overwrite a source asset");
     }
     let asset_map = request.assets.into_iter().collect::<HashMap<_, _>>();
-    let first_asset = screen
+    let first_asset = request.project.recording_source_asset_id.as_ref().and_then(|id| asset_map.get(id)).or_else(|| screen
         .clips
         .first()
-        .and_then(|clip| asset_map.get(&clip.asset_id))
+        .and_then(|clip| asset_map.get(&clip.asset_id)))
         .context("first screen asset is unavailable")?;
     let probe = probe_media(first_asset)?;
     let source_width = probe.width.context("could not determine export width")?;
@@ -84,6 +84,7 @@ pub fn export_editor_project(
             project: &request.project,
             assets: &asset_map,
             size: (width, height),
+            source_size: (source_width, source_height),
             fps,
             generated_assets: &generated_assets.path,
             cancel: &control.cancel,
@@ -104,6 +105,10 @@ pub fn export_editor_project(
     let _ = std::fs::remove_file(&temporary);
 
     let mut command = ffmpeg_command();
+    // The generated ASS file is referenced by basename in the filter script;
+    // changing only FFmpeg's working directory avoids Windows drive-colon
+    // escaping problems in filter option strings.
+    command.current_dir(&generated_assets.path);
     command.args(["-hide_banner", "-v", "error", "-nostdin", "-y"]);
     for input in inputs {
         if input.extension().and_then(|value| value.to_str()) == Some("ffconcat") {
@@ -304,6 +309,248 @@ mod tests {
         let probe = probe_media(&output).unwrap();
         assert!((probe.duration_s - 1.0).abs() < 0.1);
         assert_eq!((probe.width, probe.height), (Some(320), Some(180)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn exports_visible_transcript_captions() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("kelios-caption-export-{unique}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let source = root.join("source.mp4");
+        let output = root.join("output.mp4");
+        assert!(
+            ffmpeg_command()
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=black:s=320x180:r=30:d=1",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p"
+                ])
+                .arg(&source)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut project = ProjectManifest::new("captions", 1.0, 30);
+        project.add_recording_track(TrackKind::Screen, "source.mp4");
+        project.transcripts.push(kelios_project::TranscriptTrack {
+            id: String::from("captions"),
+            language: String::from("en"),
+            source_track_id: None,
+            segments: vec![kelios_project::TranscriptSegment {
+                id: String::from("segment"),
+                start_ticks: 100_000,
+                end_ticks: 900_000,
+                linked_media: false,
+                words: vec![kelios_project::TranscriptWord {
+                    id: String::from("word"),
+                    text: String::from("HELLO"),
+                    start_ticks: 100_000,
+                    end_ticks: 900_000,
+                }],
+            }],
+        });
+        project.captions_enabled = true;
+        export_editor_project(
+            EditorExportRequest {
+                project,
+                assets: vec![(String::from("asset-screen"), source)],
+                destination: output.clone(),
+                quality: EditorExportQuality::Original,
+            },
+            EditorExportControl {
+                cancel: Arc::new(AtomicBool::new(false)),
+                progress_milli: Arc::new(AtomicU64::new(0)),
+            },
+        )
+        .unwrap();
+        let frame = ffmpeg_command()
+            .args(["-v", "error", "-ss", "0.5", "-i"])
+            .arg(&output)
+            .args([
+                "-frames:v",
+                "1",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "pipe:1",
+            ])
+            .output()
+            .unwrap();
+        assert!(frame.status.success());
+        assert!(frame.stdout.iter().any(|channel| *channel > 200));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn exports_square_canvas_with_background_and_padding() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("kelios-canvas-export-{unique}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let source = root.join("source.mp4");
+        let output = root.join("output.mp4");
+        assert!(
+            ffmpeg_command()
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=navy:s=320x180:r=30:d=1",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p"
+                ])
+                .arg(&source)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut project = ProjectManifest::new("square-canvas", 1.0, 30);
+        project.add_recording_track(TrackKind::Screen, "source.mp4");
+        project.output_canvas = kelios_project::OutputCanvas {
+            aspect: kelios_project::OutputAspect::Square,
+            background_rgb: 0xFF0000,
+            padding_percent: 10,
+        };
+        export_editor_project(
+            EditorExportRequest {
+                project,
+                assets: vec![(String::from("asset-screen"), source)],
+                destination: output.clone(),
+                quality: EditorExportQuality::Original,
+            },
+            EditorExportControl {
+                cancel: Arc::new(AtomicBool::new(false)),
+                progress_milli: Arc::new(AtomicU64::new(0)),
+            },
+        )
+        .unwrap();
+        let probe = probe_media(&output).unwrap();
+        assert_eq!((probe.width, probe.height), (Some(400), Some(400)));
+        let frame = ffmpeg_command()
+            .args(["-v", "error", "-ss", "0.5", "-i"])
+            .arg(&output)
+            .args([
+                "-frames:v",
+                "1",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "pipe:1",
+            ])
+            .output()
+            .unwrap();
+        assert!(frame.status.success());
+        assert!(frame.stdout.len() >= 400 * 400 * 3);
+        let corner = &frame.stdout[..3];
+        let center = &frame.stdout[(200 * 400 + 200) * 3..(200 * 400 + 200) * 3 + 3];
+        assert!(corner[0] > 200 && corner[1] < 60 && corner[2] < 60);
+        assert!(center[0] < 80 && center[2] > center[0]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn exports_sped_video_track_with_synced_audio() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("kelios-speed-export-{unique}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let source = root.join("source.mp4");
+        assert!(
+            ffmpeg_command()
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=s=320x180:r=30:d=4",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:duration=4",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "aac",
+                    "-shortest",
+                ])
+                .arg(&source)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut project = ProjectManifest::new("speed-export", 4.0, 30);
+        project.add_recording_track(TrackKind::Screen, "source.mp4");
+        project.add_embedded_audio_track("source.mp4", None);
+        project
+            .apply_edit(kelios_project::EditOperation::Split {
+                clip_id: String::from("clip-screen"),
+                timeline_ticks: 2_000_000,
+            })
+            .unwrap();
+        let track_id = project
+            .tracks
+            .iter()
+            .find(|track| track.kind == kelios_project::TrackKind::Screen)
+            .unwrap()
+            .id
+            .clone();
+        for speed_milli in [250u16, 500, 1_000, 2_000, 3_000] {
+            let mut edited = project.clone();
+            edited
+                .apply_edit(kelios_project::EditOperation::SetTrackSpeed {
+                    track_id: track_id.clone(),
+                    speed_milli,
+                })
+                .unwrap();
+            let output = root.join(format!("output-{speed_milli}.mp4"));
+            export_editor_project(
+                EditorExportRequest {
+                    project: edited,
+                    assets: vec![
+                        (String::from("asset-screen"), source.clone()),
+                        (String::from("asset-embedded_audio"), source.clone()),
+                    ],
+                    destination: output.clone(),
+                    quality: EditorExportQuality::Original,
+                },
+                EditorExportControl {
+                    cancel: Arc::new(AtomicBool::new(false)),
+                    progress_milli: Arc::new(AtomicU64::new(0)),
+                },
+            )
+            .unwrap();
+            let probe = probe_media(&output).unwrap();
+            let expected = 4.0 / (f64::from(speed_milli) / 1_000.0);
+            assert!(
+                (probe.duration_s - expected).abs() < 0.1,
+                "speed {speed_milli}"
+            );
+            assert!(probe.has_audio);
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -550,6 +797,112 @@ mod tests {
         let probe = probe_media(&output).unwrap();
         assert!((probe.duration_s - 2.0).abs() < 0.1);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn exported_camera_movements_and_all_three_shapes_match_recorded_layouts() {
+        let workspace = ExportWorkspace::new().unwrap();
+        let screen = workspace.path.join("screen.mp4");
+        let camera = workspace.path.join("camera.mp4");
+        let output = workspace.path.join("output.mp4");
+        for (color, path) in [("black", &screen), ("red", &camera)] {
+            assert!(
+                ffmpeg_command()
+                    .args(["-v", "error", "-f", "lavfi", "-i"])
+                    .arg(format!("color=c={color}:s=320x180:r=30:d=1"))
+                    .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+                    .arg(path)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let mut project = ProjectManifest::new("camera-movement-export", 1.0, 30);
+        project.add_recording_track(TrackKind::Screen, "screen.mp4");
+        project.add_recording_track(TrackKind::Camera, "camera.mp4");
+        let clips = &mut project.tracks[1].clips;
+        clips[0].duration_ticks = 333_333;
+        clips[0].visual.mask = kelios_project::VisualMask::Circle;
+        clips[0].visual.composition = Some(kelios_project::CompositionRect {
+            x_milli: 100,
+            y_milli: 100,
+            width_milli: 200,
+            height_milli: 356,
+        });
+        let mut moved = clips[0].clone();
+        moved.id = String::from("camera-moved");
+        moved.timeline_start_ticks = 333_333;
+        moved.source_start_ticks = 333_333;
+        moved.visual.mask = kelios_project::VisualMask::None;
+        moved.visual.composition = Some(kelios_project::CompositionRect {
+            x_milli: 625,
+            y_milli: 100,
+            width_milli: 300,
+            height_milli: 300,
+        });
+        let mut portrait = moved.clone();
+        portrait.id = String::from("camera-portrait");
+        portrait.timeline_start_ticks = 666_666;
+        portrait.source_start_ticks = 666_666;
+        portrait.duration_ticks = 333_334;
+        portrait.visual.composition = Some(kelios_project::CompositionRect {
+            x_milli: 400,
+            y_milli: 300,
+            width_milli: 169,
+            height_milli: 533,
+        });
+        clips.push(moved);
+        clips.push(portrait);
+        export_editor_project(
+            EditorExportRequest {
+                project,
+                assets: vec![
+                    (String::from("asset-screen"), screen),
+                    (String::from("asset-camera"), camera),
+                ],
+                destination: output.clone(),
+                quality: EditorExportQuality::Original,
+            },
+            EditorExportControl {
+                cancel: Arc::new(AtomicBool::new(false)),
+                progress_milli: Arc::new(AtomicU64::new(0)),
+            },
+        )
+        .unwrap();
+        // Circle corner is transparent; landscape/portrait corners are solid.
+        // Portrait extends downwards, not into the old landscape footprint.
+        for (time, red_x, red_y, black_x, black_y) in [
+            ("0.2", 64, 50, 34, 20),
+            ("0.5", 202, 20, 64, 50),
+            ("0.8", 130, 140, 245, 30),
+        ] {
+            let frame = ffmpeg_command()
+                .args(["-v", "error", "-ss", time, "-i"])
+                .arg(&output)
+                .args([
+                    "-frames:v",
+                    "1",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgb24",
+                    "pipe:1",
+                ])
+                .output()
+                .unwrap();
+            assert!(frame.status.success());
+            assert_eq!(frame.stdout.len(), 320 * 180 * 3);
+            let red = (red_y * 320 + red_x) * 3;
+            let black = (black_y * 320 + black_x) * 3;
+            assert!(
+                frame.stdout[red] > 180 && frame.stdout[red + 1] < 60,
+                "camera missing at {time}"
+            );
+            assert!(
+                frame.stdout[black] < 40,
+                "old camera position persisted at {time}"
+            );
+        }
     }
 
     #[test]

@@ -11,7 +11,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 12;
+pub const CURRENT_SCHEMA_VERSION: u32 = 14;
 pub const TIMELINE_TICKS_PER_SECOND: u32 = 1_000_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,6 +34,16 @@ pub struct ProjectManifest {
     /// source of truth.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transcripts: Vec<TranscriptTrack>,
+    /// Whether the first edited transcript is rendered as on-video captions.
+    /// Transcript editing remains available when this is false.
+    #[serde(default)]
+    pub captions_enabled: bool,
+    #[serde(default)]
+    pub caption_style: CaptionStyle,
+    #[serde(default)]
+    pub output_canvas: OutputCanvas,
+    #[serde(default)]
+    pub video_adjustments: VideoAdjustments,
     /// Privacy-safe pointer activity captured alongside the untouched source.
     /// Coordinates are normalized to the recorded surface (0..=10_000).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -68,6 +78,79 @@ impl Default for Timebase {
 pub struct FrameRate {
     pub numerator: u32,
     pub denominator: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputAspect {
+    #[default]
+    Source,
+    Wide,
+    Square,
+    Portrait,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptionStyle {
+    #[default]
+    Box,
+    Outline,
+    Minimal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputCanvas {
+    pub aspect: OutputAspect,
+    /// Opaque sRGB value in 0xRRGGBB form.
+    pub background_rgb: u32,
+    /// Padding on every edge as a percentage of the shorter canvas side.
+    pub padding_percent: u8,
+}
+
+impl Default for OutputCanvas {
+    fn default() -> Self {
+        Self {
+            aspect: OutputAspect::Source,
+            background_rgb: 0x080910,
+            padding_percent: 0,
+        }
+    }
+}
+
+impl OutputCanvas {
+    pub fn dimensions(self, source_width: u32, source_height: u32) -> (u32, u32) {
+        // Canvas changes add space around the selected export resolution; they
+        // must not silently shrink the recording to make the new frame fit.
+        let width = f64::from(source_width.max(2) & !1);
+        let height = f64::from(source_height.max(2) & !1);
+        let aspect = match self.aspect {
+            OutputAspect::Source => width / height,
+            OutputAspect::Wide => 16.0 / 9.0,
+            OutputAspect::Square => 1.0,
+            OutputAspect::Portrait => 9.0 / 16.0,
+        };
+        let unit_width = aspect.max(1.0);
+        let unit_height = (1.0 / aspect).max(1.0);
+        let padding = f64::from(self.padding_percent.min(20)) / 100.0 * 2.0;
+        let short_side = (width / (unit_width - padding))
+            .max(height / (unit_height - padding));
+        let even_ceil = |value: f64| -> u32 {
+            ((value / 2.0).ceil() as u32).saturating_mul(2).max(2) & !1
+        };
+        // Round the shorter side first, so even-sized codec frames still contain
+        // every source pixel after the integer padding calculation.
+        let short_side = f64::from(even_ceil(short_side));
+        (even_ceil(short_side * unit_width), even_ceil(short_side * unit_height))
+    }
+
+    pub fn content_bounds(self, canvas_width: u32, canvas_height: u32) -> (u32, u32) {
+        let inset = canvas_width.min(canvas_height) * u32::from(self.padding_percent) / 100;
+        (
+            canvas_width.saturating_sub(inset * 2).max(2) & !1,
+            canvas_height.saturating_sub(inset * 2).max(2) & !1,
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,6 +284,12 @@ pub struct TimelineClip {
     pub timeline_start_ticks: u64,
     pub source_start_ticks: u64,
     pub duration_ticks: u64,
+    /// Source span is separate from the timeline span for retimed clips.
+    /// Missing preserves the 1× behavior of existing projects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_duration_ticks: Option<u64>,
+    #[serde(default = "default_clip_speed_milli")]
+    pub speed_milli: u16,
     #[serde(default)]
     pub visual: VisualAdjustment,
     #[serde(default)]
@@ -209,6 +298,28 @@ pub struct TimelineClip {
     /// the next screen clip. Cut is represented by `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition_out: Option<ClipTransition>,
+}
+
+const fn default_clip_speed_milli() -> u16 {
+    1_000
+}
+
+impl TimelineClip {
+    pub fn source_duration_ticks(&self) -> u64 {
+        self.source_duration_ticks.unwrap_or(self.duration_ticks)
+    }
+
+    pub fn source_offset_at(&self, timeline_offset_ticks: u64) -> u64 {
+        ((u128::from(timeline_offset_ticks.min(self.duration_ticks))
+            * u128::from(self.source_duration_ticks()))
+            / u128::from(self.duration_ticks.max(1))) as u64
+    }
+
+    pub fn timeline_offset_at(&self, source_offset_ticks: u64) -> u64 {
+        ((u128::from(source_offset_ticks.min(self.source_duration_ticks()))
+            * u128::from(self.duration_ticks))
+            / u128::from(self.source_duration_ticks().max(1))) as u64
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,7 +344,13 @@ pub struct TranscriptSegment {
     pub id: String,
     pub start_ticks: u64,
     pub end_ticks: u64,
+    #[serde(default = "transcript_segment_linked_default")]
+    pub linked_media: bool,
     pub words: Vec<TranscriptWord>,
+}
+
+fn transcript_segment_linked_default() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -283,6 +400,35 @@ pub struct VisualAdjustment {
     /// the live camera bubble composition for separate-media projects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub composition: Option<CompositionRect>,
+}
+
+/// Only explicitly supplied fields are changed, preserving concurrent edits
+/// from independent controls.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ElementVisualPatch {
+    pub position_x_milli: Option<i32>,
+    pub position_y_milli: Option<i32>,
+    pub scale_milli: Option<u16>,
+    pub opacity_milli: Option<u16>,
+    pub rotation_milli_degrees: Option<i32>,
+    pub entrance_animation: Option<ElementAnimation>,
+    pub exit_animation: Option<ElementAnimation>,
+    pub animation_duration_ticks: Option<u64>,
+}
+
+impl ElementVisualPatch {
+    pub fn between(previous: VisualAdjustment, next: VisualAdjustment) -> Self {
+        Self {
+            position_x_milli: (previous.position_x_milli != next.position_x_milli).then_some(next.position_x_milli),
+            position_y_milli: (previous.position_y_milli != next.position_y_milli).then_some(next.position_y_milli),
+            scale_milli: (previous.scale_milli != next.scale_milli).then_some(next.scale_milli),
+            opacity_milli: (previous.opacity_milli != next.opacity_milli).then_some(next.opacity_milli),
+            rotation_milli_degrees: (previous.rotation_milli_degrees != next.rotation_milli_degrees).then_some(next.rotation_milli_degrees),
+            entrance_animation: (previous.entrance_animation != next.entrance_animation).then_some(next.entrance_animation),
+            exit_animation: (previous.exit_animation != next.exit_animation).then_some(next.exit_animation),
+            animation_duration_ticks: (previous.animation_duration_ticks != next.animation_duration_ticks).then_some(next.animation_duration_ticks),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -375,6 +521,8 @@ impl Default for AudioAdjustment {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EditOperation {
+    SetVideoAdjustment { property: VideoAdjustmentProperty, value: i16 },
+    ResetVideoAdjustments,
     TrimStart {
         clip_id: String,
         delta_ticks: i64,
@@ -393,6 +541,18 @@ pub enum EditOperation {
     },
     DeleteClip {
         clip_id: String,
+    },
+    DeleteRange {
+        start_ticks: u64,
+        end_ticks: u64,
+    },
+    SetClipSpeed {
+        clip_id: String,
+        speed_milli: u16,
+    },
+    SetTrackSpeed {
+        track_id: String,
+        speed_milli: u16,
     },
     StitchTrack {
         track_id: String,
@@ -421,6 +581,11 @@ pub enum EditOperation {
         fade_in_ticks: u64,
         fade_out_ticks: u64,
     },
+    PatchAudioFades {
+        clip_id: String,
+        fade_in_ticks: Option<u64>,
+        fade_out_ticks: Option<u64>,
+    },
     AddAssetToTimeline {
         asset_id: String,
         timeline_start_ticks: u64,
@@ -441,6 +606,10 @@ pub enum EditOperation {
         exit_animation: ElementAnimation,
         animation_duration_ticks: u64,
     },
+    PatchElementVisual {
+        clip_id: String,
+        patch: ElementVisualPatch,
+    },
     SetTransition {
         clip_id: String,
         transition: Option<ClipTransition>,
@@ -458,6 +627,28 @@ pub enum EditOperation {
         transcript_id: String,
         word_id: String,
         text: String,
+    },
+    SetCaptionsEnabled {
+        enabled: bool,
+    },
+    SetCaptionStyle {
+        style: CaptionStyle,
+    },
+    AddCaption {
+        start_ticks: u64,
+        end_ticks: u64,
+        text: String,
+    },
+    RemoveCaption {
+        segment_id: String,
+    },
+    SetOutputCanvas {
+        canvas: OutputCanvas,
+    },
+    PatchOutputCanvas {
+        aspect: Option<OutputAspect>,
+        background_rgb: Option<u32>,
+        padding_percent: Option<u8>,
     },
     DeleteTranscriptWords {
         transcript_id: String,
@@ -480,6 +671,10 @@ impl ProjectManifest {
             tracks: Vec::new(),
             recording_source_asset_id: None,
             transcripts: Vec::new(),
+            captions_enabled: false,
+            caption_style: CaptionStyle::default(),
+            output_canvas: OutputCanvas::default(),
+            video_adjustments: VideoAdjustments::default(),
             interactions: Vec::new(),
             auto_zoom: None,
             pointer_overlay: false,
@@ -517,6 +712,8 @@ impl ProjectManifest {
                 timeline_start_ticks: 0,
                 source_start_ticks: 0,
                 duration_ticks: self.duration_ticks,
+                source_duration_ticks: None,
+                speed_milli: 1_000,
                 visual: VisualAdjustment::default(),
                 audio: AudioAdjustment::default(),
                 transition_out: None,
@@ -557,6 +754,8 @@ impl ProjectManifest {
                 timeline_start_ticks: 0,
                 source_start_ticks: 0,
                 duration_ticks: self.duration_ticks,
+                source_duration_ticks: None,
+                speed_milli: 1_000,
                 visual: VisualAdjustment::default(),
                 audio: AudioAdjustment::default(),
                 transition_out: None,
@@ -566,6 +765,45 @@ impl ProjectManifest {
 
     pub fn duration_seconds(&self) -> f64 {
         self.duration_ticks as f64 / self.timebase.ticks_per_second as f64
+    }
+
+    /// Imported video sound follows its owning clip without a duplicate,
+    /// independently editable audio timeline that could drift after cuts.
+    pub fn imported_video_audio_asset(&self, video_id: &str) -> Option<&ProjectAsset> {
+        let video = self.assets.iter().find(|asset| asset.id == video_id
+            && asset.kind == AssetKind::Video && asset.display_name.is_some() && !asset.is_element)?;
+        self.assets.iter().find(|asset| asset.kind == AssetKind::Audio
+            && asset.display_name.is_none() && asset.relative_path == video.relative_path)
+    }
+
+    pub fn register_imported_video_audio(&mut self, video_id: &str, waveform: Option<AudioWaveform>) {
+        if self.imported_video_audio_asset(video_id).is_some() { return; }
+        let Some(video) = self.assets.iter().find(|asset| asset.id == video_id && asset.kind == AssetKind::Video).cloned() else { return; };
+        let mut id = format!("{}-embedded-audio", video.id);
+        while self.assets.iter().any(|asset| asset.id == id) { id.push('-'); }
+        self.assets.push(ProjectAsset { id, kind: AssetKind::Audio, display_name: None,
+            is_element: false, generated: false, relative_path: video.relative_path,
+            duration_ticks: video.duration_ticks, waveform });
+    }
+
+    pub fn clip_has_audio(&self, clip_id: &str) -> bool {
+        self.tracks.iter().flat_map(|track| &track.clips).find(|clip| clip.id == clip_id)
+            .is_some_and(|clip| self.assets.iter().any(|asset| asset.id == clip.asset_id && asset.kind == AssetKind::Audio)
+                || self.imported_video_audio_asset(&clip.asset_id).is_some())
+    }
+
+    pub fn audio_clips(&self) -> Vec<(&ProjectTrack, &TimelineClip, &ProjectAsset)> {
+        let mut result = Vec::new();
+        for track in &self.tracks { for clip in &track.clips {
+            if matches!(track.kind, TrackKind::Microphone | TrackKind::SystemAudio | TrackKind::Audio | TrackKind::SoundEffects | TrackKind::GeneratedVoice) {
+                if let Some(asset) = self.assets.iter().find(|asset| asset.id == clip.asset_id && asset.kind == AssetKind::Audio) {
+                    result.push((track, clip, asset));
+                }
+            } else if matches!(track.kind, TrackKind::Screen | TrackKind::Media) {
+                if let Some(asset) = self.imported_video_audio_asset(&clip.asset_id) { result.push((track, clip, asset)); }
+            }
+        } }
+        result
     }
 
     /// Resolves project time through the active original-screen clip. A
@@ -596,7 +834,7 @@ impl ProjectManifest {
             source_start_ticks: clip.source_start_ticks,
             source_ticks: clip
                 .source_start_ticks
-                .saturating_add(timeline_ticks - clip.timeline_start_ticks),
+                .saturating_add(clip.source_offset_at(timeline_ticks - clip.timeline_start_ticks)),
         })
     }
 
@@ -616,7 +854,9 @@ impl ProjectManifest {
         };
         let mut projected = Vec::new();
         for clip in screen.clips.iter().filter(|clip| clip.asset_id == owner) {
-            let source_end = clip.source_start_ticks.saturating_add(clip.duration_ticks);
+            let source_end = clip
+                .source_start_ticks
+                .saturating_add(clip.source_duration_ticks());
             let timeline_end = clip
                 .timeline_start_ticks
                 .saturating_add(clip.duration_ticks);
@@ -638,9 +878,9 @@ impl ProjectManifest {
                         event.at_ticks >= clip.source_start_ticks && event.at_ticks < source_end
                     })
                     .map(|event| InteractionEvent {
-                        at_ticks: clip
-                            .timeline_start_ticks
-                            .saturating_add(event.at_ticks - clip.source_start_ticks),
+                        at_ticks: clip.timeline_start_ticks.saturating_add(
+                            clip.timeline_offset_at(event.at_ticks - clip.source_start_ticks),
+                        ),
                         ..*event
                     }),
             );
@@ -727,6 +967,20 @@ impl ProjectManifest {
 
 mod annotations;
 mod auto_zoom;
+mod video_adjustments;
+pub use video_adjustments::*;
+
+/// Legacy camera clips have no recorded placement. Resolve a single stable
+/// fallback in both renderers instead of showing it only in the preview.
+pub fn default_camera_composition(mask: VisualMask, source_aspect: f64) -> CompositionRect {
+    let aspect = if source_aspect.is_finite() && source_aspect > 0.0 { source_aspect } else { 16.0 / 9.0 };
+    let (width, height) = if mask == VisualMask::Circle {
+        if aspect >= 1.0 { (240.0 / aspect, 240.0) } else { (240.0, 240.0 * aspect) }
+    } else { (240.0, 240.0) };
+    let width_milli = width.round().clamp(1.0, 980.0) as u16;
+    let height_milli = height.round().clamp(1.0, 980.0) as u16;
+    CompositionRect { x_milli: 980 - width_milli, y_milli: 980 - height_milli, width_milli, height_milli }
+}
 mod decode;
 mod edits;
 mod validation;

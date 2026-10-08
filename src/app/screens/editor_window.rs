@@ -1,5 +1,116 @@
 use super::*;
 
+// `inert` is presence-based in HTML. Dioxus 0.7's renderer does not
+// recognize it as a boolean attribute: `false` leaves inert="false" on
+// the node, which still disables every descendant. Omit it when open.
+fn editor_panel_inert(open: bool) -> Option<&'static str> {
+    (!open).then_some("")
+}
+
+fn editor_project_name(session: Option<&EditorSessionInfo>) -> String {
+    session.map(|active| active.project.project_id.clone()).unwrap_or_default()
+}
+
+fn editor_name_identity_changed(current: Option<&EditorSessionInfo>, next: &EditorSessionInfo) -> bool {
+    current.is_none_or(|current| current.output_path != next.output_path
+        || current.project.project_id != next.project.project_id)
+}
+
+#[cfg(test)]
+mod panel_tests {
+    use super::*;
+    use dioxus::dioxus_core::{AttributeValue, Mutation, Mutations, VirtualDom};
+    use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn loaded_project_has_a_name_and_background_edits_keep_the_draft() {
+        let current = EditorSessionInfo {
+            output_path: String::from("recordings/demo/screen.mp4"),
+            project: ProjectManifest::new("demo", 5.0, 30),
+            asset_paths: Vec::new(), source_aspect_ratio: Some(16.0 / 9.0), recovery_notice: None,
+        };
+        assert_eq!(editor_project_name(Some(&current)), "demo");
+        let mut edited = current.clone();
+        edited.project.output_canvas.padding_percent = 10;
+        assert!(!editor_name_identity_changed(Some(&current), &edited));
+        edited.project.project_id = String::from("renamed");
+        assert!(editor_name_identity_changed(Some(&current), &edited));
+        assert!(editor_name_identity_changed(None, &current));
+    }
+
+    #[derive(Default)]
+    struct ToastFixtureState {
+        dismiss: RefCell<Option<EventHandler<()>>>,
+        error: RefCell<Option<Signal<String>>>,
+    }
+
+    fn toast_fixture() -> Element {
+        let state = consume_context::<Rc<ToastFixtureState>>();
+        let mut error = use_signal(|| String::from("Cannot rename project"));
+        let dismiss = use_callback(move |()| error.set(String::new()));
+        *state.dismiss.borrow_mut() = Some(dismiss);
+        *state.error.borrow_mut() = Some(error);
+        rsx! { if !error().is_empty() { EditorErrorToast { message: error(), on_close: dismiss } } }
+    }
+
+    #[test]
+    fn error_toast_can_be_dismissed_without_a_project_mutation() {
+        let state = Rc::new(ToastFixtureState::default());
+        let mut dom = VirtualDom::new(toast_fixture);
+        dom.provide_root_context(state.clone());
+        dom.rebuild_in_place();
+        let dismiss = state.dismiss.borrow().unwrap();
+        let error = state.error.borrow().unwrap();
+        dom.in_runtime(|| dismiss.call(()));
+        dom.process_events();
+        let mut mutations = Mutations::default();
+        dom.render_immediate(&mut mutations);
+        assert!(mutations.edits.iter().any(|edit| matches!(edit,
+            Mutation::Remove { .. } | Mutation::ReplaceWith { .. })),
+            "Dismissing must remove or replace the toast node: {:?}", mutations.edits);
+        dom.runtime().in_scope(error.origin_scope(), || assert!(error().is_empty()));
+    }
+
+    fn panel_fixture() -> Element {
+        let state = consume_context::<Rc<RefCell<Option<Signal<bool>>>>>();
+        let open = use_signal(|| false);
+        *state.borrow_mut() = Some(open);
+        rsx! { div { inert: editor_panel_inert(open()), button { "Close panel" } } }
+    }
+
+    fn inert_value(mutations: &Mutations) -> &AttributeValue {
+        mutations.edits.iter().find_map(|edit| match edit {
+            Mutation::SetAttribute { name: "inert", value, .. } => Some(value),
+            _ => None,
+        }).unwrap_or_else(|| panic!("Panel must explicitly update inert: {:?}", mutations.edits))
+    }
+
+    #[test]
+    fn opening_panel_removes_inert_instead_of_rendering_false() {
+        let state = Rc::new(RefCell::new(None::<Signal<bool>>));
+        let mut dom = VirtualDom::new(panel_fixture);
+        dom.provide_root_context(state.clone());
+        let initial = dom.rebuild_to_vec();
+        let mut open = state.borrow().unwrap();
+        assert!(matches!(inert_value(&initial), AttributeValue::Text(value) if value.is_empty()));
+        // Exercise repeated open/close with actual renderer mutations, not
+        // just the Rust helper's return value.
+        for next in [true, false, true, false] {
+            dom.runtime().in_scope(open.origin_scope(), || open.set(next));
+            dom.process_events();
+            let mut mutations = Mutations::default();
+            dom.render_immediate(&mut mutations);
+            if next {
+                assert!(matches!(inert_value(&mutations), AttributeValue::None),
+                    "Open panels must remove inert so all controls can be clicked");
+            } else {
+                assert!(matches!(inert_value(&mutations), AttributeValue::Text(value) if value.is_empty()),
+                    "Closed panels must block keyboard focus and clicks");
+            }
+        }
+    }
+}
+
 #[component]
 pub(super) fn AlertModal(title: String, message: String, on_close: EventHandler<()>) -> Element {
     let close_from_backdrop = on_close;
@@ -31,8 +142,27 @@ pub(super) fn AlertModal(title: String, message: String, on_close: EventHandler<
 }
 
 #[component]
-pub(super) fn EditorWindow(on_projects: EventHandler<()>) -> Element {
-    let mut session = use_signal(|| None::<EditorSessionInfo>);
+fn EditorErrorToast(message: String, on_close: EventHandler<()>) -> Element {
+    rsx! {
+        aside { class: "toast editor-error-toast", role: "alert", aria_atomic: "true",
+            button {
+                class: "toast-close", r#type: "button",
+                title: "Dismiss", aria_label: "Dismiss editor error",
+                onclick: move |_| on_close.call(()),
+                X { class: "toast-close-icon", size: 15, stroke_width: 3 }
+            }
+            b { "Couldn’t complete that action" }
+            p { class: "editor-error-toast-message", "{message}" }
+        }
+    }
+}
+
+#[component]
+pub(super) fn EditorWindow(
+    initial_session: Signal<Option<EditorSessionInfo>>,
+    on_projects: EventHandler<()>,
+) -> Element {
+    let mut session = use_signal(move || initial_session.read().clone());
     let mut error = use_signal(String::new);
     let mut selected_clip = use_signal(String::new);
     let mut recordings = use_signal(Vec::<EditorRecordingEntry>::new);
@@ -41,13 +171,19 @@ pub(super) fn EditorWindow(on_projects: EventHandler<()>) -> Element {
     let edit_busy = use_signal(|| false);
     let preview_playing = use_signal(|| false);
     let preview_time = use_signal(|| 0.0f64);
-    let mut project_name = use_signal(String::new);
+    let mut project_name = use_signal(move || {
+        editor_project_name(session.read().as_ref())
+    });
     let rename_busy = use_signal(|| false);
     let mut can_undo = use_signal(|| false);
     let mut can_redo = use_signal(|| false);
     let mut editor_notice = use_signal(|| None::<String>);
     let mut tools_panel_open = use_signal(|| false);
+    let active_tool = use_signal(|| String::from("media"));
+    let video_adjustment_draft = use_signal(|| None::<kelios_project::VideoAdjustments>);
     let mut ai_panel_open = use_signal(|| false);
+    editor_audio_playback::use_editor_audio_graph(error);
+    editor_commands::use_editor_mutation_queue(session, error, can_undo, can_redo, preview_playing, preview_time);
 
     use_future(move || async move {
         match serde_wasm_bindgen::from_value::<EditorRecordingListResp>(
@@ -73,7 +209,14 @@ pub(super) fn EditorWindow(on_projects: EventHandler<()>) -> Element {
 
     use_future(move || async move {
         loop {
+            let Some(revision) = editor_commands::editor_idle_revision() else {
+                sleep_ms(100).await;
+                continue;
+            };
             let raw = invoke("get_editor_session", JsValue::UNDEFINED).await;
+            if editor_commands::editor_idle_revision() != Some(revision) {
+                continue;
+            }
             match serde_wasm_bindgen::from_value::<Option<EditorSessionInfo>>(raw) {
                 Ok(Some(next)) => {
                     let changed = session
@@ -88,7 +231,15 @@ pub(super) fn EditorWindow(on_projects: EventHandler<()>) -> Element {
                         if let Some(notice) = next.recovery_notice.clone() {
                             editor_notice.set(Some(notice));
                         }
-                        project_name.set(next.project.project_id.clone());
+                        // Background edits must not replace an in-progress
+                        // name draft. Reset it only when the actual project
+                        // identity changes (including an external rename).
+                        let name_changed = editor_name_identity_changed(session.read().as_ref(), &next);
+                        if name_changed {
+                            let mut draft = video_adjustment_draft;
+                            draft.set(None);
+                            project_name.set(next.project.project_id.clone());
+                        }
                         let selected_exists = next.project.tracks.iter().any(|track| {
                             track
                                 .clips
@@ -141,7 +292,10 @@ pub(super) fn EditorWindow(on_projects: EventHandler<()>) -> Element {
                                     title: "Back to projects",
                                     onclick: move |_| {
                                         project_menu_open.set(false);
-                                        open_projects_from_header.call(());
+                                        spawn(async move {
+                                            editor_commands::flush_editor_edits().await;
+                                            open_projects_from_header.call(());
+                                        });
                                     },
                                     ArrowLeft { size: 18, stroke_width: 2 }
                                 }
@@ -208,6 +362,8 @@ pub(super) fn EditorWindow(on_projects: EventHandler<()>) -> Element {
                                                                         Ok(next) => {
                                                                             project_name.set(next.project.project_id.clone());
                                                                             session.set(Some(next));
+                                                                            let mut draft = video_adjustment_draft;
+                                                                            draft.set(None);
                                                                             selected_clip.set(String::new());
                                                                             can_undo.set(false);
                                                                             can_redo.set(false);
@@ -261,7 +417,11 @@ pub(super) fn EditorWindow(on_projects: EventHandler<()>) -> Element {
                             ontransitionend: move |_| position_editor_camera_overlay(),
                             div {
                                 class: if tools_panel_open() { "editor-panel-slot editor-panel-slot-left" } else { "editor-panel-slot editor-panel-slot-left collapsed" },
+                                inert: editor_panel_inert(tools_panel_open()),
+                                aria_hidden: !tools_panel_open(),
                                 EditorToolsPanel {
+                                    active_tool,
+                                    video_adjustment_draft,
                                     session,
                                     busy: edit_busy,
                                     error,
@@ -274,6 +434,8 @@ pub(super) fn EditorWindow(on_projects: EventHandler<()>) -> Element {
                                 }
                             }
                             EditorPreview {
+                                video_adjustments: video_adjustment_draft().unwrap_or(active.project.video_adjustments),
+                                error,
                                 key: "{active.project.project_id}",
                                 session,
                                 project: active.project.clone(),
@@ -294,6 +456,8 @@ pub(super) fn EditorWindow(on_projects: EventHandler<()>) -> Element {
                             }
                             div {
                                 class: if ai_panel_open() { "editor-panel-slot editor-panel-slot-right" } else { "editor-panel-slot editor-panel-slot-right collapsed" },
+                                inert: editor_panel_inert(ai_panel_open()),
+                                aria_hidden: !ai_panel_open(),
                                 EditorAiPanel {
                                     on_collapse: move |_| ai_panel_open.set(false),
                                 }
@@ -355,7 +519,7 @@ pub(super) fn EditorWindow(on_projects: EventHandler<()>) -> Element {
                     }
                 }
                 if !error.read().is_empty() {
-                    p { class: "error editor-error", "{error}" }
+                    EditorErrorToast { message: error(), on_close: move |_| error.set(String::new()) }
                 }
             }
         }

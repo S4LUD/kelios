@@ -83,20 +83,16 @@ pub(super) fn AudioSettings(
                 span { class: "setting-note", "Recorded input gain" }
             }
             div { class: "volume-control",
-                input {
+                SettingsSlider {
                     class: "volume-slider",
-                    r#type: "range",
-                    min: "0",
-                    max: "200",
-                    step: "1",
-                    value: "{mic_gain}",
-                    disabled: busy() || recording || !*mic.read(),
                     aria_label: "Microphone recording volume",
-                    oninput: move |event| {
-                        if let Ok(value) = event.value().parse::<u32>() {
-                            mic_gain.set(value.min(200));
-                        }
-                    }
+                    min: 0.0,
+                    max: 200.0,
+                    step: 1.0,
+                    value: f64::from(mic_gain()),
+                    disabled: busy() || recording || !*mic.read(),
+                    oninput: move |value: f64| mic_gain.set(value.round() as u32),
+                    oncommit: move |_value: f64| {},
                 }
                 output { class: "volume-value", "{mic_gain}%" }
             }
@@ -190,20 +186,16 @@ pub(super) fn AudioSettings(
                 span { class: "setting-note", "Recorded input gain" }
             }
             div { class: "volume-control",
-                input {
+                SettingsSlider {
                     class: "volume-slider",
-                    r#type: "range",
-                    min: "0",
-                    max: "200",
-                    step: "1",
-                    value: "{system_gain}",
-                    disabled: busy() || recording || !*system.read(),
                     aria_label: "System audio recording volume",
-                    oninput: move |event| {
-                        if let Ok(value) = event.value().parse::<u32>() {
-                            system_gain.set(value.min(200));
-                        }
-                    }
+                    min: 0.0,
+                    max: 200.0,
+                    step: 1.0,
+                    value: f64::from(system_gain()),
+                    disabled: busy() || recording || !*system.read(),
+                    oninput: move |value: f64| system_gain.set(value.round() as u32),
+                    oncommit: move |_value: f64| {},
                 }
                 output { class: "volume-value", "{system_gain}%" }
             }

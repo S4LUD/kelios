@@ -26,6 +26,10 @@ static TELEPROMPTER_CSS: Asset = asset!(
     "/assets/teleprompter.css",
     AssetOptions::css().with_static_head(true)
 );
+static NOTES_CSS: Asset = asset!(
+    "/assets/invisible_notes.css",
+    AssetOptions::css().with_static_head(true)
+);
 
 /// Installs every style layer in a stable cascade order for both the main
 /// workspace and auxiliary Tauri windows.
@@ -39,6 +43,7 @@ pub(super) fn Stylesheets() -> Element {
         link { rel: "stylesheet", href: PROJECT_PICKER_CSS }
         link { rel: "stylesheet", href: OVERLAYS_CSS }
         link { rel: "stylesheet", href: TELEPROMPTER_CSS }
+        link { rel: "stylesheet", href: NOTES_CSS }
     }
 }
 
@@ -142,6 +147,14 @@ pub(super) async fn set_cursor_suppressed(suppressed: bool) {
     }
     if let Ok(args) = serde_wasm_bindgen::to_value(&Args { suppressed }) {
         let _ = invoke("set_recording_cursor_suppressed", args).await;
+    }
+}
+
+pub(super) async fn ack_command(command: &str, args: JsValue) -> Result<(), String> {
+    match serde_wasm_bindgen::from_value::<Ack>(invoke(command, args).await) {
+        Ok(response) if response.ok => Ok(()),
+        Ok(response) => Err(response.error.unwrap_or_else(|| String::from("Command failed."))),
+        Err(_) => Err(String::from("Unexpected command response.")),
     }
 }
 

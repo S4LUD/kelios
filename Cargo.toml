@@ -7,13 +7,14 @@ edition = "2024"
 [dependencies]
 dioxus = { version = "0.7", features = ["web"] }
 dioxus-logger = "0.7"
-lucide-dioxus = { version = "3.41.0", features = ["accessibility", "account", "arrows", "design", "devices", "files", "layout", "math", "multimedia", "notifications", "shapes", "text", "time"] }
+lucide-dioxus = { version = "3.41.0", features = ["accessibility", "account", "arrows", "design", "devices", "files", "layout", "math", "multimedia", "notifications", "shapes", "text", "time", "transportation"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "Event", "EventTarget", "MediaQueryList", "Storage", "DomRect", "Node", "NodeList", "HtmlCanvasElement", "HtmlElement", "HtmlMediaElement", "HtmlVideoElement", "CanvasRenderingContext2d", "CssStyleDeclaration", "ImageData", "Response"] }
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "Event", "EventTarget", "MediaQueryList", "Storage", "DomRect", "Node", "NodeList", "HtmlCanvasElement", "HtmlElement", "HtmlMediaElement", "HtmlVideoElement", "HtmlImageElement", "CanvasRenderingContext2d", "CssStyleDeclaration", "ImageData", "Response", "AudioContext", "AudioContextState", "AudioDestinationNode", "MediaElementAudioSourceNode", "GainNode", "AudioNode", "AudioParam"] }
 js-sys = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde-wasm-bindgen = "0.6"
+serde_json = "1"
 kelios-project = { path = "crates/kelios-project" }
 
 [workspace]
