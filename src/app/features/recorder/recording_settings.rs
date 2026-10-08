@@ -70,6 +70,7 @@ pub(super) fn RecordingSettings(
                     onclick: move |_| settings_workspace.set(String::from("settings")),
                     Settings { size: 22, stroke_width: 2 }
                 }
+                super::dev_recording_settings::DevControlsButton { workspace }
             }
         }
     }

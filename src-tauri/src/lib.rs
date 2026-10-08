@@ -85,6 +85,7 @@ include!("app/media/source_previews.rs");
 
 // Debug-only Dioxus page recovery.
 include!("app/support/dev_reload.rs");
+include!("app/support/dev_recording_visibility.rs");
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -211,6 +212,8 @@ pub fn run() {
             skip_countdown,
             get_countdown_state,
             get_preferences,
+            get_dev_recording_visibility,
+            set_dev_recording_visibility,
             save_preferences,
             take_completed_recording,
             list_editor_recordings,

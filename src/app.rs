@@ -409,6 +409,8 @@ pub fn App() -> Element {
                 ProjectsScreen { workspace, error, transition: workspace_transition, initial_editor_session }
             } else if workspace.read().as_str() == "settings" {
                 SettingsScreen { workspace, error, busy, recording, preferences, mic_devices, system_devices: sys_devices, camera_devices: cam_devices, camera_background_busy, mic_level, system_level }
+            } else if workspace.read().as_str() == "dev-controls" {
+                dev_recording_settings::DevControlsScreen { workspace, recording }
             } else if workspace.read().as_str() == "source-picker" {
                 SourcePicker { workspace, targets: capture_targets, capture_target, capture_region, initial_kind: source_picker_kind, disabled: busy() || recording }
             } else if workspace.read().as_str() == "teleprompter" {

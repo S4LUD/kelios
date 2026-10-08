@@ -146,10 +146,6 @@ fn configure_countdown_overlay(win: &tauri::WebviewWindow) {
 #[cfg(not(target_os = "macos"))]
 fn configure_countdown_overlay(_win: &tauri::WebviewWindow) {}
 
-/// Keeps optional recording-time UI visible during development. Required
-/// privacy exclusions remain active in every build.
-const DISABLE_RECORDING_UI_HIDING: bool = cfg!(debug_assertions);
-
 /// Uses the Windows compositor to omit a native window from screen capture.
 /// This is defense-in-depth for the CSS/native resize sequencing and also
 /// keeps the Kelios settings window out of recordings.
@@ -161,8 +157,18 @@ fn require_window_capture_excluded(win: &tauri::WebviewWindow) -> bool {
     set_window_capture_excluded_impl(win, true, true)
 }
 
-fn capture_exclusion_enabled(_label: &str, excluded: bool, required: bool) -> bool {
-    excluded && (required || !DISABLE_RECORDING_UI_HIDING)
+fn capture_exclusion_enabled(label: &str, excluded: bool, required: bool) -> bool {
+    #[cfg(debug_assertions)]
+    {
+        let mut settings = DEV_VISIBILITY.lock().unwrap();
+        settings.capture_requests.insert(label.to_owned(), (excluded, required));
+        resolve_capture_exclusion(true, excluded, required, settings.capture_overrides.get(label).copied())
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = label;
+        resolve_capture_exclusion(false, excluded, required, None)
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -401,7 +407,7 @@ fn set_bubble_controls_visible(app: &tauri::AppHandle, state: &State<AppState>, 
     let Some(win) = app.get_webview_window("cam-bubble") else {
         return;
     };
-    let visible = visible || DISABLE_RECORDING_UI_HIDING;
+    let visible = visible || dev_keep_camera_controls_visible();
     let was_visible = win.is_visible().unwrap_or(false);
     // Exclude first. When recording starts, exclusion is lifted only after
     // the controller has been hidden, resized away, and repainted.
@@ -447,7 +453,7 @@ mod camera_capture_exclusion_tests {
     use super::*;
 
     #[test]
-    fn required_camera_exclusion_cannot_be_disabled_by_debug_visibility() {
+    fn required_camera_exclusion_is_active_without_an_explicit_dev_override() {
         assert!(capture_exclusion_enabled("cam-bubble", true, true));
         assert!(!capture_exclusion_enabled("cam-bubble", false, true));
     }

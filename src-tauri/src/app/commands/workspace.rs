@@ -333,7 +333,7 @@ fn minimize_main_for_recording(app: &tauri::AppHandle, state: &State<AppState>) 
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    if DISABLE_RECORDING_UI_HIDING || !state.15.lock().unwrap().minimize_while_recording {
+    if dev_keep_main_visible() || !state.15.lock().unwrap().minimize_while_recording {
         let _ = window.set_skip_taskbar(false);
         let _ = window.show();
         return;

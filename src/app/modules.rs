@@ -11,6 +11,8 @@ mod recording_toast;
 mod settings_select;
 #[path = "components/settings_slider.rs"]
 mod settings_slider;
+#[path = "components/dev_recording_settings.rs"]
+mod dev_recording_settings;
 #[path = "components/invisible_notes.rs"]
 mod invisible_notes;
 #[path = "components/window_chrome.rs"]
