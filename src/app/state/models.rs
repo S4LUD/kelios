@@ -485,6 +485,8 @@ pub(super) struct StartResp {
 
 #[derive(Deserialize, Clone)]
 pub(super) struct EditorSessionInfo {
+    #[serde(default)]
+    pub(super) edit_revision: Option<EditorRevisionInfo>,
     pub(super) output_path: String,
     pub(super) project: ProjectManifest,
     pub(super) asset_paths: Vec<EditorAssetPath>,
@@ -492,6 +494,18 @@ pub(super) struct EditorSessionInfo {
     pub(super) source_aspect_ratio: Option<f64>,
     #[serde(default)]
     pub(super) recovery_notice: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, Clone, PartialEq, Eq)]
+pub(super) struct EditorRevisionInfo {
+    pub(super) session_id: String,
+    pub(super) revision: String,
+}
+
+impl EditorSessionInfo {
+    pub(super) fn native_session_id(&self) -> Option<String> {
+        self.edit_revision.as_ref().map(|token| token.session_id.clone())
+    }
 }
 
 #[derive(Deserialize, Clone, PartialEq)]
@@ -563,6 +577,8 @@ pub(super) struct EditorEditArgs {
     pub(super) operation: EditOperation,
     #[serde(rename = "expectedOutputPath")]
     pub(super) expected_output_path: Option<String>,
+    #[serde(rename = "expectedSessionId")]
+    pub(super) expected_session_id: Option<String>,
 }
 
 #[derive(Serialize)]

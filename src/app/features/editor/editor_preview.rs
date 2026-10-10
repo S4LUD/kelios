@@ -153,7 +153,9 @@ fn finish_preview_element_drag(
 }
 
 fn toggle_editor_preview_fullscreen(mut preview_fullscreen: Signal<bool>) {
+    let transition = capture_editor_layout_transition("#editor-video-preview");
     preview_fullscreen.set(!preview_fullscreen());
+    animate_editor_layout_transition(transition);
     spawn(async move {
         next_animation_frame().await;
         if let Some(element) = web_sys::window()
@@ -179,10 +181,22 @@ pub(super) fn EditorPreview(
     on_clear_selection: EventHandler<()>,
     on_select_clip: EventHandler<String>,
     on_edit: EventHandler<EditOperation>,
+    #[props(default=false)] read_only:bool,
 ) -> Element {
     let playing = playing;
+    let mut native_editor=use_signal(||None::<document::Eval>);
+    use_effect(use_reactive!(|(read_only,)|{
+        let revision=session.read().as_ref().and_then(|s|s.edit_revision.clone());
+        let current=*native_editor.peek();
+        let current=current.unwrap_or_else(||{
+            let current=document::eval(include_str!("../../../../assets/native-editor-preview.js"));
+            native_editor.set(Some(current));current
+        });
+        let _=current.send(serde_json::json!({"enabled":!read_only,"revision":revision}));
+    }));
+    use_drop(move||{if let Some(current)=*native_editor.peek(){let _=current.send(serde_json::json!({"stop":true}));}});
     let playhead_seconds = playhead_seconds;
-    let mut preview_fullscreen = use_signal(|| false);
+    let preview_fullscreen = use_signal(|| false);
     use_drop(editor_audio_playback::clear_editor_audio_routes);
     let mut element_drag = use_signal(|| None::<PreviewElementDrag>);
     let active_video_slot = use_signal(|| true);
@@ -201,7 +215,10 @@ pub(super) fn EditorPreview(
         async move {
             let mut last_frame_ms = js_sys::Date::now();
             let mut last_stage_size = None;
+            let mut last_viewport_width=None;
             loop {
+                let viewport_width=web_sys::window().and_then(|w|w.inner_width().ok()).and_then(|v|v.as_f64());
+                if viewport_width!=last_viewport_width {last_viewport_width=viewport_width;position_editor_assistant_panel();}
                 if playback_clock() {
                     next_animation_frame().await;
                     // A speed edit or pause can stop playback while this frame
@@ -229,6 +246,7 @@ pub(super) fn EditorPreview(
                         });
                     if stage_size != last_stage_size {
                         last_stage_size = stage_size;
+                        position_editor_assistant_panel();
                         position_editor_camera_overlay();
                     }
                     let now_ms = js_sys::Date::now();
@@ -322,6 +340,7 @@ pub(super) fn EditorPreview(
                         });
                     if stage_size != last_stage_size {
                         last_stage_size = stage_size;
+                        position_editor_assistant_panel();
                         position_editor_camera_overlay();
                         let active = session.read();
                         if let Some(project) = active.as_ref().map(|active| &active.project) {
@@ -344,7 +363,10 @@ pub(super) fn EditorPreview(
                             );
                         }
                     }
-                    sleep_ms(50).await;
+                    // Keep canvas, captions and pointer geometry synchronized
+                    // with each layout-animation frame even while paused.
+                    // Geometry writes above still run only when sizes change.
+                    next_animation_frame().await;
                 }
             }
         }
@@ -406,7 +428,7 @@ pub(super) fn EditorPreview(
             .map(|location| location.path.as_str())?;
         Some((
             clip.id.clone(),
-            convert_file_src(path),
+            editor_asset_source(path),
             clip.timeline_start_ticks as f64 / ticks_per_second,
             clip.timeline_start_ticks
                 .saturating_add(clip.duration_ticks) as f64
@@ -501,7 +523,7 @@ pub(super) fn EditorPreview(
             }
         };
     };
-    let source = convert_file_src(path);
+    let source = editor_asset_source(path);
     let visual = clip.visual;
     let mapped = timeline_metadata.read();
     let auto_zoom = project
@@ -554,7 +576,7 @@ pub(super) fn EditorPreview(
         let next_visual = next_clip.visual;
         Some((
             next_clip.id.clone(),
-            convert_file_src(next_path),
+            editor_asset_source(next_path),
             next_clip.source_start_ticks as f64 / ticks_per_second,
             next_clip.duration_ticks as f64 / ticks_per_second,
             format!(
@@ -656,7 +678,7 @@ pub(super) fn EditorPreview(
                 })
                 .unwrap_or(("", String::new()));
             Some((
-                convert_file_src(camera_path),
+                editor_asset_source(camera_path),
                 camera_clip.timeline_start_ticks as f64 / ticks_per_second,
                 camera_clip
                     .timeline_start_ticks
@@ -750,7 +772,7 @@ pub(super) fn EditorPreview(
             Some((
                 overlay.id.clone(),
                 asset.kind,
-                convert_file_src(path),
+                editor_asset_source(path),
                 overlay.timeline_start_ticks as f64 / ticks_per_second,
                 overlay.timeline_start_ticks.saturating_add(overlay.duration_ticks) as f64
                     / ticks_per_second,
@@ -801,7 +823,7 @@ pub(super) fn EditorPreview(
                 .as_str();
             Some((
                 asset.id.clone(),
-                convert_file_src(path),
+                editor_asset_source(path),
                 annotation_clip.timeline_start_ticks,
                 annotation_clip
                     .timeline_start_ticks
@@ -821,7 +843,7 @@ pub(super) fn EditorPreview(
             };
             audio_previews.push(EditorPreviewAudio {
                 key: audio_clip.id.clone(),
-                source: convert_file_src(audio_path),
+                source: editor_asset_source(audio_path),
                 timeline_start: audio_clip.timeline_start_ticks as f64 / ticks_per_second,
                 timeline_end: audio_clip
                     .timeline_start_ticks
@@ -859,7 +881,7 @@ pub(super) fn EditorPreview(
             tabindex: "-1",
             onkeydown: move |event| {
                 if event.key() == Key::Escape && preview_fullscreen() {
-                    preview_fullscreen.set(false);
+                    toggle_editor_preview_fullscreen(preview_fullscreen);
                 }
             },
             div {
@@ -917,7 +939,7 @@ pub(super) fn EditorPreview(
                                 class: if is_element && selected { "editor-preview-overlay-shell element selected" } else if is_element { "editor-preview-overlay-shell element" } else { "editor-preview-overlay-shell" },
                                 style: "{overlay_shell_style}",
                                 onpointerdown: move |event| {
-                                    if !is_element { return; }
+                                    if !is_element || read_only { return; }
                                     event.stop_propagation();
                                     event.prevent_default();
                                     on_select_clip.call(select_id.clone());
@@ -979,7 +1001,7 @@ pub(super) fn EditorPreview(
                                         }
                                     }
                                 }
-                                if is_element && selected {
+                                if is_element && selected && !read_only {
                                     button {
                                         class: "editor-preview-element-resize",
                                         title: "Resize element",
@@ -1041,6 +1063,7 @@ pub(super) fn EditorPreview(
                         super::editor_annotations::EditorAnnotations {
                             key: "{annotation_id}",
                             source: annotation_source,
+                            override_document: project.drawing_document(&annotation_id).cloned(),
                             timeline_start_ticks: annotation_start,
                             timeline_end_ticks: annotation_end,
                             source_start_ticks: annotation_source_start,

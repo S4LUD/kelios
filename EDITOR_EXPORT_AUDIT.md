@@ -58,12 +58,16 @@
   Run explicitly with:
   `cargo test -p kelios-encode streams_a_gigabyte_source -- --ignored --nocapture --test-threads=1`.
 
-## Remaining acceptance checks
+## Manual release acceptance — closed October 9, 2026
 
-No connected browser was available through the browser-testing skill. Hardware
-WebView2 GPU rendering and audible desktop playback have **not** been certified.
+No connected browser was available through the browser-testing skill. The user
+subsequently reported the listed scenarios working as expected and explicitly
+confirmed testing the release build. Existing-editor native GPU/audio/desktop
+acceptance is **passed — user-verified manual testing**. The exact build,
+hardware/WebView2 versions, and comparison artifacts were not supplied; this
+does not claim independent agent verification or universal device coverage.
 
-Before shipping, compare paused and playing preview against the same exported
+Regression scope to repeat after relevant implementation changes: compare paused and playing preview against the same exported
 frames in a release desktop build. Cover mixed mono/stereo sources, gain, mute,
 fades, seeking, project switching, all three caption styles, source/portrait/
 square layouts, and the actual long recordings used by creators. Normal codec

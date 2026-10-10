@@ -48,6 +48,17 @@ fn atempo_filters(mut rate: f64) -> String {
     filters
 }
 
+fn screen_resize_filter(crop: (u64, u64), scaled: (u64, u64)) -> String {
+    if crop == scaled {
+        String::new()
+    } else {
+        format!(
+            ",scale={}:{}:flags=lanczos+accurate_rnd+full_chroma_int",
+            scaled.0, scaled.1
+        )
+    }
+}
+
 pub(super) fn build_export_graph(
     context: ExportGraphContext<'_>,
 ) -> Result<(Vec<PathBuf>, String, String, Option<String>)> {
@@ -74,7 +85,10 @@ pub(super) fn build_export_graph(
     let timeline_auto_zoom = project.timeline_auto_zoom();
     let recording_ranges = project.timeline_recording_ranges();
     let mut videos = Vec::new();
-    let video_adjustments = super::editor_video_adjustments::adjustment_filters(project.video_adjustments, generated_assets)?;
+    let video_adjustments = super::editor_video_adjustments::adjustment_filters(
+        project.video_adjustments,
+        generated_assets,
+    )?;
     for (sequence, clip) in screen.clips.iter().enumerate() {
         let input = input_for(&clip.asset_id, assets, &mut inputs, &mut indices)?;
         let start = clip.source_start_ticks as f64 / timebase;
@@ -120,18 +134,37 @@ pub(super) fn build_export_graph(
         graph.push(format!(
             "color=c=black:s={width}x{height}:r={fps:.6}:d={duration:.6}[{base}]"
         ));
-        let mut processed_source = format!("{source}trim=start={start:.6}:duration={source_duration:.6},setpts=(PTS-STARTPTS)*{time_scale:.9},fps={fps:.6}{video_adjustments},");
+        let mut processed_source = format!(
+            "{source}trim=start={start:.6}:duration={source_duration:.6},setpts=(PTS-STARTPTS)*{time_scale:.9},fps={fps:.6}{video_adjustments},"
+        );
         if project.video_adjustments.grain != 0 || project.video_adjustments.vignette != 0 {
             let raw_label = format!("adjustedsource{sequence}");
-            graph.push(format!("{}[{raw_label}]", processed_source.trim_end_matches(',')));
-            let source_path = assets.get(&clip.asset_id).context("video source is unavailable")?;
-            let dimensions = probe_media(source_path).ok().and_then(|probe| Some((probe.width?,probe.height?))).unwrap_or(source_size);
-            let label = super::editor_video_adjustments::append_spatial_filters(project.video_adjustments,
-                dimensions, fps, sequence, generated_assets, &mut inputs, &mut graph, raw_label)?;
+            graph.push(format!(
+                "{}[{raw_label}]",
+                processed_source.trim_end_matches(',')
+            ));
+            let source_path = assets
+                .get(&clip.asset_id)
+                .context("video source is unavailable")?;
+            let dimensions = probe_media(source_path)
+                .ok()
+                .and_then(|probe| Some((probe.width?, probe.height?)))
+                .unwrap_or(source_size);
+            let label = super::editor_video_adjustments::append_spatial_filters(
+                project.video_adjustments,
+                dimensions,
+                fps,
+                sequence,
+                generated_assets,
+                &mut inputs,
+                &mut graph,
+                raw_label,
+            )?;
             processed_source = format!("[{label}]");
         }
+        let resize = screen_resize_filter((crop_width, crop_height), (scaled_width, scaled_height));
         graph.push(format!(
-            "{processed_source}scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,crop={crop_width}:{crop_height}:{crop_x}:{crop_y},scale={scaled_width}:{scaled_height},format=rgba,colorchannelmixer=aa={opacity:.4}[{content}]"
+            "{processed_source}scale={width}:{height}:force_original_aspect_ratio=decrease:flags=lanczos+accurate_rnd+full_chroma_int,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,crop={crop_width}:{crop_height}:{crop_x}:{crop_y}{resize},format=rgba,colorchannelmixer=aa={opacity:.4}[{content}]"
         ));
         graph.push(format!(
             "[{base}][{content}]overlay=x={x:.2}:y={y:.2}:shortest=1,format=yuv420p,setsar=1[{label}]"
@@ -295,8 +328,12 @@ pub(super) fn build_export_graph(
         .flat_map(|track| &track.clips)
         .enumerate()
     {
-        let rect = clip.visual.composition.unwrap_or_else(|| kelios_project::default_camera_composition(
-            clip.visual.mask, f64::from(width) / f64::from(height.max(1))));
+        let rect = clip.visual.composition.unwrap_or_else(|| {
+            kelios_project::default_camera_composition(
+                clip.visual.mask,
+                f64::from(width) / f64::from(height.max(1)),
+            )
+        });
         let input = input_for(&clip.asset_id, assets, &mut inputs, &mut indices)?;
         let start = clip.source_start_ticks as f64 / timebase;
         let timeline = clip.timeline_start_ticks as f64 / timebase;
@@ -348,8 +385,18 @@ pub(super) fn build_export_graph(
     if project.pointer_overlay {
         let pixel_scale = (f64::from(width) / f64::from(source_size.0.max(1)))
             .min(f64::from(height) / f64::from(source_size.1.max(1)));
-        append_pointer_overlays(project, &timeline_interactions, timeline_auto_zoom.as_ref(),
-            &recording_ranges, fps, pixel_scale, generated_assets, &mut inputs, &mut graph, &mut video_label)?;
+        append_pointer_overlays(
+            project,
+            &timeline_interactions,
+            timeline_auto_zoom.as_ref(),
+            &recording_ranges,
+            fps,
+            pixel_scale,
+            generated_assets,
+            &mut inputs,
+            &mut graph,
+            &mut video_label,
+        )?;
     }
     if super::editor_caption_export::prepare_caption_script(
         project,
@@ -371,15 +418,43 @@ pub(super) fn build_export_graph(
         ));
         video_label = String::from("canvasout");
     }
+    let audio_label = append_export_audio(project, assets, &mut inputs, &mut indices, &mut graph)?;
+    Ok((
+        inputs,
+        graph.join(";"),
+        format!("[{video_label}]"),
+        audio_label,
+    ))
+}
+
+// Shared by rendered exports and video stream-copy exports. Audio edits,
+// sidecars, gain, fades, mute, channel layout and timeline mixing stay identical.
+pub(super) fn append_export_audio(
+    project: &ProjectManifest,
+    assets: &HashMap<String, PathBuf>,
+    inputs: &mut Vec<PathBuf>,
+    indices: &mut HashMap<String, usize>,
+    graph: &mut Vec<String>,
+) -> Result<Option<String>> {
+    let timebase = f64::from(project.timebase.ticks_per_second.max(1));
     let mut audio = Vec::new();
     let mut audio_layouts = HashMap::new();
     for (sequence, (track, clip, asset)) in project.audio_clips().into_iter().enumerate() {
-        if track.muted || clip.audio.muted { continue; }
-        let input = input_for(&asset.id, assets, &mut inputs, &mut indices)?;
-        let source_path = assets.get(&asset.id).context("audio source is unavailable")?;
-        let mono = *audio_layouts.entry(source_path.clone()).or_insert_with(||
-            probe_media(source_path).is_ok_and(|probe| probe.audio_mono));
-        let layout = if mono { ",pan=stereo|c0=c0|c1=c0" } else { ",aformat=channel_layouts=stereo" };
+        if track.muted || clip.audio.muted {
+            continue;
+        }
+        let input = input_for(&asset.id, assets, inputs, indices)?;
+        let source_path = assets
+            .get(&asset.id)
+            .context("audio source is unavailable")?;
+        let mono = *audio_layouts
+            .entry(source_path.clone())
+            .or_insert_with(|| probe_media(source_path).is_ok_and(|probe| probe.audio_mono));
+        let layout = if mono {
+            ",pan=stereo|c0=c0|c1=c0"
+        } else {
+            ",aformat=channel_layouts=stereo"
+        };
         let start = clip.source_start_ticks as f64 / timebase;
         let duration = clip.duration_ticks as f64 / timebase;
         let source_duration = clip.source_duration_ticks() as f64 / timebase;
@@ -415,12 +490,7 @@ pub(super) fn build_export_graph(
         ));
         String::from("[audioout]")
     });
-    Ok((
-        inputs,
-        graph.join(";"),
-        format!("[{video_label}]"),
-        audio_label,
-    ))
+    Ok(audio_label)
 }
 
 fn auto_zoom_expressions(
@@ -471,10 +541,24 @@ fn auto_zoom_state_expressions_in_window(
             r"if(between({time}\,{start:.9}\,{end:.9})\,1+{:.6}*({eased})\,{zoom})",
             target - 1.0
         );
-        let segment_x =
-            auto_zoom_focus_expression(&segment.focus, time, true, plan.settings.motion);
-        let segment_y =
-            auto_zoom_focus_expression(&segment.focus, time, false, plan.settings.motion);
+        let segment_x = auto_zoom_focus_expression(
+            &segment.focus,
+            time,
+            true,
+            plan.settings.motion,
+            segment
+                .focus_glide_ticks
+                .unwrap_or_else(|| plan.settings.motion.focus_glide_ticks()),
+        );
+        let segment_y = auto_zoom_focus_expression(
+            &segment.focus,
+            time,
+            false,
+            plan.settings.motion,
+            segment
+                .focus_glide_ticks
+                .unwrap_or_else(|| plan.settings.motion.focus_glide_ticks()),
+        );
         focus_x = format!(r"if(between({time}\,{start:.9}\,{end:.9})\,{segment_x}\,{focus_x})");
         focus_y = format!(r"if(between({time}\,{start:.9}\,{end:.9})\,{segment_y}\,{focus_y})");
     }
@@ -784,6 +868,7 @@ fn auto_zoom_focus_expression(
     time: &str,
     horizontal: bool,
     motion: kelios_project::AutoZoomMotion,
+    glide_ticks: u64,
 ) -> String {
     let Some(first) = points.first() else {
         return String::from("0.5");
@@ -791,7 +876,7 @@ fn auto_zoom_focus_expression(
     let coordinate = |point: &kelios_project::AutoZoomFocusPoint| {
         f64::from(if horizontal { point.x } else { point.y }) / 10_000.0
     };
-    let glide_seconds = ticks_seconds(motion.focus_glide_ticks());
+    let glide_seconds = ticks_seconds(glide_ticks);
     let mut expression = format!("{:.6}", coordinate(first));
     for pair in points.windows(2) {
         let left = pair[0];
@@ -813,6 +898,14 @@ fn ticks_seconds(ticks: u64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn screen_resize_skips_identity_and_uses_high_quality_sampling() {
+        assert!(super::screen_resize_filter((1920, 1080), (1920, 1080)).is_empty());
+        assert_eq!(
+            super::screen_resize_filter((1920, 1080), (1280, 720)),
+            ",scale=1280:720:flags=lanczos+accurate_rnd+full_chroma_int"
+        );
+    }
     use super::*;
 
     #[test]
@@ -865,6 +958,43 @@ mod tests {
 
         assert!(focus_expression(&short_motion, "t", true).contains("+0.800000*"));
         assert!(!focus_expression(&idle_gap, "t", true).contains("+0.800000*"));
+    }
+
+    #[test]
+    fn exported_focus_glide_uses_retimed_segment_duration() {
+        let points = [
+            kelios_project::AutoZoomFocusPoint {
+                at_ticks: 500_000,
+                x: 1000,
+                y: 1000,
+            },
+            kelios_project::AutoZoomFocusPoint {
+                at_ticks: 900_000,
+                x: 9000,
+                y: 9000,
+            },
+        ];
+        let mut plan = kelios_project::AutoZoomPlan::generate(
+            kelios_project::AutoZoomSettings::default(),
+            &[kelios_project::InteractionEvent {
+                at_ticks: 500_000,
+                kind: kelios_project::InteractionKind::Click,
+                x: 1000,
+                y: 1000,
+                cursor: kelios_project::CursorAppearance::Arrow,
+            }],
+            3_000_000,
+        )
+        .unwrap();
+        plan.segments[0].focus = points.to_vec();
+        plan.segments[0].focus_glide_ticks = Some(300_000);
+        let fast = auto_zoom_state_expressions(&plan, "t");
+        assert!(fast.1.contains("0.300000000"));
+        assert!(fast.2.contains("0.300000000"));
+        plan.segments[0].focus_glide_ticks = None;
+        let legacy = auto_zoom_state_expressions(&plan, "t");
+        assert!(legacy.1.contains("0.600000000"));
+        assert_ne!(fast.1, legacy.1);
     }
 
     #[test]

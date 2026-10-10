@@ -52,9 +52,19 @@ impl<T: Serialize> OpResult<T> {
 // Platform integration and native application state.
 include!("app/support/platform.rs");
 include!("app/core/state.rs");
+#[path = "app/ai/mod.rs"]
+mod ai_connection;
 
 // Commands exposed to the Dioxus frontend.
 include!("app/commands/settings.rs");
+include!("app/commands/editor_coordination.rs");
+include!("app/commands/editor_transaction_store.rs");
+include!("app/commands/editor_proposals.rs");
+include!("app/commands/editor_ai_tools.rs");
+include!("app/commands/ai_connection.rs");
+include!("app/commands/ai_editor.rs");
+include!("app/commands/ai_markdown.rs");
+include!("app/commands/editor_transaction_tests.rs");
 include!("app/commands/recording.rs");
 include!("app/commands/editor_loading.rs");
 include!("app/commands/project_recovery.rs");
@@ -82,6 +92,9 @@ include!("app/windows/invisible_notes.rs");
 include!("app/media/camera.rs");
 include!("app/media/frames.rs");
 include!("app/media/source_previews.rs");
+include!("app/media/gpu_source_previews.rs");
+include!("app/media/gpu_live_previews.rs");
+include!("app/media/gpu_editor_preview.rs");
 
 // Debug-only Dioxus page recovery.
 include!("app/support/dev_reload.rs");
@@ -220,6 +233,31 @@ pub fn run() {
             open_editor_recording,
             delete_editor_recording,
             get_editor_session,
+            get_editor_ai_capabilities,
+            get_ai_connection,
+            save_ai_connection,
+            update_ai_profile_selection,
+            remove_ai_key,
+            begin_ai_connection_test,
+            test_ai_connection,
+            cancel_ai_connection_test,
+            clear_ai_connection_diagnostics,
+            begin_ai_editor_request,
+            run_ai_editor_request,
+            open_ai_markdown_link,
+            load_ai_markdown_image,
+            cancel_ai_editor_request,
+            get_ai_editor_request_status,
+            get_ai_proposal_review,
+            get_ai_proposal_preview,
+            undo_ai_editor_proposal,
+            read_editor_ai_context,
+            prepare_editor_ai_tools,
+            set_editor_ai_transcript_consent,
+            begin_editor_proposal_preparation,
+            prepare_editor_proposal,
+            apply_editor_proposal,
+            cancel_editor_proposal,
             rename_editor_project,
             apply_editor_edit,
             import_editor_assets,
@@ -249,6 +287,14 @@ pub fn run() {
             start_capture_previews,
             stop_capture_previews,
             get_capture_preview_frame,
+            get_source_preview_mode,
+            sync_gpu_source_previews,
+            start_native_aux_preview,
+            sync_native_aux_preview,
+            stop_native_aux_preview,
+            start_native_editor_preview,
+            sync_native_editor_preview,
+            stop_native_editor_preview,
             list_cameras,
             configure_mic_meter,
             get_mic_level,

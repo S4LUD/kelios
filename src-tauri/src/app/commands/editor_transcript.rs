@@ -152,9 +152,12 @@ async fn import_editor_transcript(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<OpResult<EditorEditResult>, String> {
-    let current = match state.10.lock().unwrap().clone() {
-        Some(session) => session,
-        None => return Ok(OpResult::err("no editor project is open")),
+    let current = {
+        let _mutation = state.20.lock().unwrap();
+        match state.10.lock().unwrap().clone() {
+            Some(session) => session,
+            None => return Ok(OpResult::err("no editor project is open")),
+        }
     };
     let selected = tauri::async_runtime::spawn_blocking(|| {
         rfd::FileDialog::new()
@@ -165,6 +168,17 @@ async fn import_editor_transcript(
     .map_err(|error| format!("transcript dialog failed: {error}"))?;
     let Some(path) = selected else {
         return Ok(OpResult::err("transcript import was canceled"));
+    };
+    let _mutation = state.20.lock().unwrap();
+    let active = state.10.lock().unwrap().clone();
+    if let Some(active) = active {
+        if let Err(error) = current.edit_revision.require_current(&active.edit_revision) {
+            return Ok(OpResult::err(error));
+        }
+    } else { return Ok(OpResult::err("no editor project is open")); }
+    let revision = match current.edit_revision.next() {
+        Ok(revision) => revision,
+        Err(error) => return Ok(OpResult::err(error)),
     };
     let metadata = std::fs::metadata(&path)
         .map_err(|error| format!("could not inspect transcript: {error}"))?;
@@ -220,7 +234,7 @@ async fn import_editor_transcript(
         label: String::from("Imported transcript"),
     });
     history.redo.clear();
-    *state.10.lock().unwrap() = Some(make_editor_session(&app, output_path, edited.clone()));
+    *state.10.lock().unwrap() = Some(make_revised_editor_session(&app, output_path, edited.clone(), revision));
     Ok(OpResult::ok(EditorEditResult {
         project: edited,
         can_undo: true,

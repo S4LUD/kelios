@@ -37,6 +37,16 @@ struct AppState(
     Mutex<WorkspaceWindowState>,
     /// Active capture-area picker request and its one-shot result.
     Mutex<AreaPickerState>,
+    /// Serializes all editor snapshots, mutation publication and lifecycle
+    /// changes. Never hold across await or a native file dialog.
+    Mutex<()>,
+    /// Native-owned immutable candidates; never accept a replacement manifest
+    /// from an Apply request.
+    Mutex<BTreeMap<String, Arc<EditorPreparedProposal>>>,
+    Mutex<BTreeMap<String, EditorPreparationRequest>>,
+    Mutex<Option<EditorAiTranscriptConsent>>,
+    Mutex<ai_connection::AiRuntime>,
+    Mutex<BTreeMap<String, AiEditRequest>>,
 );
 
 #[derive(Default)]
@@ -418,6 +428,8 @@ struct DoneInfo {
 
 #[derive(Serialize, Clone)]
 struct EditorSession {
+    edit_revision: EditorRevision,
+    manifest_fingerprint: Option<String>,
     output_path: String,
     project: ProjectManifest,
     asset_paths: Vec<EditorAssetPath>,

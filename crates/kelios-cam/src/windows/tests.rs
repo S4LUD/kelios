@@ -121,6 +121,12 @@ fn pick_best_prefers_fps_then_direct_then_size() {
 }
 
 #[test]
+fn faster_decoded_mode_beats_low_frame_rate_raw_modes() {
+    let cands = [cand(0,true,1,1280,720,5.0),cand(1,false,2,1280,720,30.0)];
+    assert_eq!(pick_best(&cands, false).unwrap().index, 1);
+}
+
+#[test]
 fn rgb32_negative_stride_flips_rows() {
     // 2x2: top row red, bottom row blue; negative stride = bottom-up.
     let top = [0u8, 0, 255, 255, 0, 0, 255, 255];

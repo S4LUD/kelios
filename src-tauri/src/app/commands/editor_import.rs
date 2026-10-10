@@ -11,6 +11,13 @@ async fn import_editor_assets(
         "elements" => "elements",
         _ => return Ok(OpResult::err("unsupported import type")),
     };
+    let current = {
+        let _mutation = state.20.lock().unwrap();
+        match state.10.lock().unwrap().clone() {
+            Some(session) => session,
+            None => return Ok(OpResult::err("no editor project is open")),
+        }
+    };
     let files = tauri::async_runtime::spawn_blocking(move || {
         let mut dialog = rfd::FileDialog::new();
         dialog = if expected == "media" {
@@ -37,45 +44,32 @@ async fn import_editor_assets(
         return Ok(OpResult::err("select between 1 and 100 files"));
     }
 
-    let current = match state.10.lock().unwrap().clone() {
-        Some(session) => session,
-        None => return Ok(OpResult::err("no editor project is open")),
-    };
-    let output_path = std::path::PathBuf::from(&current.output_path);
     let import_kind = kind.clone();
-    let output_path_string = current.output_path.clone();
-    let original_project = current.project.clone();
     let import_app = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        import_editor_assets_blocking(&import_app, &output_path, &original_project, &import_kind, &files)
-            .map(|project| (output_path, original_project, project))
+        let state: State<AppState> = import_app.state();
+        let _mutation = state.20.lock().unwrap();
+        let active = state.10.lock().unwrap().clone().ok_or("no editor project is open")?;
+        current.edit_revision.require_current(&active.edit_revision)?;
+        let revision = active.edit_revision.next()?;
+        let output_path = std::path::PathBuf::from(&active.output_path);
+        let edited = import_editor_assets_blocking(&import_app, &output_path, &active.project, &import_kind, &files)?;
+        let mut history = state.12.lock().unwrap();
+        history.ensure_project(&active.output_path);
+        history.push_undo(EditorHistoryEntry {
+            project: active.project,
+            label: match import_kind.as_str() {
+                "audio" => "Imported audio", "elements" => "Imported element",
+                "video_track" => "Added media to video track", _ => "Imported media",
+            }.into(),
+        });
+        history.redo.clear();
+        *state.10.lock().unwrap() = Some(make_revised_editor_session(&import_app, output_path, edited.clone(), revision));
+        Ok::<_, String>(EditorEditResult { project: edited, can_undo: true, can_redo: false })
     })
     .await
     .map_err(|error| format!("media import task failed: {error}"))?;
-    let (output_path, original, edited) = match result {
-        Ok(value) => value,
-        Err(error) => return Ok(OpResult::err(error)),
-    };
-
-    let mut history = state.12.lock().unwrap();
-    history.ensure_project(&output_path_string);
-    history.push_undo(EditorHistoryEntry {
-        project: original,
-        label: match kind.as_str() {
-            "audio" => String::from("Imported audio"),
-            "elements" => String::from("Imported element"),
-            "video_track" => String::from("Added media to video track"),
-            _ => String::from("Imported media"),
-        },
-    });
-    history.redo.clear();
-    let session = make_editor_session(&app, output_path, edited.clone());
-    *state.10.lock().unwrap() = Some(session);
-    Ok(OpResult::ok(EditorEditResult {
-        project: edited,
-        can_undo: true,
-        can_redo: false,
-    }))
+    Ok(match result { Ok(value) => OpResult::ok(value), Err(error) => OpResult::err(error) })
 }
 
 fn import_editor_assets_blocking(
@@ -254,7 +248,19 @@ mod text_element_tests {
 }
 
 #[tauri::command]
-fn create_editor_element(
+async fn create_editor_element(
+    kind: String, timeline_start_ticks: u64, text: Option<String>, clip_id: Option<String>, app: tauri::AppHandle,
+) -> OpResult<EditorEditResult> {
+    match tauri::async_runtime::spawn_blocking(move || {
+        let state: State<AppState> = app.state();
+        create_editor_element_blocking(kind, timeline_start_ticks, text, clip_id, app.clone(), state)
+    }).await {
+        Ok(result) => result,
+        Err(_) => OpResult::err("element creation failed"),
+    }
+}
+
+fn create_editor_element_blocking(
     kind: String,
     timeline_start_ticks: u64,
     text: Option<String>,
@@ -262,6 +268,7 @@ fn create_editor_element(
     app: tauri::AppHandle,
     state: State<AppState>,
 ) -> OpResult<EditorEditResult> {
+    let _mutation = state.20.lock().unwrap();
     let (name, svg) = if kind == "text" {
         let value = text.unwrap_or_default();
         let svg = match text_element_svg(&value) {
@@ -281,6 +288,10 @@ fn create_editor_element(
     let current = match state.10.lock().unwrap().clone() {
         Some(session) => session,
         None => return OpResult::err("no editor project is open"),
+    };
+    let revision = match current.edit_revision.next() {
+        Ok(revision) => revision,
+        Err(error) => return OpResult::err(error),
     };
     let output_path = std::path::PathBuf::from(&current.output_path);
     let import_dir = editor_import_directory(&output_path);
@@ -361,7 +372,7 @@ fn create_editor_element(
         label: if kind == "text" { String::from("Changed text overlay") } else { format!("Added {name}") },
     });
     history.redo.clear();
-    *state.10.lock().unwrap() = Some(make_editor_session(&app, output_path, edited.clone()));
+    *state.10.lock().unwrap() = Some(make_revised_editor_session(&app, output_path, edited.clone(), revision));
     OpResult::ok(EditorEditResult {
         project: edited,
         can_undo: true,

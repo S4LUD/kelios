@@ -213,6 +213,7 @@ pub struct RecordingPreviewFrame {
     pub width: u32,
     pub height: u32,
     pub sequence: u64,
+    pub bgra: bool,
 }
 
 pub type RecordingPreviewSlot = Arc<Mutex<Option<RecordingPreviewFrame>>>;

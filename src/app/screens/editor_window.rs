@@ -13,7 +13,8 @@ fn editor_project_name(session: Option<&EditorSessionInfo>) -> String {
 
 fn editor_name_identity_changed(current: Option<&EditorSessionInfo>, next: &EditorSessionInfo) -> bool {
     current.is_none_or(|current| current.output_path != next.output_path
-        || current.project.project_id != next.project.project_id)
+        || current.project.project_id != next.project.project_id
+        || current.native_session_id() != next.native_session_id())
 }
 
 #[cfg(test)]
@@ -25,6 +26,7 @@ mod panel_tests {
     #[test]
     fn loaded_project_has_a_name_and_background_edits_keep_the_draft() {
         let current = EditorSessionInfo {
+            edit_revision: None,
             output_path: String::from("recordings/demo/screen.mp4"),
             project: ProjectManifest::new("demo", 5.0, 30),
             asset_paths: Vec::new(), source_aspect_ratio: Some(16.0 / 9.0), recovery_notice: None,
@@ -36,6 +38,9 @@ mod panel_tests {
         edited.project.project_id = String::from("renamed");
         assert!(editor_name_identity_changed(Some(&current), &edited));
         assert!(editor_name_identity_changed(None, &current));
+        let mut reopened = current.clone();
+        reopened.edit_revision = Some(EditorRevisionInfo { session_id: "reopened".into(), revision: "0".into() });
+        assert!(editor_name_identity_changed(Some(&current), &reopened));
     }
 
     #[derive(Default)]
@@ -182,6 +187,18 @@ pub(super) fn EditorWindow(
     let active_tool = use_signal(|| String::from("media"));
     let video_adjustment_draft = use_signal(|| None::<kelios_project::VideoAdjustments>);
     let mut ai_panel_open = use_signal(|| false);
+    let mut ai_comparison=use_signal(||None::<EditorSessionInfo>);
+    let ai_comparison_time=use_signal(||0.0);
+    let ai_comparison_playing=use_signal(||false);
+    let mut preview_session=use_signal(||None::<EditorSessionInfo>);
+    use_effect(move || {
+        let committed=session.read().clone();
+        let mut comparison=ai_comparison.read().clone();
+        if comparison.as_ref().is_some_and(|c|committed.as_ref().is_none_or(|s|s.edit_revision!=c.edit_revision)) || preview_playing() {
+            if comparison.is_some() {ai_comparison.set(None);comparison=None;}
+        }
+        preview_session.set(comparison.or(committed));
+    });
     editor_audio_playback::use_editor_audio_graph(error);
     editor_commands::use_editor_mutation_queue(session, error, can_undo, can_redo, preview_playing, preview_time);
 
@@ -225,6 +242,7 @@ pub(super) fn EditorWindow(
                         .map(|current| {
                             current.output_path != next.output_path
                                 || current.project != next.project
+                                || current.edit_revision != next.edit_revision
                         })
                         .unwrap_or(true);
                     if changed {
@@ -286,6 +304,7 @@ pub(super) fn EditorWindow(
                 if session.read().is_some() {
                         header { class: "editor-window-header",
                             div { class: "editor-project-navigation",
+                                onkeydown:move |event|{if project_menu_open()&&event.key()==Key::Escape {event.stop_propagation();project_menu_open.set(false);}},
                                 button {
                                     class: "app-back-button",
                                     aria_label: "Back to projects",
@@ -331,6 +350,7 @@ pub(super) fn EditorWindow(
                                         }
                                     }
                                 }
+                                div {class:"editor-project-dropdown",
                                 button {
                                     class: "editor-project-switcher",
                                     aria_label: "Choose another project",
@@ -344,12 +364,13 @@ pub(super) fn EditorWindow(
                                         class: "editor-project-menu-dismiss",
                                         onclick: move |_| project_menu_open.set(false)
                                     }
-                                    div { class: "editor-project-menu",
+                                    div { class: "editor-project-menu dropdown-menu",role:"menu",aria_label:"Projects",
+                                        span {class:"dropdown-title","Projects"}
                                         if has_other_projects {
                                             for recording in recordings.read().iter() {
                                                 if recording.path != active_output_path {
                                                     button {
-                                                        class: "editor-project-menu-item",
+                                                        class: "editor-project-menu-item dropdown-option",role:"menuitem",
                                                         key: "switch-{recording.path}",
                                                         disabled: projects_loading(),
                                                         onclick: {
@@ -395,6 +416,7 @@ pub(super) fn EditorWindow(
                                         }
                                     }
                                 }
+                                }
                             }
                             EditorExportControl {
                                 key: "{active_output_path}",
@@ -434,16 +456,17 @@ pub(super) fn EditorWindow(
                                 }
                             }
                             EditorPreview {
-                                video_adjustments: video_adjustment_draft().unwrap_or(active.project.video_adjustments),
+                                key: if ai_comparison.read().is_some() {"proposal-preview"}else{"committed-preview"},
+                                video_adjustments: ai_comparison.read().as_ref().map_or_else(||video_adjustment_draft().unwrap_or(active.project.video_adjustments),|c|c.project.video_adjustments),
                                 error,
-                                key: "{active.project.project_id}",
-                                session,
-                                project: active.project.clone(),
-                                selected_clip: selected_clip(),
-                                asset_paths: active.asset_paths.clone(),
-                                playing: preview_playing,
-                                playhead_seconds: preview_time,
-                                on_clear_selection: move |_| selected_clip.set(String::new()),
+                                session: preview_session,
+                                project: ai_comparison.read().as_ref().map_or_else(||active.project.clone(),|c|c.project.clone()),
+                                selected_clip: if ai_comparison.read().is_some() {String::new()}else{selected_clip()},
+                                asset_paths: ai_comparison.read().as_ref().map_or_else(||active.asset_paths.clone(),|c|c.asset_paths.clone()),
+                                playing: if ai_comparison.read().is_some(){ai_comparison_playing}else{preview_playing},
+                                playhead_seconds: if ai_comparison.read().is_some(){ai_comparison_time}else{preview_time},
+                                read_only: ai_comparison.read().is_some(),
+                                on_clear_selection: move |_| {if ai_comparison.read().is_none(){selected_clip.set(String::new());}},
                                 on_select_clip: move |clip_id| selected_clip.set(clip_id),
                                 on_edit: move |operation| submit_editor_edit(
                                     operation,
@@ -459,6 +482,10 @@ pub(super) fn EditorWindow(
                                 inert: editor_panel_inert(ai_panel_open()),
                                 aria_hidden: !ai_panel_open(),
                                 EditorAiPanel {
+                                    key: format!("assistant-{}",active.native_session_id().unwrap_or_default()),
+                                    active: ai_panel_open(),
+                                    session,comparison:ai_comparison,comparison_time:ai_comparison_time,
+                                    playing:preview_playing,playhead:preview_time,can_undo,can_redo,selected_clip,
                                     on_collapse: move |_| ai_panel_open.set(false),
                                 }
                             }

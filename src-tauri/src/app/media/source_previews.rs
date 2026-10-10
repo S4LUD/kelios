@@ -1,6 +1,10 @@
+#[cfg(any(not(windows), test))]
 const LIVE_PREVIEW_WIDTH: u32 = 320;
+#[cfg(any(not(windows), test))]
 const LIVE_PREVIEW_HEIGHT: u32 = 180;
+#[cfg(not(windows))]
 const MAX_LIVE_PREVIEW_SOURCES: usize = 24;
+type LivePreviewFrames = std::collections::HashMap<String, (u64, Arc<Vec<u8>>)>;
 
 struct LivePreviewRuntime {
     stop: Arc<AtomicBool>,
@@ -10,9 +14,10 @@ struct LivePreviewRuntime {
 #[derive(Default)]
 struct LivePreviewService {
     runtime: Option<LivePreviewRuntime>,
-    frames: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+    frames: Arc<Mutex<LivePreviewFrames>>,
 }
 
+#[cfg(not(windows))]
 struct LivePreviewSession {
     id: String,
     receiver: crossbeam_channel::Receiver<kelios_capture::CapturedFrame>,
@@ -30,66 +35,83 @@ fn live_preview_lifecycle() -> &'static Mutex<()> {
 }
 
 #[tauri::command]
-async fn start_capture_previews(ids: Vec<String>) -> Result<OpResult<()>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let _lifecycle = live_preview_lifecycle()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut unique = Vec::with_capacity(ids.len().min(MAX_LIVE_PREVIEW_SOURCES));
-        for id in ids {
-            if !id.is_empty()
-                && unique.len() < MAX_LIVE_PREVIEW_SOURCES
-                && !unique.contains(&id)
-            {
-                unique.push(id);
-            }
-        }
-
-        let previous = {
-            let mut service = live_preview_service()
+async fn start_capture_previews(
+    ids: Vec<String>,
+    window: tauri::WebviewWindow,
+) -> Result<OpResult<()>, String> {
+    #[cfg(windows)]
+    {
+        return tauri::async_runtime::spawn_blocking(move || {
+            start_native_source_previews(ids, window)
+        })
+        .await
+        .map_err(|_| "Native preview initialization worker failed.".into());
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        tauri::async_runtime::spawn_blocking(move || {
+            let _lifecycle = live_preview_lifecycle()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            service.runtime.take()
-        };
-        stop_live_preview_runtime(previous);
-        live_preview_service()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .frames
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clear();
+            let mut unique = Vec::with_capacity(ids.len().min(MAX_LIVE_PREVIEW_SOURCES));
+            for id in ids {
+                if !id.is_empty()
+                    && unique.len() < MAX_LIVE_PREVIEW_SOURCES
+                    && !unique.contains(&id)
+                {
+                    unique.push(id);
+                }
+            }
 
-        if unique.is_empty() {
-            return OpResult::ok(());
-        }
-
-        let stop = Arc::new(AtomicBool::new(false));
-        let frames = {
+            let previous = {
+                let mut service = live_preview_service()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                service.runtime.take()
+            };
+            stop_live_preview_runtime(previous);
             live_preview_service()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .frames
-                .clone()
-        };
-        let preview_fps = live_preview_fps(unique.len());
-        let worker_stop = stop.clone();
-        let worker = match std::thread::Builder::new()
-            .name(String::from("kelios-source-previews"))
-            .spawn(move || run_live_preview_service(unique, preview_fps, worker_stop, frames))
-        {
-            Ok(worker) => worker,
-            Err(error) => return OpResult::err(format!("could not start live previews: {error}")),
-        };
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clear();
 
-        live_preview_service()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .runtime = Some(LivePreviewRuntime { stop, worker });
-        OpResult::ok(())
-    })
-    .await
-    .map_err(|error| format!("live preview service did not start: {error}"))
+            if unique.is_empty() {
+                return OpResult::ok(());
+            }
+
+            let stop = Arc::new(AtomicBool::new(false));
+            let frames = {
+                live_preview_service()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .frames
+                    .clone()
+            };
+            let preview_fps = live_preview_fps(unique.len());
+            let worker_stop = stop.clone();
+            let worker = match std::thread::Builder::new()
+                .name(String::from("kelios-source-previews"))
+                .spawn(move || run_live_preview_service(unique, preview_fps, worker_stop, frames))
+            {
+                Ok(worker) => worker,
+                Err(error) => {
+                    return OpResult::err(format!("could not start live previews: {error}"))
+                }
+            };
+
+            live_preview_service()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .runtime = Some(LivePreviewRuntime { stop, worker });
+            OpResult::ok(())
+        })
+        .await
+        .map_err(|error| format!("live preview service did not start: {error}"))
+    }
 }
 
 #[tauri::command]
@@ -110,6 +132,11 @@ fn stop_capture_previews_now() {
 }
 
 fn stop_capture_previews_without_lifecycle_lock() {
+    #[cfg(windows)]
+    {
+        let host = native_source_preview_service().lock().unwrap().take();
+        drop(host);
+    }
     let runtime = live_preview_service()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -126,7 +153,7 @@ fn stop_capture_previews_without_lifecycle_lock() {
 }
 
 #[tauri::command]
-fn get_capture_preview_frame(id: String) -> tauri::ipc::Response {
+fn get_capture_preview_frame(id: String, after: Option<u64>) -> tauri::ipc::Response {
     let frame = live_preview_service()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -134,16 +161,24 @@ fn get_capture_preview_frame(id: String) -> tauri::ipc::Response {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&id)
-        .cloned()
-        .unwrap_or_default();
-    tauri::ipc::Response::new(frame)
+        .filter(|(sequence, _)| after != Some(*sequence))
+        .cloned();
+    let Some((sequence, frame)) = frame else {
+        return tauri::ipc::Response::new(Vec::<u8>::new());
+    };
+    let mut payload = Vec::with_capacity(frame.len() + 8);
+    payload.extend_from_slice(&frame[..8]);
+    payload.extend_from_slice(&sequence.to_le_bytes());
+    payload.extend_from_slice(&frame[8..]);
+    tauri::ipc::Response::new(payload)
 }
 
+#[cfg(not(windows))]
 fn run_live_preview_service(
     ids: Vec<String>,
     fps: u32,
     stop: Arc<AtomicBool>,
-    frames: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+    frames: Arc<Mutex<LivePreviewFrames>>,
 ) {
     let mut sessions = Vec::with_capacity(ids.len());
     let epoch = std::time::Instant::now();
@@ -155,20 +190,15 @@ fn run_live_preview_service(
         let Ok(target) = kelios_capture::resolve_capture_target(Some(&id)) else {
             continue;
         };
-        let (sender, receiver) = crossbeam_channel::bounded(2);
+        let (sender, receiver) = crossbeam_channel::bounded(1);
         let config = kelios_capture::CaptureConfig {
             fps,
             target,
             capture_cursor: false,
             output_size: Some((LIVE_PREVIEW_WIDTH, LIVE_PREVIEW_HEIGHT)),
         };
-        match kelios_capture::spawn_capture(
-            &config,
-            epoch,
-            sender,
-            receiver.clone(),
-            stop.clone(),
-        ) {
+        match kelios_capture::spawn_capture(&config, epoch, sender, receiver.clone(), stop.clone())
+        {
             Ok(handle) => sessions.push(LivePreviewSession {
                 id,
                 receiver,
@@ -181,7 +211,7 @@ fn run_live_preview_service(
 
     while !stop.load(Ordering::Relaxed) {
         drain_live_preview_frames(&sessions, &frames);
-        std::thread::sleep(std::time::Duration::from_millis(40));
+        std::thread::sleep(std::time::Duration::from_millis(8));
     }
 
     for session in sessions {
@@ -191,18 +221,17 @@ fn run_live_preview_service(
     }
 }
 
+#[cfg(any(not(windows), test))]
 fn live_preview_fps(source_count: usize) -> u32 {
     match source_count {
-        0..=4 => 6,
-        5..=8 => 4,
-        _ => 2,
+        0..=4 => 30,
+        5..=8 => 15,
+        _ => 8,
     }
 }
 
-fn drain_live_preview_frames(
-    sessions: &[LivePreviewSession],
-    frames: &Mutex<std::collections::HashMap<String, Vec<u8>>>,
-) {
+#[cfg(not(windows))]
+fn drain_live_preview_frames(sessions: &[LivePreviewSession], frames: &Mutex<LivePreviewFrames>) {
     for session in sessions {
         let mut newest = None;
         while let Ok(frame) = session.receiver.try_recv() {
@@ -214,15 +243,26 @@ fn drain_live_preview_frames(
         frames
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(session.id.clone(), frame);
+            .insert(
+                session.id.clone(),
+                (next_source_preview_sequence(), Arc::new(frame)),
+            );
     }
 }
 
+#[cfg(any(not(windows), test))]
+fn next_source_preview_sequence() -> u64 {
+    // Global across restarts so an old consumer's sequence never masks the
+    // first frame of a new source session.
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    SEQUENCE.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+}
+
+#[cfg(any(not(windows), test))]
 fn encode_live_preview_frame(frame: kelios_capture::CapturedFrame) -> Option<Vec<u8>> {
     if frame.width == 0
         || frame.height == 0
-        || frame.data.len()
-            != frame.width as usize * frame.height as usize * 4
+        || frame.data.len() != frame.width as usize * frame.height as usize * 4
     {
         return None;
     }
@@ -251,11 +291,10 @@ fn encode_live_preview_frame(frame: kelios_capture::CapturedFrame) -> Option<Vec
     for y in 0..height {
         let source_y = (u64::from(y) * u64::from(frame.height) / u64::from(height)) as usize;
         for x in 0..width {
-            let source_x =
-                (u64::from(x) * u64::from(frame.width) / u64::from(width)) as usize;
+            let source_x = (u64::from(x) * u64::from(frame.width) / u64::from(width)) as usize;
             let source = (source_y * frame.width as usize + source_x) * 4;
-            let destination = 8
-                + (((offset_y + y) * LIVE_PREVIEW_WIDTH + offset_x + x) as usize * 4);
+            let destination =
+                8 + (((offset_y + y) * LIVE_PREVIEW_WIDTH + offset_x + x) as usize * 4);
             payload[destination] = frame.data[source + 2];
             payload[destination + 1] = frame.data[source + 1];
             payload[destination + 2] = frame.data[source];
@@ -294,8 +333,16 @@ mod live_preview_tests {
 
     #[test]
     fn preview_rate_bounds_total_capture_pressure() {
-        assert_eq!(live_preview_fps(1), 6);
-        assert_eq!(live_preview_fps(7), 4);
-        assert_eq!(live_preview_fps(20), 2);
+        assert_eq!(live_preview_fps(1), 30);
+        assert_eq!(live_preview_fps(7), 15);
+        assert_eq!(live_preview_fps(20), 8);
+    }
+
+    #[test]
+    fn source_preview_sequence_is_unique_across_sessions() {
+        assert_ne!(
+            next_source_preview_sequence(),
+            next_source_preview_sequence()
+        );
     }
 }

@@ -125,11 +125,13 @@ pub(super) fn rgb_request(c: &NativeCandidate) -> Result<IMFMediaType> {
 pub(super) fn processing_reader(source: &IMFMediaSource) -> Result<IMFSourceReader> {
     unsafe {
         let mut attrs_opt: Option<IMFAttributes> = None;
-        MFCreateAttributes(&mut attrs_opt, 1).context("MFCreateAttributes failed")?;
+        MFCreateAttributes(&mut attrs_opt, 2).context("MFCreateAttributes failed")?;
         let attrs = attrs_opt.context("no attribute store")?;
         attrs
             .SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)
             .context("video processing flag failed")?;
+        attrs.SetUINT32(&MF_LOW_LATENCY, 1)
+            .context("low latency flag failed")?;
         MFCreateSourceReaderFromMediaSource(source, Some(&attrs))
             .context("processing source reader failed")
     }

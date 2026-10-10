@@ -400,7 +400,7 @@ pub(super) fn run_transform(
         // the exact composited frame that is about to enter the encoder.
         if let Some((preview, enabled)) = preview.as_ref()
             && enabled.load(Ordering::Acquire)
-            && (preview_sequence == 0 || now.saturating_sub(last_preview_ms) >= 83)
+            && (cfg!(windows) || preview_sequence == 0 || now.saturating_sub(last_preview_ms) >= 83)
         {
             preview_sequence = preview_sequence.wrapping_add(1);
             let annotated_preview;
@@ -449,9 +449,9 @@ pub(super) fn run_transform(
                 };
                 &annotated_preview
             };
-            if let Some(frame) =
-                make_recording_preview(preview_source, source.0, source.1, preview_sequence)
-            {
+            let frame=if cfg!(windows) {make_native_recording_preview(preview_source,source.0,source.1,preview_sequence)}
+                else {make_recording_preview(preview_source,source.0,source.1,preview_sequence)};
+            if let Some(frame) = frame {
                 *preview.lock().unwrap_or_else(|value| value.into_inner()) = Some(frame);
                 last_preview_ms = now;
             }
@@ -567,7 +567,13 @@ pub(super) fn make_recording_preview(
         width,
         height,
         sequence,
+        bgra:false,
     })
+}
+
+fn make_native_recording_preview(bgra:&[u8],width:u32,height:u32,sequence:u64) -> Option<RecordingPreviewFrame> {
+    if width==0 || height==0 || u64::from(width)*u64::from(height)*4!=bgra.len() as u64 {return None;}
+    Some(RecordingPreviewFrame {data:Arc::from(bgra),width,height,sequence,bgra:true})
 }
 
 #[cfg(test)]

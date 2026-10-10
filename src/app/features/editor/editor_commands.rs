@@ -4,6 +4,7 @@ use super::*;
 struct QueuedEditorEdit {
     operation: EditOperation,
     output_path: String,
+    session_id: Option<String>,
     dragging: Option<Signal<Option<TimelineClipDrag>>>,
 }
 
@@ -37,7 +38,8 @@ pub(super) fn use_editor_mutation_queue(
                 continue;
             }
             let Some(request) = pending.write().pop_front() else { continue; };
-            if !session.read().as_ref().is_some_and(|current| current.output_path == request.output_path) {
+            if !session.read().as_ref().is_some_and(|current| current.output_path == request.output_path
+                && current.native_session_id() == request.session_id) {
                 if let Some(mut dragging) = request.dragging { dragging.set(None); }
                 error.set(String::from("The project changed before this edit could be saved."));
                 continue;
@@ -48,6 +50,7 @@ pub(super) fn use_editor_mutation_queue(
             let args = serde_wasm_bindgen::to_value(&EditorEditArgs {
                 operation: request.operation,
                 expected_output_path: Some(request.output_path.clone()),
+                expected_session_id: request.session_id.clone(),
             }).unwrap();
             match serde_wasm_bindgen::from_value::<EditorEditResp>(invoke("apply_editor_edit", args).await) {
                 Ok(EditorEditResp { ok: true, data: Some(result), .. }) => {
@@ -98,7 +101,7 @@ fn queue_editor_edit(operation: EditOperation, session: Signal<Option<EditorSess
     if let Some(current) = session.read().as_ref() {
         let next_revision = (queue.revision)().wrapping_add(1);
         queue.revision.set(next_revision);
-        queue.pending.write().push_back(QueuedEditorEdit { operation, output_path: current.output_path.clone(), dragging: None });
+        queue.pending.write().push_back(QueuedEditorEdit { operation, output_path: current.output_path.clone(), session_id: current.native_session_id(), dragging: None });
     } else {
         return false;
     }
@@ -113,7 +116,7 @@ pub(super) fn editor_idle_revision() -> Option<u64> {
 
 // Imports/history replacement wait for the in-flight write without locking
 // unrelated ordinary controls or dropping the actions queued behind them.
-struct EditorTransactionGuard(Option<EditorMutationQueue>);
+pub(super) struct EditorTransactionGuard(Option<EditorMutationQueue>);
 
 impl Drop for EditorTransactionGuard {
     fn drop(&mut self) {
@@ -125,7 +128,7 @@ pub(super) async fn flush_editor_edits() {
     drop(wait_for_editor_edits().await);
 }
 
-async fn wait_for_editor_edits() -> EditorTransactionGuard {
+pub(super) async fn wait_for_editor_edits() -> EditorTransactionGuard {
     let Some(mut queue) = try_consume_context::<EditorMutationQueue>() else {
         return EditorTransactionGuard(None);
     };
@@ -293,9 +296,10 @@ pub(super) fn submit_editor_edit(
     busy.set(true);
     error.set(String::new());
     let expected_output_path = session.read().as_ref().map(|active| active.output_path.clone());
+    let expected_session_id = session.read().as_ref().and_then(EditorSessionInfo::native_session_id);
     spawn(async move {
         let _transaction = wait_for_editor_edits().await;
-        let args = serde_wasm_bindgen::to_value(&EditorEditArgs { operation, expected_output_path }).unwrap();
+        let args = serde_wasm_bindgen::to_value(&EditorEditArgs { operation, expected_output_path, expected_session_id }).unwrap();
         match serde_wasm_bindgen::from_value::<EditorEditResp>(
             invoke("apply_editor_edit", args).await,
         ) {
@@ -387,6 +391,7 @@ pub(super) fn submit_editor_track_speed_edit(
     busy.set(true);
     error.set(String::new());
     let expected_output_path = session.read().as_ref().map(|active| active.output_path.clone());
+    let expected_session_id = session.read().as_ref().and_then(EditorSessionInfo::native_session_id);
     spawn(async move {
         let _transaction = wait_for_editor_edits().await;
         let args = serde_wasm_bindgen::to_value(&EditorEditArgs {
@@ -395,6 +400,7 @@ pub(super) fn submit_editor_track_speed_edit(
                 speed_milli,
             },
             expected_output_path,
+            expected_session_id,
         })
         .unwrap();
         match serde_wasm_bindgen::from_value::<EditorEditResp>(
@@ -627,10 +633,11 @@ pub(super) fn submit_editor_track_mute(
     busy.set(true);
     error.set(String::new());
     let expected_output_path = session.read().as_ref().map(|active| active.output_path.clone());
+    let expected_session_id = session.read().as_ref().and_then(EditorSessionInfo::native_session_id);
     spawn(async move {
         let _transaction = wait_for_editor_edits().await;
         let operation = EditOperation::SetTrackMuted { track_id, muted };
-        let args = serde_wasm_bindgen::to_value(&EditorEditArgs { operation, expected_output_path }).unwrap();
+        let args = serde_wasm_bindgen::to_value(&EditorEditArgs { operation, expected_output_path, expected_session_id }).unwrap();
         match serde_wasm_bindgen::from_value::<EditorEditResp>(
             invoke("apply_editor_edit", args).await,
         ) {
@@ -681,6 +688,7 @@ pub(super) fn submit_editor_drag_edit(
             queue.pending.write().push_back(QueuedEditorEdit {
                 operation,
                 output_path: current.output_path.clone(),
+                session_id: current.native_session_id(),
                 dragging: Some(dragging),
             });
             error.set(String::new());
@@ -696,9 +704,10 @@ pub(super) fn submit_editor_drag_edit(
     busy.set(true);
     error.set(String::new());
     let expected_output_path = session.read().as_ref().map(|active| active.output_path.clone());
+    let expected_session_id = session.read().as_ref().and_then(EditorSessionInfo::native_session_id);
     spawn(async move {
         let _transaction = wait_for_editor_edits().await;
-        let args = serde_wasm_bindgen::to_value(&EditorEditArgs { operation, expected_output_path }).unwrap();
+        let args = serde_wasm_bindgen::to_value(&EditorEditArgs { operation, expected_output_path, expected_session_id }).unwrap();
         match serde_wasm_bindgen::from_value::<EditorEditResp>(
             invoke("apply_editor_edit", args).await,
         ) {

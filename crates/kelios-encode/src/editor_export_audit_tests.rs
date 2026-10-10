@@ -8,6 +8,74 @@ use std::{
 struct Fixture(PathBuf);
 
 #[test]
+fn edited_source_zoom_is_visible_after_cut_and_speed_change() {
+    let fixture=Fixture::new();
+    let source=fixture.0.join("zoom-source.mp4");
+    assert!(ffmpeg_command().args(["-v","error","-f","lavfi","-i","color=blue:size=320x180:rate=10:duration=4","-vf","drawbox=x=160:y=0:w=160:h=180:color=red:t=fill","-c:v","libx264","-crf","10","-pix_fmt","yuv420p"]).arg(&source).status().unwrap().success());
+    let mut p=ProjectManifest::new("manual-zoom",4.0,10);
+    p.add_recording_track(TrackKind::Screen,"zoom-source.mp4");
+    p.apply_edit(EditOperation::SetZoomOverride {zoom:ZoomOverride {id:"z".into(),start_ticks:1_000_000,end_ticks:3_000_000,enter_ticks:100_000,exit_ticks:100_000,scale_milli:2000,focus_x:7500,focus_y:5000}}).unwrap();
+    p.apply_edit(EditOperation::DeleteRange {start_ticks:0,end_ticks:500_000}).unwrap();
+    p.apply_edit(EditOperation::SetTrackSpeed {track_id:"track-screen".into(),speed_milli:2000}).unwrap();
+    assert_eq!(p.timeline_auto_zoom().unwrap().transform_at(750_000).scale,2.0);
+    let output=fixture.export(p,vec![("asset-screen".into(),source)],"source-zoom.mp4");
+    let before=frame(&output,0.1);
+    let during=frame(&output,0.75);
+    assert!(pixel(&before,320,80,90)[2]>180,"unzoomed source must show blue left half");
+    assert!(pixel(&during,320,80,90)[0]>180,"export did not apply source-clock zoom at the preview's hold time");
+}
+
+#[test]
+fn edited_drawing_document_exports_without_modifying_original_sidecar() {
+    let fixture=Fixture::new();
+    let source=fixture.video("screen.mp4","black","320x180",4.0,false);
+    let sidecar=fixture.0.join("annotations.json");
+    let stroke=|color,y|AnnotationStroke {id:1,tool:AnnotationTool::Line,color,width_milli:60,points:vec![AnnotationPoint{x:1000,y},AnnotationPoint{x:9000,y}]};
+    let original=AnnotationDocument {version:1,snapshots:vec![AnnotationSnapshot {at_ticks:0,view_box:AnnotationViewBox::default(),strokes:vec![stroke([255,0,0,255],2500)]}]};
+    let bytes=serde_json::to_vec(&original).unwrap();
+    std::fs::write(&sidecar,&bytes).unwrap();
+    let mut p=ProjectManifest::new("edited-drawing",4.0,10);
+    p.add_recording_track(TrackKind::Screen,"screen.mp4");
+    p.add_recording_track(TrackKind::Annotations,"annotations.json");
+    let edited=AnnotationDocument {version:1,snapshots:vec![
+        AnnotationSnapshot {at_ticks:0,view_box:AnnotationViewBox::default(),strokes:vec![]},
+        AnnotationSnapshot {at_ticks:1_000_000,view_box:AnnotationViewBox::default(),strokes:vec![stroke([0,255,0,255],7500)]},
+        AnnotationSnapshot {at_ticks:3_000_000,view_box:AnnotationViewBox::default(),strokes:vec![]},
+    ]};
+    p.apply_edit(EditOperation::SetDrawingDocument {asset_id:"asset-annotations".into(),document:edited}).unwrap();
+    p.apply_edit(EditOperation::DeleteRange {start_ticks:0,end_ticks:500_000}).unwrap();
+    p.apply_edit(EditOperation::SetTrackSpeed {track_id:"track-screen".into(),speed_milli:2000}).unwrap();
+    let output=fixture.export(p.clone(),vec![("asset-screen".into(),source.clone()),("asset-annotations".into(),sidecar.clone())],"edited-drawing.mp4");
+    assert!(pixel(&frame(&output,0.75),320,160,135)[1]>180,"edited green stroke missing from export");
+    assert!(pixel(&frame(&output,0.75),320,160,45)[0]<30,"original red stroke incorrectly remained");
+    assert!(pixel(&frame(&output,0.1),320,160,135)[1]<30,"drawing escaped source-clock range");
+    p.apply_edit(EditOperation::ResetDrawingDocument {asset_id:"asset-annotations".into()}).unwrap();
+    let reset=fixture.export(p,vec![("asset-screen".into(),source),("asset-annotations".into(),sidecar.clone())],"reset-drawing.mp4");
+    assert!(pixel(&frame(&reset,0.75),320,160,45)[0]>180,"reset did not restore original drawing");
+    assert_eq!(std::fs::read(sidecar).unwrap(),bytes);
+}
+
+#[test]
+fn patched_camera_layout_and_mask_export_only_on_the_target_segment() {
+    let fixture=Fixture::new();
+    let source=fixture.video("screen.mp4","blue","320x180",4.0,false);
+    let camera=fixture.video("camera.mp4","red","100x100",4.0,false);
+    let mut p=ProjectManifest::new("camera-patch",4.0,10);
+    p.add_recording_track(TrackKind::Screen,"screen.mp4");
+    p.add_recording_track(TrackKind::Camera,"camera.mp4");
+    p.apply_edit(EditOperation::Split {clip_id:"clip-camera".into(),timeline_ticks:2_000_000}).unwrap();
+    p.apply_edit(EditOperation::PatchCameraLayout {clip_id:"clip-camera".into(),mask:Some(VisualMask::Circle),composition:Some(CompositionRect {x_milli:100,y_milli:100,width_milli:300,height_milli:533})}).unwrap();
+    p.apply_edit(EditOperation::SetTrackSpeed {track_id:"track-screen".into(),speed_milli:2000}).unwrap();
+    let output=fixture.export(p,vec![("asset-screen".into(),source),("asset-camera".into(),camera)],"patched-camera.mp4");
+    let first=frame(&output,0.5);
+    let second=frame(&output,1.5);
+    assert!(pixel(&first,320,80,66)[0]>180,"patched camera center missing");
+    assert!(pixel(&first,320,34,20)[0]<30,"circle mask corner was not removed");
+    assert!(pixel(&second,320,80,66)[0]<30,"patch leaked to the next camera segment");
+    assert!(pixel(&second,320,290,150)[0]>180,"next camera segment lost its original placement");
+}
+
+#[test]
 fn canvas_exports_preserve_source_pixel_geometry_and_detail() {
     let fixture = Fixture::new();
     let source = fixture.0.join("detail.mp4");
@@ -46,15 +114,7 @@ fn canvas_exports_preserve_source_pixel_geometry_and_detail() {
 }
 impl Fixture {
     fn new() -> Self {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "kelios-export-audit-{}-{nonce}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
+        let root=tempfile::Builder::new().prefix(&format!("kelios-export-audit-{}-",std::process::id())).tempdir().unwrap().keep();
         Self(root)
     }
     fn video(&self, name: &str, color: &str, size: &str, duration: f64, sound: bool) -> PathBuf {
@@ -820,7 +880,9 @@ fn streams_a_gigabyte_source_with_combined_visual_features() {
     let probe = probe_media(&output).unwrap();
     assert!((probe.duration_s - 30.0).abs() < 0.2);
     assert_eq!(std::fs::metadata(source).unwrap().len(), size);
-    assert_eq!(frame(&output, 29.0).len(), 1280 * 1280 * 3);
+    // Square Canvas adds 5% padding without shrinking the 1280px source.
+    assert_eq!((probe.width, probe.height), (Some(1424), Some(1424)));
+    assert_eq!(frame(&output, 29.0).len(), 1424 * 1424 * 3);
     assert!(rms(&output, 29.0, 0.5) > 0.05);
     println!("Successfully streamed {size} source bytes with combined effects");
 }

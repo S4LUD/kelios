@@ -30,12 +30,23 @@ static NOTES_CSS: Asset = asset!(
     "/assets/invisible_notes.css",
     AssetOptions::css().with_static_head(true)
 );
+static DROPDOWNS_CSS: Asset = asset!(
+    "/assets/dropdowns.css",
+    AssetOptions::css().with_static_head(true)
+);
 
 /// Installs every style layer in a stable cascade order for both the main
 /// workspace and auxiliary Tauri windows.
 #[component]
 pub(super) fn Stylesheets() -> Element {
     use_hook(install_theme_runtime);
+    let mut dropdown_positioner=use_signal(||None::<document::Eval>);
+    use_effect(move || {
+        if dropdown_positioner.peek().is_none() {
+            dropdown_positioner.set(Some(document::eval(include_str!("../../../assets/dropdown-positioning.js"))));
+        }
+    });
+    use_drop(move || {if let Some(evaluator)=*dropdown_positioner.peek(){let _=evaluator.send(serde_json::json!({"stop":true}));}});
     rsx! {
         link { rel: "stylesheet", href: BASE_CSS }
         link { rel: "stylesheet", href: RECORDER_CSS }
@@ -44,6 +55,7 @@ pub(super) fn Stylesheets() -> Element {
         link { rel: "stylesheet", href: OVERLAYS_CSS }
         link { rel: "stylesheet", href: TELEPROMPTER_CSS }
         link { rel: "stylesheet", href: NOTES_CSS }
+        link { rel: "stylesheet", href: DROPDOWNS_CSS }
     }
 }
 

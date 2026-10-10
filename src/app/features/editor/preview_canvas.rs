@@ -3,67 +3,19 @@ use super::*;
 #[derive(Serialize)]
 pub(super) struct CapturePreviewArgs {
     pub(super) id: String,
+    pub(super) after: Option<u64>,
 }
 
 /// Paints a binary native source preview onto one picker card.
-pub(super) fn blit_capture_preview(canvas_id: &str, raw: &JsValue) -> bool {
-    const HEADER: u32 = 8;
-    let bytes = js_sys::Uint8Array::new(raw);
-    if bytes.length() < HEADER {
-        return false;
-    }
-    let read_u32 = |offset: u32| {
-        u32::from_le_bytes([
-            bytes.get_index(offset),
-            bytes.get_index(offset + 1),
-            bytes.get_index(offset + 2),
-            bytes.get_index(offset + 3),
-        ])
-    };
-    let width = read_u32(0);
-    let height = read_u32(4);
-    let Some(pixel_len) = width
-        .checked_mul(height)
-        .and_then(|pixels| pixels.checked_mul(4))
-    else {
-        return false;
-    };
-    if bytes.length() != HEADER + pixel_len {
-        return false;
-    }
-    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
-        return false;
-    };
-    let Some(canvas) = document
-        .get_element_by_id(canvas_id)
-        .and_then(|element| element.dyn_into::<web_sys::HtmlCanvasElement>().ok())
-    else {
-        return false;
-    };
-    canvas.set_width(width);
-    canvas.set_height(height);
-    let buffer: JsValue = bytes.buffer().into();
-    let pixels = js_sys::Uint8ClampedArray::new_with_byte_offset_and_length(
-        &buffer,
-        bytes.byte_offset() + HEADER,
-        pixel_len,
-    );
-    let Ok(image) = web_sys::ImageData::new_with_js_u8_clamped_array_and_sh(&pixels, width, height)
-    else {
-        return false;
-    };
-    let Ok(Some(context)) = canvas.get_context("2d") else {
-        return false;
-    };
-    let Ok(context) = context.dyn_into::<web_sys::CanvasRenderingContext2d>() else {
-        return false;
-    };
-    if context.put_image_data(&image, 0.0, 0.0).is_ok() {
+pub(super) fn blit_capture_preview(canvas_id: &str, raw: &JsValue) -> Option<u64> {
+    let sequence = blit_rgba_frame(raw, canvas_id)?;
+    if let Some(canvas) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id(canvas_id))
+    {
         canvas.set_class_name("loaded");
-        true
-    } else {
-        false
     }
+    Some(sequence)
 }
 
 pub(super) fn capture_preview_canvas_id(id: &str) -> String {
@@ -112,8 +64,7 @@ pub(super) fn blit_rgba_frame(raw: &JsValue, canvas_id: &str) -> Option<u64> {
     let document = window.document()?;
     let canvas: web_sys::HtmlCanvasElement = document
         .get_element_by_id(canvas_id)
-        .and_then(|el| el.dyn_into().ok())
-        ?;
+        .and_then(|el| el.dyn_into().ok())?;
     if canvas.width() != width || canvas.height() != height {
         canvas.set_width(width);
         canvas.set_height(height);
@@ -137,6 +88,6 @@ pub(super) fn blit_rgba_frame(raw: &JsValue, canvas_id: &str) -> Option<u64> {
         Ok(c) => c,
         Err(_) => return None,
     };
-    let _ = ctx.put_image_data(&img, 0.0, 0.0);
+    ctx.put_image_data(&img, 0.0, 0.0).ok()?;
     Some(sequence)
 }

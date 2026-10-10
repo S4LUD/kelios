@@ -1,12 +1,45 @@
 use super::*;
+#[path = "editor_ai_chat.rs"]
+mod chat;
+#[path = "editor_ai_setup.rs"]
+mod setup;
 
 #[component]
-pub(super) fn EditorAiPanel(on_collapse: EventHandler<()>) -> Element {
+pub(super) fn EditorAiPanel(
+    on_collapse: EventHandler<()>,
+    active: bool,
+    session: Signal<Option<EditorSessionInfo>>,
+    comparison: Signal<Option<EditorSessionInfo>>,
+    comparison_time: Signal<f64>,
+    playing: Signal<bool>,
+    playhead: Signal<f64>,
+    can_undo: Signal<bool>,
+    can_redo: Signal<bool>,
+    selected_clip: Signal<String>,
+) -> Element {
+    let mut show_setup = use_signal(|| false);
     rsx! {
         aside { class: "editor-ai-panel", aria_label: "Kelios AI assistant",
             header { class: "editor-ai-header",
+                if show_setup() {
+                    button {
+                        class: "editor-panel-collapse",
+                        title: "Back to editing",
+                        aria_label: "Back to editing",
+                        onclick: move |_| show_setup.set(false),
+                        ArrowLeft { size: 17, stroke_width: 2 }
+                    }
+                }
                 strong { "Assistant" }
-                span { class: "editor-ai-status", "Coming soon" }
+                if !show_setup() {
+                    button {
+                        class: "editor-panel-collapse",
+                        title: "Connection settings",
+                        aria_label: "Open AI model settings",
+                        onclick: move |_| show_setup.set(true),
+                        Settings { size: 17, stroke_width: 2 }
+                    }
+                }
                 button {
                     class: "editor-panel-collapse",
                     title: "Close AI assistant",
@@ -16,17 +49,9 @@ pub(super) fn EditorAiPanel(on_collapse: EventHandler<()>) -> Element {
                 }
             }
 
-            div { class: "editor-ai-conversation",
-                div { class: "editor-ai-empty",
-                    span { class: "editor-ai-illustration", aria_hidden: "true", Sparkles { size: 24, stroke_width: 2 } }
-                    h2 { "Your editing assistant" }
-                    p { "AI editing isn’t available yet. All manual tools are ready to use in the left panel." }
-                    div { class: "editor-ai-roadmap", aria_label: "Planned assistant features",
-                        div { Scissors { size: 16, stroke_width: 2 } span { "Suggest cleaner cuts" } }
-                        div { Captions { size: 16, stroke_width: 2 } span { "Generate captions" } }
-                        div { SlidersHorizontal { size: 16, stroke_width: 2 } span { "Suggest visual improvements" } }
-                    }
-                }
+            div { class: if show_setup(){"editor-ai-conversation setup"}else{"editor-ai-conversation chat"},
+                if show_setup() {setup::AiConnectionSetup {active}}
+                div {style:if show_setup(){"display:none"}else{"display:contents"},chat::AiEditorChat {active:active&&!show_setup(),session,comparison,comparison_time,playing,playhead,can_undo,can_redo,selected_clip}}
             }
         }
     }

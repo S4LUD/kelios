@@ -43,17 +43,14 @@
             .mark::before,
             .mark::after {
                 position: absolute;
-                border: 1px solid rgba(100, 145, 255, .22);
+                border: 2px solid rgba(82, 126, 236, .42);
                 border-radius: 50%;
                 content: "";
-                inset: 8px;
+                pointer-events: none;
             }
 
-            .mark::after {
-                border-color: rgba(100, 145, 255, .12);
-                inset: -5px;
-                animation: breathe 1.8s ease-in-out infinite;
-            }
+            .mark::before { inset: -8px; opacity: 0; animation: recorder-idle-ripple 2.35s ease-out infinite; }
+            .mark::after { inset: 11px; border: 3px solid rgba(93,143,255,.27); animation: recorder-orb-breathe 3s ease-in-out infinite; }
 
             svg {
                 position: relative;
@@ -68,13 +65,17 @@
                 to { opacity: 1; transform: scale(1); }
             }
 
-            @keyframes breathe {
-                0%, 100% { opacity: .45; transform: scale(.96); }
-                50% { opacity: 1; transform: scale(1.04); }
+            @keyframes recorder-idle-ripple {
+                0% { opacity: .48; transform: scale(.9); }
+                68%, 100% { opacity: 0; transform: scale(1.17); }
+            }
+            @keyframes recorder-orb-breathe {
+                0%, 100% { border-color: rgba(93,143,255,.3); box-shadow: 0 0 0 0 rgba(93,143,255,0); }
+                50% { border-color: rgba(93,143,255,.48); box-shadow: 0 0 0 6px rgba(93,143,255,.08); }
             }
 
             @media (prefers-reduced-motion: reduce) {
-                .mark, .mark::after { animation: none; }
+                .mark, .mark::before, .mark::after { animation: none; }
             }
         </style>
     </head>

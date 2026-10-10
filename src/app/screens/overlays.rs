@@ -141,13 +141,36 @@ pub(super) fn CountdownOverlay() -> Element {
     }
 }
 
+fn use_native_monitor_preview(canvas:&'static str,mut live:Signal<bool>) -> (Signal<bool>,Signal<String>) {
+    let mut native=use_signal(||false);
+    let mut error=use_signal(String::new);
+    let mut evaluator=use_signal(||None::<document::Eval>);
+    use_future(move ||async move {
+        let mode=invoke("get_source_preview_mode",JsValue::UNDEFINED).await;
+        if mode.as_string().as_deref()!=Some("gpu") {return;}
+        native.set(true);
+        let mut controller=document::eval(include_str!("../../../assets/native-live-preview.js"));
+        evaluator.set(Some(controller));let _=controller.send(serde_json::json!({"canvas":canvas}));
+        #[derive(Deserialize)]struct NativeStatus {status:i8}
+        while let Ok(status)=controller.recv::<NativeStatus>().await {
+            let present=status.status==1;if *live.peek()!=present {live.set(present);}
+            if status.status<0 {error.set("Native GPU preview unavailable.".into());}
+            else if !error.peek().is_empty() {error.set(String::new());}
+        }
+    });
+    use_drop(move ||{if let Some(controller)=*evaluator.peek(){let _=controller.send(serde_json::json!({"stop":true}));}});
+    (native,error)
+}
+
 pub(super) fn RecordingPreview() -> Element {
     let mut live = use_signal(|| false);
+    let (native,native_error)=use_native_monitor_preview("recording-preview-canvas",live);
 
     use_future(move || async move {
         set_transparent_document_background();
         let mut last_sequence = None;
         loop {
+            if *native.peek() {sleep_ms(250).await;continue;}
             let preview_active = serde_wasm_bindgen::from_value::<StatusInfo>(
                 invoke("get_status", JsValue::UNDEFINED).await,
             )
@@ -191,7 +214,7 @@ pub(super) fn RecordingPreview() -> Element {
             if !live() {
                 p {
                     class: "recording-preview-loading",
-                    "Starting live preview…"
+                    if !native_error.read().is_empty() {"{native_error}"} else {"Starting live preview…"}
                 }
             }
             div {
@@ -205,6 +228,7 @@ pub(super) fn RecordingPreview() -> Element {
 
 pub(super) fn Bubble() -> Element {
     let mut live = use_signal(|| false);
+    let (native,native_error)=use_native_monitor_preview("cam-preview",live);
     let mut shape = use_signal(|| String::from("circle"));
     let mut shape_busy = use_signal(|| false);
     let mut menu_open = use_signal(|| false);
@@ -228,6 +252,7 @@ pub(super) fn Bubble() -> Element {
         let mut last_sequence = None;
         let mut idle_polls = 0u32;
         loop {
+            if *native.peek() {sleep_ms(250).await;continue;}
             let args = serde_wasm_bindgen::to_value(&CameraFrameArgs {
                 after: last_sequence,
             })
@@ -236,7 +261,7 @@ pub(super) fn Bubble() -> Element {
             if let Some(sequence) = blit_rgba_frame(&raw, "cam-preview") {
                 last_sequence = Some(sequence);
                 idle_polls = 0;
-                live.set(true);
+                if !*live.peek() {live.set(true);}
             } else {
                 idle_polls = idle_polls.saturating_add(1);
                 if idle_polls > 120 {
@@ -245,7 +270,7 @@ pub(super) fn Bubble() -> Element {
             }
             // Poll at display cadence, but binary IPC transfers only when the
             // camera sequence changes (normally 30 frames per second).
-            sleep_ms(16).await;
+            next_animation_frame().await;
         }
     });
 
@@ -268,7 +293,7 @@ pub(super) fn Bubble() -> Element {
                     "data-tauri-drag-region": true,
                 }
                 if !live() {
-                    p { class: "bubble-caption", "No camera signal" }
+                    p { class: "bubble-caption",if !native_error.read().is_empty(){"{native_error}"}else{"No camera signal"} }
                 }
             }
             div {

@@ -72,6 +72,8 @@ use windows::{
 };
 
 mod cursor;
+mod gpu_preview;
+pub use gpu_preview::{GpuPreviewHost, GpuPreviewTile, GpuPreviewPixels, GpuPreviewFeed,GpuMediaCommand,GpuMediaControl};
 mod model;
 mod session;
 mod sources;

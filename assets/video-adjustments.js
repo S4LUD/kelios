@@ -61,8 +61,27 @@ function update(config) {
       for (const p of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, p, gl.CLAMP_TO_EDGE);
       for (const p of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_3D, p, gl.LINEAR);
       gl.uniform1i(gl.getUniformLocation(program, 'colorLut'), 1);
-      state = canvas.keliosAdjustments = { gl, program, buffer, source, lut, config, lastKey: null, frame: 0 };
+      state = canvas.keliosAdjustments = { gl, program, buffer, source, lut, config, lastKey: null, frame: 0,
+        videoOwner:null, videoFrame:0, videoRequest:0, disposed:false, maxTextureSize:gl.getParameter(gl.MAX_TEXTURE_SIZE) };
+      const cancelVideo = () => {
+        if (state.videoRequest && state.videoOwner?.cancelVideoFrameCallback)
+          state.videoOwner.cancelVideoFrameCallback(state.videoRequest);
+        state.videoRequest=0;state.videoOwner=null;
+      };
+      const trackVideo = media => {
+        if (state.videoOwner===media) return;
+        cancelVideo();state.videoFrame=0;
+        if (typeof media?.requestVideoFrameCallback !== 'function') return;
+        state.videoOwner=media;
+        const decoded = () => {
+          if (state.disposed || state.videoOwner!==media) return;
+          state.videoFrame++;
+          state.videoRequest=media.requestVideoFrameCallback(decoded);
+        };
+        state.videoRequest=media.requestVideoFrameCallback(decoded);
+      };
       const cleanup = () => {
+        state.disposed=true;cancelVideo();
         cancelAnimationFrame(state.frame); gl.deleteTexture(source); gl.deleteTexture(lut); gl.deleteBuffer(buffer); gl.deleteProgram(program);
         canvas.keliosAdjustments = null;
       };
@@ -72,6 +91,7 @@ function update(config) {
         if (gl.isContextLost()) { canvas.style.display = 'none'; cleanup(); return; }
         const media = document.querySelector('[data-editor-video-active="true"]')
           || document.querySelector('#editor-preview-content > img.editor-preview-media');
+        trackVideo(media);
         const width = media?.videoWidth || media?.naturalWidth || 0;
         const height = media?.videoHeight || media?.naturalHeight || 0;
         if (!state.config.enabled || !media || !width || !height || (media.readyState !== undefined && media.readyState < 2)) {
@@ -81,14 +101,23 @@ function update(config) {
         canvas.style.cssText = media.style.cssText;
         canvas.style.position = 'absolute'; canvas.style.zIndex = '2'; canvas.style.pointerEvents = 'none'; canvas.style.display = 'block';
         canvas.style.width = '100%'; canvas.style.height = '100%'; canvas.style.objectFit = 'contain';
-        const key = `${media.id}:${media.currentSrc || media.src}:${media.currentTime || 0}:${state.version}`;
+        // A playback clock changes between decoded frames. Use actual decoder
+        // notifications to avoid repeatedly uploading/rendering the same frame.
+        const nativeHidden=document.documentElement.classList.contains('native-editor-active');
+        const frameKey=nativeHidden ? (media.getVideoPlaybackQuality?.().totalVideoFrames ?? media.currentTime ?? 0)
+          : (state.videoOwner===media ? state.videoFrame : (media.currentTime || 0));
+        const key = `${media.id}:${media.currentSrc || media.src}:${frameKey}:${state.version}`;
         if (key !== state.lastKey) {
           try {
-            if (width > gl.getParameter(gl.MAX_TEXTURE_SIZE) || height > gl.getParameter(gl.MAX_TEXTURE_SIZE)) throw new Error('This video exceeds the GPU texture size supported by this device.');
+            if (width > state.maxTextureSize || height > state.maxTextureSize) throw new Error('This video exceeds the GPU texture size supported by this device.');
             if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
             gl.viewport(0, 0, width, height); gl.useProgram(program);
             gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, source); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, media);
+            if (state.textureWidth!==width || state.textureHeight!==height) {
+              gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,width,height,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+              state.textureWidth=width;state.textureHeight=height;
+            }
+            gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,media);
             gl.uniform2f(gl.getUniformLocation(program, 'pixelSize'), 1/width, 1/height);
             gl.drawArrays(gl.TRIANGLES, 0, 6);
             if (gl.getError() !== gl.NO_ERROR) throw new Error('The GPU could not render this video frame.');

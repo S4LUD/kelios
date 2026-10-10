@@ -6,6 +6,7 @@ pub(super) fn SettingsSelect(
     options: Vec<(String, String)>,
     selected: Signal<String>,
     disabled: bool,
+    #[props(default)] on_change: Option<EventHandler<String>>,
 ) -> Element {
     let mut open = use_signal(|| false);
     let mut selected = selected;
@@ -18,6 +19,7 @@ pub(super) fn SettingsSelect(
 
     rsx! {
         div { class: if open() { "picker-wrap custom-picker open" } else { "picker-wrap custom-picker" },
+            onkeydown:move |event|{if open()&&event.key()==Key::Escape {event.stop_propagation();open.set(false);}},
             button {
                 class: "custom-picker-trigger",
                 r#type: "button",
@@ -37,28 +39,36 @@ pub(super) fn SettingsSelect(
                     aria_label: "Close {aria_label}",
                     onclick: move |_| open.set(false)
                 }
-                div { class: "custom-picker-menu", role: "listbox", aria_label: "{aria_label}",
+                div { class: "custom-picker-menu dropdown-menu", role: "listbox", aria_label: "{aria_label}",
+                    span {class:"dropdown-title","{aria_label}"}
                     for (value, label) in options {
                         button {
-                            class: if value == *selected.read() { "custom-picker-option selected" } else { "custom-picker-option" },
+                            class: "custom-picker-option dropdown-option",
                             r#type: "button",
                             role: "option",
                             aria_selected: value == *selected.read(),
+                            disabled: disabled,
                             onclick: {
                                 let value = value.clone();
                                 move |_| {
-                                    selected.set(value.clone());
                                     open.set(false);
+                                    if *selected.peek()==value {return;}
+                                    selected.set(value.clone());
+                                    if let Some(on_change)=on_change {on_change.call(value.clone());}
                                 }
                             },
                             span { "{label}" }
-                            if value == *selected.read() {
-                                Circle { size: 8, fill: "currentColor", stroke_width: 0 }
-                            }
+                            DropdownCheck {selected:value==*selected.read()}
                         }
                     }
                 }
             }
         }
     }
+}
+
+/// A single selected indicator for every dropdown, without active row styling.
+#[component]
+pub(super) fn DropdownCheck(selected: bool) -> Element {
+    rsx! {span {class:"dropdown-check-slot",aria_hidden:"true",if selected {Check {class:"dropdown-check",size:15,stroke_width:2}}}}
 }

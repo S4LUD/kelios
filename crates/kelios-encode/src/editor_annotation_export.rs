@@ -49,11 +49,13 @@ pub(super) fn prepare_annotation_input(
             let path = assets
                 .get(&asset.id)
                 .with_context(|| format!("annotation asset {} is unavailable", asset.id))?;
-            let document: AnnotationDocument = serde_json::from_slice(
+            let document: AnnotationDocument = if let Some(edited)=project.drawing_document(&asset.id) {
+                edited.clone()
+            } else { serde_json::from_slice(
                 &std::fs::read(path)
                     .with_context(|| format!("could not read {}", path.display()))?,
             )
-            .with_context(|| format!("could not parse {}", path.display()))?;
+            .with_context(|| format!("could not parse {}", path.display()))? };
             append_clip_scenes(&mut scenes, clip, &document);
         }
     }

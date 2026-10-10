@@ -51,6 +51,8 @@ pub(super) fn ffmpeg_path() -> PathBuf {
 /// introducing a second native media dependency.
 #[derive(Debug, Clone, Copy)]
 pub struct MediaProbe {
+    /// Conservative MP4 stream-copy eligibility; unknown codecs are rendered.
+    pub video_h264: bool,
     pub duration_s: f64,
     pub fps: u32,
     pub has_audio: bool,
@@ -73,14 +75,28 @@ pub fn probe_media(path: &Path) -> Result<MediaProbe> {
     // Still-image inputs have dimensions but no container duration. Timeline
     // placement supplies their duration; callers importing video/audio still
     // reject a zero duration rather than inventing one.
-    let duration_s = parse_ffmpeg_duration(&description).or_else(|| dimensions.map(|_| 0.0))
+    let duration_s = parse_ffmpeg_duration(&description)
+        .or_else(|| dimensions.map(|_| 0.0))
         .with_context(|| format!("could not determine duration for {}", path.display()))?;
     Ok(MediaProbe {
+        video_h264: description
+            .lines()
+            .filter_map(|line| {
+                line.split_once("Video:")
+                    .map(|(_, codec)| codec.trim_start())
+            })
+            .next()
+            .is_some_and(|codec| codec.starts_with("h264 ") || codec.starts_with("h264,")),
         duration_s,
         fps,
         has_audio: description.lines().any(|line| line.contains("Audio:")),
-        audio_mono: description.lines().filter(|line| line.contains("Audio:"))
-            .any(|line| line.split(',').any(|field| matches!(field.trim(), "mono" | "1 channels"))),
+        audio_mono: description
+            .lines()
+            .filter(|line| line.contains("Audio:"))
+            .any(|line| {
+                line.split(',')
+                    .any(|field| matches!(field.trim(), "mono" | "1 channels"))
+            }),
         width: dimensions.map(|value| value.0),
         height: dimensions.map(|value| value.1),
     })

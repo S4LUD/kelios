@@ -9,6 +9,8 @@ mod camera_settings;
 mod recording_toast;
 #[path = "components/settings_select.rs"]
 mod settings_select;
+#[path = "components/markdown_reply.rs"]
+mod markdown_reply;
 #[path = "components/settings_slider.rs"]
 mod settings_slider;
 #[path = "components/dev_recording_settings.rs"]
@@ -137,7 +139,8 @@ use runtime::{
     stored_theme_preference_override,
 };
 use settings_screen::SettingsScreen;
-use settings_select::SettingsSelect;
+use settings_select::{DropdownCheck,SettingsSelect};
+use markdown_reply::MarkdownReply;
 use settings_slider::SettingsSlider;
 use invisible_notes::{InvisibleNotesOverlay, InvisibleNotesScreen, InvisibleNotesUtility};
 use source_picker::SourcePicker;

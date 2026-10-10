@@ -19,6 +19,15 @@ pub(super) fn SourcePicker(
     let picker_error = use_signal(String::new);
     let applying = use_signal(|| false);
     let mut preview_signature = use_signal(String::new);
+    let mut native_previews = use_signal(|| false);
+    let mut gpu_layout = use_signal(|| None::<document::Eval>);
+    use_effect(move || {
+        if *native_previews.read() && gpu_layout.peek().is_none() {
+            gpu_layout.set(Some(document::eval(include_str!(
+                "../../../assets/source-gpu-layout.js"
+            ))));
+        }
+    });
     let apply_state = SourcePickerApplyState {
         workspace,
         targets,
@@ -29,6 +38,8 @@ pub(super) fn SourcePicker(
     };
 
     use_future(move || async move {
+        let mode = invoke("get_source_preview_mode", JsValue::UNDEFINED).await;
+        native_previews.set(mode.as_string().as_deref() == Some("gpu"));
         refresh_source_picker(targets, kind, selected_id, picker_error).await;
     });
 
@@ -57,28 +68,10 @@ pub(super) fn SourcePicker(
         }
     });
 
-    use_future(move || async move {
-        loop {
-            let active_kind = kind.read().clone();
-            let visible = targets
-                .read()
-                .iter()
-                .filter(|target| target.kind == active_kind)
-                .map(|target| target.id.clone())
-                .collect::<Vec<_>>();
-            for id in visible {
-                let canvas_id = capture_preview_canvas_id(&id);
-                let Ok(args) = serde_wasm_bindgen::to_value(&CapturePreviewArgs { id }) else {
-                    continue;
-                };
-                let raw = invoke("get_capture_preview_frame", args).await;
-                let _ = blit_capture_preview(&canvas_id, &raw);
-            }
-            sleep_ms(200).await;
+    use_drop(move || {
+        if let Some(layout) = *gpu_layout.peek() {
+            let _ = layout.send(serde_json::json!({"stop":true}));
         }
-    });
-
-    use_drop(|| {
         wasm_bindgen_futures::spawn_local(async {
             let _ = invoke("stop_capture_previews", JsValue::UNDEFINED).await;
         });
@@ -163,7 +156,7 @@ pub(super) fn SourcePicker(
                             )
                         },
                         div { class: "source-picker-preview",
-                            canvas { id: capture_preview_canvas_id(&target.id), width: "320", height: "180" }
+                            SourcePreview {id:target.id.clone(),native_previews}
                             span { "Loading preview…" }
                         }
                         div { class: "source-picker-copy",
@@ -186,6 +179,68 @@ pub(super) fn SourcePicker(
     }
 }
 
+/// Each card owns one request at a time; a slow window cannot hold up the
+/// other previews. Unmounting cancels the task, and offscreen cards stay idle.
+#[component]
+fn SourcePreview(id: String, native_previews: Signal<bool>) -> Element {
+    let canvas_id = capture_preview_canvas_id(&id);
+    let task_canvas = canvas_id.clone();
+    let task_id = id.clone();
+    use_future(move || {
+        let id = task_id.clone();
+        let task_canvas = task_canvas.clone();
+        async move {
+            let mut after = None;
+            loop {
+                next_animation_frame().await;
+                if *native_previews.peek() {
+                    sleep_ms(250).await;
+                    continue;
+                }
+                let window = web_sys::window();
+                let visible = window
+                    .as_ref()
+                    .and_then(|w| w.document())
+                    .and_then(|d| d.get_element_by_id(&task_canvas))
+                    .is_some_and(|canvas| {
+                        let rect = canvas.get_bounding_client_rect();
+                        let height = window
+                            .as_ref()
+                            .and_then(|w| w.inner_height().ok())
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(0.0);
+                        let width = window
+                            .as_ref()
+                            .and_then(|w| w.inner_width().ok())
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(0.0);
+                        rect.width() > 0.0
+                            && rect.height() > 0.0
+                            && rect.bottom() > 0.0
+                            && rect.top() < height
+                            && rect.right() > 0.0
+                            && rect.left() < width
+                    });
+                if !visible {
+                    sleep_ms(150).await;
+                    continue;
+                }
+                let Ok(args) = serde_wasm_bindgen::to_value(&CapturePreviewArgs {
+                    id: id.clone(),
+                    after,
+                }) else {
+                    continue;
+                };
+                let raw = invoke("get_capture_preview_frame", args).await;
+                if let Some(sequence) = blit_capture_preview(&task_canvas, &raw) {
+                    after = Some(sequence);
+                }
+            }
+        }
+    });
+    rsx! {canvas {id:canvas_id,"data-source-id":id,width:"320",height:"180"}}
+}
+
 async fn refresh_source_picker(
     mut targets: Signal<Vec<CaptureTargetInfo>>,
     kind: Signal<String>,
@@ -194,7 +249,8 @@ async fn refresh_source_picker(
 ) {
     error.set(String::new());
     let targets_raw = invoke("list_capture_targets", JsValue::UNDEFINED).await;
-    let Ok(available) = serde_wasm_bindgen::from_value::<Vec<CaptureTargetInfo>>(targets_raw) else {
+    let Ok(available) = serde_wasm_bindgen::from_value::<Vec<CaptureTargetInfo>>(targets_raw)
+    else {
         error.set(String::from("Could not load available capture sources."));
         return;
     };
@@ -216,11 +272,7 @@ async fn refresh_source_picker(
 }
 
 #[component]
-fn SourcePickerTab(
-    label: String,
-    active: bool,
-    onclick: EventHandler<MouseEvent>,
-) -> Element {
+fn SourcePickerTab(label: String, active: bool, onclick: EventHandler<MouseEvent>) -> Element {
     rsx! {
         button {
             class: if active { "active" } else { "" },
@@ -297,7 +349,9 @@ fn apply_source_picker_selection(kind: String, selected_id: String, state: Sourc
                     "That source is no longer available. Choose another source.",
                 ));
             }
-            Err(_) => error.set(String::from("Could not verify the selected capture source.")),
+            Err(_) => error.set(String::from(
+                "Could not verify the selected capture source.",
+            )),
         }
         applying.set(false);
     });

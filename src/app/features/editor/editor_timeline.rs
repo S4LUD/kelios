@@ -27,6 +27,7 @@ pub(super) fn TimelineView(
     let timeline_viewport_width = use_signal(|| 820.0f64);
     let timeline_scroll_width = use_signal(|| 820.0f64);
     let mut timeline_expanded = use_signal(|| false);
+    let mut timeline_minimized = use_signal(|| false);
     let mut speed_menu_open = use_signal(|| false);
     let speed_busy = use_signal(|| false);
     use_future(move || async move {
@@ -74,14 +75,26 @@ pub(super) fn TimelineView(
         .tracks
         .iter()
         .find(|track| track.kind == TrackKind::Screen)
-        .filter(|track| track.clips.iter().any(|clip| project.assets.iter().any(|asset| {
-            asset.id == clip.asset_id && asset.kind == AssetKind::Video
-        })));
+        .filter(|track| {
+            track.clips.iter().any(|clip| {
+                project
+                    .assets
+                    .iter()
+                    .any(|asset| asset.id == clip.asset_id && asset.kind == AssetKind::Video)
+            })
+        });
     let video_track_id = video_track.map(|track| track.id.clone());
     let track_speed = video_track.and_then(|track| {
-        let mut speeds = track.clips.iter().filter(|clip| project.assets.iter().any(|asset| {
-            asset.id == clip.asset_id && asset.kind == AssetKind::Video
-        })).map(|clip| clip.speed_milli);
+        let mut speeds = track
+            .clips
+            .iter()
+            .filter(|clip| {
+                project
+                    .assets
+                    .iter()
+                    .any(|asset| asset.id == clip.asset_id && asset.kind == AssetKind::Video)
+            })
+            .map(|clip| clip.speed_milli);
         let first = speeds.next()?;
         speeds.all(|speed| speed == first).then_some(first)
     });
@@ -159,9 +172,10 @@ pub(super) fn TimelineView(
 
     rsx! {
         section { class: format!(
-                "editor-timeline{}{}",
+                "editor-timeline{}{}{}",
                 if timeline_expanded() { " expanded" } else { "" },
                 if speed_menu_open() { " menu-open" } else { "" },
+                if timeline_minimized() { " minimized" } else { "" },
             ),
             id: "editor-timeline",
             style: "--playhead-position: {playhead_percent:.5}%; --timeline-natural-height: {timeline_natural_height}px;",
@@ -221,6 +235,7 @@ pub(super) fn TimelineView(
                         Scissors { size: 17, stroke_width: 2 }
                     }
                     div { class: "timeline-more-wrap",
+                        onkeydown:move |event|{if event.key()==Key::Escape {speed_menu_open.set(false);}},
                         button {
                             class: "timeline-tool-button timeline-speed-control",
                             title: "Video track speed",
@@ -236,33 +251,20 @@ pub(super) fn TimelineView(
                                 aria_label: "Close speed menu",
                                 onclick: move |_| speed_menu_open.set(false)
                             }
-                            div { class: "timeline-speed-menu", role: "group", aria_label: "Video track speed",
-                                onclick: move |event| event.stop_propagation(),
-                                for (label, speed_milli) in [("3×", 3_000u16), ("2×", 2_000), ("1×", 1_000), ("0.5×", 500), ("0.25×", 250)] {
-                                    {
-                                        let speed_track_id = track_id.clone();
-                                        rsx! { button {
-                                            class: if track_speed == Some(speed_milli) { "timeline-speed-option active" } else { "timeline-speed-option" },
-                                            aria_pressed: track_speed == Some(speed_milli),
-                                            aria_label: format!("Set video track speed to {label}"),
-                                            disabled: busy() || speed_busy(),
-                                            onclick: move |_| {
-                                                if busy() {
-                                                    return;
-                                                }
-                                                if track_speed == Some(speed_milli) {
-                                                    speed_menu_open.set(false);
-                                                    return;
-                                                }
-                                                submit_editor_track_speed_edit(
-                                                    speed_track_id.clone(), speed_milli,
-                                                    session, speed_busy, error, can_undo, can_redo,
-                                                    playing, playhead_seconds,
-                                                );
-                                                speed_menu_open.set(false);
-                                            },
-                                            "{label}"
-                                        } }
+                            TrackSpeedPicker {
+                                value:track_speed,
+                                disabled:busy()||speed_busy(),
+                                on_select: {
+                                    let speed_track_id=track_id.clone();
+                                    move |speed_milli| {
+                                        if busy()||speed_busy(){return;}
+                                        if track_speed!=Some(speed_milli){
+                                            submit_editor_track_speed_edit(
+                                                speed_track_id.clone(), speed_milli,
+                                                session, speed_busy, error, can_undo, can_redo,
+                                                playing, playhead_seconds,
+                                            );
+                                        }
                                     }
                                 }
                             }
@@ -379,14 +381,30 @@ pub(super) fn TimelineView(
                         Trash { size: 17, stroke_width: 2 }
                     }
                     button {
+                        class:"timeline-tool-button",
+                        title:if timeline_minimized(){"Restore tracks"}else{"Minimize tracks"},
+                        aria_label:if timeline_minimized(){"Restore tracks"}else{"Minimize tracks"},
+                        aria_pressed:timeline_minimized(),
+                        onclick:move |_| {
+                            let transition = if timeline_expanded() { capture_editor_layout_transition("#editor-timeline") } else { None };
+                            speed_menu_open.set(false);timeline_expanded.set(false);timeline_minimized.toggle();
+                            animate_editor_layout_transition(transition);
+                            spawn(async move {next_animation_frame().await;sync_editor_timeline_scroll_metrics(timeline_scroll_left,timeline_viewport_width,timeline_scroll_width);position_editor_assistant_panel();});
+                        },
+                        if timeline_minimized(){ChevronUp {size:17,stroke_width:2}}else{Minus {size:17,stroke_width:2}}
+                    }
+                    button {
                         class: "timeline-tool-button",
                         title: if timeline_expanded() { "Restore editor layout" } else { "Expand timeline" },
                         aria_label: if timeline_expanded() { "Restore editor layout" } else { "Expand timeline" },
                         aria_pressed: timeline_expanded(),
                         onclick: move |_| {
+                            let transition = capture_editor_layout_transition("#editor-timeline");
                             speed_menu_open.set(false);
                             let next = !timeline_expanded();
+                            timeline_minimized.set(false);
                             timeline_expanded.set(next);
+                            animate_editor_layout_transition(transition);
                             spawn(async move {
                                 next_animation_frame().await;
                                 sync_editor_timeline_scroll_metrics(
@@ -542,6 +560,39 @@ pub(super) fn TimelineView(
                         frame_rate_numerator,
                         frame_rate_denominator,
                     }
+                }
+            }
+        }
+    }
+}
+
+// The same five rates as the previous picker; no continuous/custom speed edits.
+const TRACK_SPEED_STEPS: [(&str,u16);5]=[("0.25×",250),("0.5×",500),("1×",1000),("2×",2000),("3×",3000)];
+
+#[component]
+fn TrackSpeedPicker(value:Option<u16>,disabled:bool,on_select:EventHandler<u16>)->Element {
+    let initial=TRACK_SPEED_STEPS.iter().position(|(_,speed)|Some(*speed)==value).unwrap_or(2);
+    let mut draft=use_signal(||initial as f64);
+    let mut touched=use_signal(||false);
+    let mut previous=use_signal(||(value,disabled));
+    let old=previous();
+    if value!=old.0 || (old.1&&!disabled) {
+        draft.set(initial as f64);
+        touched.set(false);
+    }
+    if old!=(value,disabled){previous.set((value,disabled));}
+    let index=(draft().round() as usize).min(4);
+    let label=if value.is_none()&&!touched(){"Mixed"}else{TRACK_SPEED_STEPS[index].0};
+    rsx! {
+        div {class:"timeline-speed-menu",role:"group",aria_label:"Video track speed",onclick:move |event|event.stop_propagation(),
+            div {class:"timeline-speed-heading",strong {"{label}"}span {"Video speed"}}
+            div {class:"timeline-speed-rail",
+                SettingsSlider {value:initial as f64,min:0.0,max:4.0,step:1.0,class:"timeline-speed-slider".to_owned(),aria_label:"Video track speed".to_owned(),aria_value_text:format!("{label} speed"),disabled,
+                    oninput:move |next:f64|{touched.set(true);draft.set(next);},
+                    oncommit:move |next:f64|{on_select.call(TRACK_SPEED_STEPS[(next.round() as usize).min(4)].1);}
+                }
+                div {class:"timeline-speed-dots",aria_hidden:"true",
+                    for step in 0..5 {span {class:if step==index{"active"}else{""}}}
                 }
             }
         }

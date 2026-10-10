@@ -11,7 +11,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 14;
+pub const CURRENT_SCHEMA_VERSION: u32 = 15;
 pub const TIMELINE_TICKS_PER_SECOND: u32 = 1_000_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +51,13 @@ pub struct ProjectManifest {
     /// Generated, non-destructive camera motion. Missing means no Auto-Zoom.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_zoom: Option<AutoZoomPlan>,
+    /// Source-clock corrections. Timeline cuts/moves/speed changes resolve
+    /// these through the original recording clips, never imported footage.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zoom_overrides: Vec<ZoomOverride>,
+    /// Immutable project-owned drawing versions; original sidecars stay intact.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drawing_documents: Vec<DrawingDocumentOverride>,
     /// Cursor and click feedback are reconstructed after screen transforms so
     /// vector edges remain sharp at every zoom level.
     #[serde(default)]
@@ -519,8 +526,13 @@ impl Default for AudioAdjustment {
 /// Serializable, deterministic operations shared by the manual editor and
 /// future AI edit planner. All operations preserve the original assets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EditOperation {
+    SetZoomOverride { zoom: ZoomOverride },
+    RemoveZoomOverride { id: String },
+    PatchCameraLayout { clip_id: String, mask: Option<VisualMask>, composition: Option<CompositionRect> },
+    SetDrawingDocument { asset_id: String, document: AnnotationDocument },
+    ResetDrawingDocument { asset_id: String },
     SetVideoAdjustment { property: VideoAdjustmentProperty, value: i16 },
     ResetVideoAdjustments,
     TrimStart {
@@ -677,6 +689,8 @@ impl ProjectManifest {
             video_adjustments: VideoAdjustments::default(),
             interactions: Vec::new(),
             auto_zoom: None,
+            zoom_overrides: Vec::new(),
+            drawing_documents: Vec::new(),
             pointer_overlay: false,
             baked_cursor: false,
         }
@@ -923,12 +937,7 @@ impl ProjectManifest {
     }
 
     pub fn timeline_auto_zoom(&self) -> Option<AutoZoomPlan> {
-        let settings = self.auto_zoom.as_ref()?.settings;
-        AutoZoomPlan::generate(
-            settings,
-            &self.timeline_recording_interactions(),
-            self.duration_ticks,
-        )
+        self.edited_timeline_auto_zoom()
     }
 
     pub fn set_track_waveform(&mut self, kind: TrackKind, waveform: AudioWaveform) {
@@ -966,6 +975,8 @@ impl ProjectManifest {
 }
 
 mod annotations;
+mod editing_overlays;
+pub use editing_overlays::*;
 mod auto_zoom;
 mod video_adjustments;
 pub use video_adjustments::*;
@@ -995,3 +1006,5 @@ pub use waveform::*;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod editing_overlays_tests;

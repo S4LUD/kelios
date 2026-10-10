@@ -130,6 +130,9 @@ pub struct AutoZoomSegment {
     pub hold_until_ticks: u64,
     pub end_ticks: u64,
     pub scale_milli: u16,
+    /// Retimed focus glide; absent in legacy and one-times source plans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_glide_ticks: Option<u64>,
     pub focus: Vec<AutoZoomFocusPoint>,
 }
 
@@ -163,6 +166,17 @@ impl AutoZoomPlan {
         interactions: &[InteractionEvent],
         duration_ticks: u64,
     ) -> Option<Self> {
+        Self::generate_for_speed(settings, interactions, duration_ticks, 1000)
+    }
+
+    /// Events are already in the edited clock; all motion windows must use
+    /// that same clock rather than retaining one-times source durations.
+    pub(crate) fn generate_for_speed(
+        settings: AutoZoomSettings,
+        interactions: &[InteractionEvent],
+        duration_ticks: u64,
+        speed_milli: u16,
+    ) -> Option<Self> {
         if !settings.enabled || duration_ticks == 0 {
             return None;
         }
@@ -180,18 +194,24 @@ impl AutoZoomPlan {
             return None;
         }
 
-        let activity_delay = settings.motion.activity_delay_ticks();
-        let enter_duration = settings.motion.enter_duration_ticks();
-        let hold = match settings.motion {
+        let clock = |ticks: u64| -> u64 {
+            let speed = u128::from(speed_milli.max(1));
+            ((u128::from(ticks) * 1000 + speed / 2) / speed)
+                .min(u128::from(u64::MAX))
+                .max(1) as u64
+        };
+        let activity_delay = clock(settings.motion.activity_delay_ticks());
+        let enter_duration = clock(settings.motion.enter_duration_ticks());
+        let hold = clock(match settings.motion {
             AutoZoomMotion::Smooth => 650_000,
             AutoZoomMotion::Responsive => 450_000,
-        };
-        let minimum_dwell = match settings.motion {
+        });
+        let minimum_dwell = clock(match settings.motion {
             AutoZoomMotion::Smooth => 300_000,
             AutoZoomMotion::Responsive => 180_000,
-        };
-        let exit = settings.motion.exit_duration_ticks();
-        let merge_gap = 250_000;
+        });
+        let exit = clock(settings.motion.exit_duration_ticks());
+        let merge_gap = clock(250_000);
         let mut segments: Vec<AutoZoomSegment> = Vec::new();
 
         for trigger in triggers {
@@ -261,6 +281,8 @@ impl AutoZoomPlan {
                 hold_until_ticks,
                 end_ticks,
                 scale_milli: settings.intensity.scale_milli(),
+                focus_glide_ticks: (speed_milli != 1000)
+                    .then(|| clock(settings.motion.focus_glide_ticks())),
                 focus: vec![AutoZoomFocusPoint {
                     at_ticks: start_ticks,
                     x: trigger.x,
@@ -298,7 +320,14 @@ impl AutoZoomPlan {
         } else {
             1.0
         };
-        let (focus_x, focus_y) = interpolated_focus(&segment.focus, at_ticks, self.settings.motion);
+        let (focus_x, focus_y) = interpolated_focus(
+            &segment.focus,
+            at_ticks,
+            self.settings.motion,
+            segment
+                .focus_glide_ticks
+                .unwrap_or_else(|| self.settings.motion.focus_glide_ticks()),
+        );
         AutoZoomTransform {
             scale: 1.0 + (target_scale - 1.0) * eased,
             focus_x,
@@ -367,6 +396,7 @@ fn interpolated_focus(
     points: &[AutoZoomFocusPoint],
     at_ticks: u64,
     motion: AutoZoomMotion,
+    glide_ticks: u64,
 ) -> (f64, f64) {
     if points.is_empty() {
         return (0.5, 0.5);
@@ -383,7 +413,7 @@ fn interpolated_focus(
         normalized_progress(
             at_ticks,
             right.at_ticks,
-            right.at_ticks.saturating_add(motion.focus_glide_ticks()),
+            right.at_ticks.saturating_add(glide_ticks),
         ),
         motion,
     );

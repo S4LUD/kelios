@@ -65,6 +65,8 @@ fn make_editor_session(
         .then(|| take_project_recovery_notice(&output_path))
         .flatten();
     EditorSession {
+        edit_revision: EditorRevision::fresh(),
+        manifest_fingerprint: editor_manifest_fingerprint(app, &output_path).ok().flatten(),
         output_path: output_path.to_string_lossy().into_owned(),
         project,
         asset_paths,
@@ -235,6 +237,7 @@ fn write_combined_project_cache(
     };
     let bytes = serde_json::to_vec_pretty(&payload)
         .map_err(|error| format!("could not encode editor cache: {error}"))?;
+    if bytes.len() > MAX_TRANSACTION_PAYLOAD { return Err("project exceeds the supported cache size".into()); }
     let temporary = cache_path.with_extension(format!("{}.tmp", std::process::id()));
     let mut file = std::fs::File::create(&temporary)
         .map_err(|error| format!("could not create editor cache: {error}"))?;
@@ -315,6 +318,7 @@ fn read_combined_recording(
     app: &tauri::AppHandle,
     source: &std::path::Path,
 ) -> Result<(std::path::PathBuf, ProjectManifest), String> {
+    recover_editor_transactions(app, source)?;
     let canonical_source = source
         .canonicalize()
         .map_err(|error| format!("could not open recording: {error}"))?;
@@ -370,6 +374,9 @@ async fn list_editor_recordings(app: tauri::AppHandle) -> OpResult<Vec<EditorRec
 }
 
 fn list_editor_recordings_blocking(app: &tauri::AppHandle) -> OpResult<Vec<EditorRecordingEntry>> {
+    // Listing may repair/recover manifests, so it shares the mutation boundary.
+    let state: State<AppState> = app.state();
+    let _mutation = state.20.lock().unwrap();
     let recordings_dir = default_out_dir(app);
     if !recordings_dir.exists() {
         return OpResult::ok(Vec::new());
@@ -391,6 +398,7 @@ fn list_editor_recordings_blocking(app: &tauri::AppHandle) -> OpResult<Vec<Edito
             continue;
         }
         if path.is_dir() && path.join("project.json").is_file() {
+            if recover_editor_transactions(app, &path).is_err() { continue; }
             let (project_root, project) = match read_editor_project(&path) {
                 Ok(project) => project,
                 Err(error) => {
@@ -538,11 +546,23 @@ fn metadata_modified_ms(metadata: &std::fs::Metadata) -> u128 {
 }
 
 #[tauri::command]
-fn open_editor_recording(
+async fn open_editor_recording(path: String, app: tauri::AppHandle) -> OpResult<()> {
+    match tauri::async_runtime::spawn_blocking(move || {
+        let state: State<AppState> = app.state();
+        open_editor_recording_blocking(path, app.clone(), state)
+    }).await {
+        Ok(result) => result,
+        Err(_) => OpResult::err("editor project could not be opened"),
+    }
+}
+
+fn open_editor_recording_blocking(
     path: String,
     app: tauri::AppHandle,
     state: State<AppState>,
 ) -> OpResult<()> {
+    invalidate_editor_proposals(&state);
+    let _mutation = state.20.lock().unwrap();
     let recordings_root = match default_out_dir(&app).canonicalize() {
         Ok(root) => root,
         Err(error) => return OpResult::err(format!("could not open recordings folder: {error}")),
@@ -555,13 +575,13 @@ fn open_editor_recording(
         Err(error) => return OpResult::err(format!("recording is unavailable: {error}")),
     };
     let loaded = if selected.is_dir() {
-        read_editor_project(&selected)
+        recover_editor_transactions(&app, &selected).and_then(|_| read_editor_project(&selected))
     } else if selected
         .parent()
         .map(|parent| parent.join("project.json").is_file())
         .unwrap_or(false)
     {
-        read_editor_project(selected.parent().unwrap())
+        recover_editor_transactions(&app, selected.parent().unwrap()).and_then(|_| read_editor_project(selected.parent().unwrap()))
     } else {
         read_combined_recording(&app, &selected)
     };

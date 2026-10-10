@@ -31,8 +31,15 @@ impl EditorExportQuality {
     fn crf(self) -> &'static str {
         match self {
             Self::Standard => "24",
-            Self::High => "20",
-            Self::Original => "18",
+            Self::High => "16",
+            Self::Original => "14",
+        }
+    }
+
+    fn preset(self) -> &'static str {
+        match self {
+            Self::Standard => "medium",
+            Self::High | Self::Original => "slow",
         }
     }
 }
@@ -40,6 +47,60 @@ impl EditorExportQuality {
 pub struct EditorExportControl {
     pub cancel: Arc<AtomicBool>,
     pub progress_milli: Arc<AtomicU64>,
+}
+
+fn copyable_video_asset(project: &ProjectManifest, quality: EditorExportQuality) -> Option<&str> {
+    use kelios_project::{OutputAspect, VideoAdjustments, VisualAdjustment};
+    if quality != EditorExportQuality::Original
+        || project.output_canvas.aspect != OutputAspect::Source
+        || project.output_canvas.padding_percent != 0
+        || project.video_adjustments != VideoAdjustments::default()
+        || project.captions_enabled
+        || project.pointer_overlay
+        || project.auto_zoom.is_some()
+        || !project.zoom_overrides.is_empty()
+        || !project.drawing_documents.is_empty()
+    {
+        return None;
+    }
+    // Fail closed: every visual track matters, even when its current UI is hidden.
+    if project.tracks.iter().any(|t| {
+        !t.clips.is_empty()
+            && !matches!(
+                t.kind,
+                TrackKind::Screen
+                    | TrackKind::Audio
+                    | TrackKind::Microphone
+                    | TrackKind::SystemAudio
+                    | TrackKind::SoundEffects
+                    | TrackKind::GeneratedVoice
+            )
+    }) {
+        return None;
+    }
+    let mut clips = project
+        .tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Screen)
+        .flat_map(|t| &t.clips);
+    let clip = clips.next()?;
+    if clips.next().is_some()
+        || clip.timeline_start_ticks != 0
+        || clip.source_start_ticks != 0
+        || clip.duration_ticks != project.duration_ticks
+        || clip.source_duration_ticks() != clip.duration_ticks
+        || clip.speed_milli != 1000
+        || clip.transition_out.is_some()
+        || clip.visual != VisualAdjustment::default()
+    {
+        return None;
+    }
+    project.assets.iter().find(|a| {
+        a.id == clip.asset_id
+            && a.kind == kelios_project::AssetKind::Video
+            && a.duration_ticks == clip.duration_ticks
+    })?;
+    Some(&clip.asset_id)
 }
 
 pub fn export_editor_project(
@@ -65,10 +126,17 @@ pub fn export_editor_project(
         bail!("export destination cannot overwrite a source asset");
     }
     let asset_map = request.assets.into_iter().collect::<HashMap<_, _>>();
-    let first_asset = request.project.recording_source_asset_id.as_ref().and_then(|id| asset_map.get(id)).or_else(|| screen
-        .clips
-        .first()
-        .and_then(|clip| asset_map.get(&clip.asset_id)))
+    let first_asset = request
+        .project
+        .recording_source_asset_id
+        .as_ref()
+        .and_then(|id| asset_map.get(id))
+        .or_else(|| {
+            screen
+                .clips
+                .first()
+                .and_then(|clip| asset_map.get(&clip.asset_id))
+        })
         .context("first screen asset is unavailable")?;
     let probe = probe_media(first_asset)?;
     let source_width = probe.width.context("could not determine export width")?;
@@ -77,9 +145,31 @@ pub fn export_editor_project(
     let fps = request.project.frame_rate.numerator.max(1) as f64
         / request.project.frame_rate.denominator.max(1) as f64;
     let duration = request.project.duration_seconds();
+    let copy_asset = copyable_video_asset(&request.project, request.quality)
+        .and_then(|id| asset_map.get(id).map(|path| (id, path)))
+        .filter(|(_, path)| canonical_identity(path) == canonical_identity(first_asset))
+        .filter(|_| {
+            probe.video_h264
+                && (source_width, source_height) == (width, height)
+                && (probe.duration_s - duration).abs() <= 0.02
+                && (f64::from(probe.fps) - fps).abs() < 0.001
+        });
+    let copy_video = copy_asset.is_some();
     control.progress_milli.store(10, Ordering::Release);
     let generated_assets = ExportWorkspace::new()?;
-    let (inputs, filter, video_label, audio_label) =
+    let (inputs, filter, video_label, audio_label) = if let Some((id, path)) = copy_asset {
+        let mut inputs = vec![path.clone()];
+        let mut indices = HashMap::from([(id.to_owned(), 0)]);
+        let mut graph = Vec::new();
+        let audio = super::editor_export_graph::append_export_audio(
+            &request.project,
+            &asset_map,
+            &mut inputs,
+            &mut indices,
+            &mut graph,
+        )?;
+        (inputs, graph.join(";"), String::from("0:v:0"), audio)
+    } else {
         build_export_graph(super::editor_export_graph::ExportGraphContext {
             project: &request.project,
             assets: &asset_map,
@@ -89,7 +179,8 @@ pub fn export_editor_project(
             generated_assets: &generated_assets.path,
             cancel: &control.cancel,
             progress_milli: &control.progress_milli,
-        })?;
+        })?
+    };
     if control.cancel.load(Ordering::Acquire) {
         bail!("export canceled");
     }
@@ -119,27 +210,39 @@ pub fn export_editor_project(
     // Auto-Zoom plans can contain many focus points. A script avoids the
     // Windows command-line length limit while keeping the graph deterministic.
     let filter_script = generated_assets.path.join("editor-filter.ffscript");
-    std::fs::write(&filter_script, filter.as_bytes())?;
-    command
-        .arg("-filter_complex_script")
-        .arg(&filter_script)
-        .args(["-map", &video_label]);
+    if !filter.is_empty() {
+        std::fs::write(&filter_script, filter.as_bytes())?;
+        command.arg("-filter_complex_script").arg(&filter_script);
+    }
+    command.args(["-map", &video_label]);
     if let Some(audio) = audio_label.as_deref() {
         command.args(["-map", audio, "-c:a", "aac", "-b:a", "192k"]);
     } else {
         command.arg("-an");
     }
+    if copy_video {
+        // Never attach filters, CRF, pixel conversion or an output frame-rate
+        // override to copied video. Preserve the original encoded packets.
+        command.args(["-c:v", "copy"]);
+    } else {
+        command.args([
+            "-c:v",
+            "libx264",
+            "-preset",
+            request.quality.preset(),
+            "-crf",
+            request.quality.crf(),
+            // Allocate more detail to low-contrast screen regions and reduce
+            // smoothing of text edges. This is still compatible, lossy 4:2:0.
+            "-x264-params",
+            "aq-mode=3:deblock=-1,-1",
+            "-pix_fmt",
+            "yuv420p",
+            "-r",
+            &format!("{fps:.6}"),
+        ]);
+    }
     command.args([
-        "-c:v",
-        "libx264",
-        "-preset",
-        "medium",
-        "-crf",
-        request.quality.crf(),
-        "-pix_fmt",
-        "yuv420p",
-        "-r",
-        &format!("{fps:.6}"),
         "-t",
         &format!("{duration:.6}"),
         "-movflags",
@@ -197,6 +300,26 @@ pub fn export_editor_project(
         let _ = std::fs::remove_file(&temporary);
         return Err(error).context("export output validation failed");
     }
+    // A successful mux/header alone must not publish a truncated or wrongly
+    // sized export. Allow normal frame/container rounding, not missing content.
+    let output_check = probe_media(&temporary).and_then(|output| {
+        let expected_size = request.project.output_canvas.dimensions(width, height);
+        if (output.duration_s - duration).abs() > (2.0 / fps).max(0.05)
+            || (output.width, output.height) != (Some(expected_size.0), Some(expected_size.1))
+            || (audio_label.is_some() && !output.has_audio)
+        {
+            bail!("export duration, dimensions or audio did not match the project");
+        }
+        Ok(())
+    });
+    if let Err(error) = output_check {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error).context("export media validation failed");
+    }
+    if control.cancel.load(Ordering::Acquire) {
+        let _ = std::fs::remove_file(&temporary);
+        bail!("export canceled");
+    }
     if let Err(error) = publish_export(&temporary, &request.destination) {
         let _ = std::fs::remove_file(&temporary);
         return Err(error);
@@ -224,6 +347,162 @@ fn export_dimensions(width: u32, height: u32, quality: EditorExportQuality) -> (
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn rendered_quality_preserves_screen_detail_without_changing_resolution_limits() {
+        assert_eq!(EditorExportQuality::Standard.crf(), "24");
+        assert_eq!(EditorExportQuality::High.crf(), "16");
+        assert_eq!(EditorExportQuality::Original.crf(), "14");
+        assert_eq!(EditorExportQuality::High.preset(), "slow");
+        assert_eq!(EditorExportQuality::Original.preset(), "slow");
+        assert_eq!(EditorExportQuality::Standard.preset(), "medium");
+        assert_eq!(
+            export_dimensions(1920, 1080, EditorExportQuality::Original),
+            (1920, 1080)
+        );
+    }
+
+    #[test]
+    fn lossless_copy_requires_a_full_neutral_video_and_source_quality() {
+        let mut project = ProjectManifest::new("copy", 2.0, 30);
+        project.add_recording_track(TrackKind::Screen, "screen.mp4");
+        project.add_recording_track(TrackKind::SystemAudio, "audio.wav");
+        assert_eq!(
+            copyable_video_asset(&project, EditorExportQuality::Original),
+            Some("asset-screen")
+        );
+        assert!(copyable_video_asset(&project, EditorExportQuality::High).is_none());
+        assert!(copyable_video_asset(&project, EditorExportQuality::Standard).is_none());
+        // Audio gain does not require re-encoding the video stream.
+        project.tracks[1].clips[0].audio.gain_milli = 500;
+        assert!(copyable_video_asset(&project, EditorExportQuality::Original).is_some());
+        let neutral = project.clone();
+        for kind in [
+            TrackKind::Camera,
+            TrackKind::Media,
+            TrackKind::Stickers,
+            TrackKind::Annotations,
+            TrackKind::Captions,
+        ] {
+            let mut modified = neutral.clone();
+            modified.add_recording_track(kind, "overlay");
+            assert!(copyable_video_asset(&modified, EditorExportQuality::Original).is_none());
+        }
+        project.pointer_overlay = true;
+        assert!(copyable_video_asset(&project, EditorExportQuality::Original).is_none());
+        project = neutral.clone();
+        project.captions_enabled = true;
+        assert!(copyable_video_asset(&project, EditorExportQuality::Original).is_none());
+        project = neutral.clone();
+        project.output_canvas.padding_percent = 5;
+        assert!(copyable_video_asset(&project, EditorExportQuality::Original).is_none());
+        project = neutral.clone();
+        project.video_adjustments.brightness = 5;
+        assert!(copyable_video_asset(&project, EditorExportQuality::Original).is_none());
+        project = neutral.clone();
+        project.tracks[0].clips[0].speed_milli = 3000;
+        assert!(copyable_video_asset(&project, EditorExportQuality::Original).is_none());
+        project = neutral.clone();
+        project.tracks[0].clips[0].source_start_ticks = 1;
+        assert!(copyable_video_asset(&project, EditorExportQuality::Original).is_none());
+        project = neutral.clone();
+        project.duration_ticks -= 10_000;
+        project.tracks[0].clips[0].duration_ticks = project.duration_ticks;
+        assert!(copyable_video_asset(&project, EditorExportQuality::Original).is_none());
+        project = neutral;
+        project.tracks[0].clips[0].visual.opacity_milli = 500;
+        assert!(copyable_video_asset(&project, EditorExportQuality::Original).is_none());
+    }
+
+    #[test]
+    fn source_export_preserves_encoded_video_with_audio_sidecar() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("kelios-copy-export-test-{unique}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let source = root.join("screen.mp4");
+        let audio = root.join("audio.wav");
+        let destination = root.join("export.mp4");
+        let generated = ffmpeg_command()
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=320x180:r=30:d=1",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(
+            generated.status.success(),
+            "{}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
+        assert!(
+            ffmpeg_command()
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:duration=1"
+                ])
+                .arg(&audio)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        let mut project = ProjectManifest::new("lossless", 1.0, 30);
+        project.add_recording_track(TrackKind::Screen, "screen.mp4");
+        project.add_recording_track(TrackKind::SystemAudio, "audio.wav");
+        export_editor_project(
+            EditorExportRequest {
+                project,
+                assets: vec![
+                    ("asset-screen".into(), source.clone()),
+                    ("asset-system_audio".into(), audio),
+                ],
+                destination: destination.clone(),
+                quality: EditorExportQuality::Original,
+            },
+            EditorExportControl {
+                cancel: Arc::new(AtomicBool::new(false)),
+                progress_milli: Arc::new(AtomicU64::new(0)),
+            },
+        )
+        .unwrap();
+        let packet_hash = |path: &Path| {
+            let result = ffmpeg_command()
+                .args(["-v", "error", "-i"])
+                .arg(path)
+                .args([
+                    "-map", "0:v:0", "-c:v", "copy", "-f", "hash", "-hash", "sha256", "-",
+                ])
+                .output()
+                .unwrap();
+            assert!(result.status.success());
+            result.stdout
+        };
+        assert_eq!(
+            packet_hash(&source),
+            packet_hash(&destination),
+            "encoded video payload must be unchanged"
+        );
+        let output = probe_media(&destination).unwrap();
+        assert!(output.has_audio);
+        assert!((output.duration_s - 1.0).abs() < 0.05);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn exports_a_trimmed_project_with_audio() {
@@ -1100,27 +1379,49 @@ fn canonical_identity(path: &Path) -> PathBuf {
 
 struct ExportWorkspace {
     path: PathBuf,
+    _directory: tempfile::TempDir,
 }
 
 impl ExportWorkspace {
     fn new() -> Result<Self> {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "kelios-editor-export-{}-{unique}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&path).context("could not create export workspace")?;
-        Ok(Self { path })
+        let directory = tempfile::Builder::new()
+            .prefix(&format!("kelios-editor-export-{}-", std::process::id()))
+            .tempdir()
+            .context("could not reserve export workspace")?;
+        Ok(Self {
+            path: directory.path().to_owned(),
+            _directory: directory,
+        })
     }
 }
 
-impl Drop for ExportWorkspace {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
+#[cfg(test)]
+#[test]
+fn parallel_export_workspaces_have_exclusive_paths_and_cleanup_ownership() {
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(32));
+    let workers: Vec<_> = (0..32)
+        .map(|_| {
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                ExportWorkspace::new().unwrap()
+            })
+        })
+        .collect();
+    let workspaces: Vec<_> = workers.into_iter().map(|w| w.join().unwrap()).collect();
+    let paths: std::collections::HashSet<_> = workspaces.iter().map(|w| w.path.clone()).collect();
+    assert_eq!(paths.len(), 32);
+    for (i, w) in workspaces.iter().enumerate() {
+        std::fs::write(w.path.join("editor-filter.ffscript"), i.to_string()).unwrap();
     }
+    for (i, w) in workspaces.iter().enumerate() {
+        assert_eq!(
+            std::fs::read_to_string(w.path.join("editor-filter.ffscript")).unwrap(),
+            i.to_string()
+        );
+    }
+    drop(workspaces);
+    assert!(paths.iter().all(|p| !p.exists()));
 }
 
 fn publish_export(temporary: &Path, destination: &Path) -> Result<()> {

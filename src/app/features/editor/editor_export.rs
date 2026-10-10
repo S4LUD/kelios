@@ -118,7 +118,7 @@ pub(super) fn EditorExportControl(project_path: String) -> Element {
                             onclick: move |_| selected_quality.set(String::from("original")),
                             span { class: "editor-export-quality-copy",
                                 strong { "Source resolution" }
-                                small { "No downscaling · Re-encoded at high quality" }
+                                small { "No downscaling · Lossless video copy when possible" }
                             }
                             span { class: "editor-export-quality-check", aria_hidden: "true" }
                         }

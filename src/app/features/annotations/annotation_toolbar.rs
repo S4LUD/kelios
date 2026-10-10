@@ -40,6 +40,7 @@ pub(super) fn AnnotationToolbar(
             ToolButton { label: "Eraser", active: tool() == AnnotationTool::Pen && width() == 0, onclick: move |_| { tool.set(AnnotationTool::Pen); width.set(0); }, BrushCleaning { size: 18, stroke_width: 2 } }
             span { class: "annotation-divider" }
             div { class: "annotation-thickness",
+                onkeydown:move |event|{if thickness_open()&&event.key()==Key::Escape {event.stop_propagation();thickness_open.set(false);}},
                 button {
                     class: if thickness_open() { "annotation-thickness-trigger open" } else { "annotation-thickness-trigger" },
                     aria_label: "Choose stroke thickness. Current: {selected_label}",
@@ -49,15 +50,17 @@ pub(super) fn AnnotationToolbar(
                     ChevronDown { class: "annotation-thickness-chevron", size: 14, stroke_width: 2 }
                 }
                 if thickness_open() {
-                    div { class: "annotation-thickness-menu", role: "listbox", aria_label: "Stroke thickness",
+                    div { class: "annotation-thickness-menu dropdown-menu", role: "listbox", aria_label: "Stroke thickness",
+                        span {class:"dropdown-title","Stroke thickness"}
                         for (value, label) in [(3u16, "Thin"), (6u16, "Medium"), (10u16, "Thick")] {
                             button {
-                                class: if selected_width == value { "annotation-thickness-option selected" } else { "annotation-thickness-option" },
+                                class: "annotation-thickness-option dropdown-option",
                                 role: "option",
                                 aria_selected: selected_width == value,
                                 onclick: move |_| { width.set(value); thickness_open.set(false); },
                                 span { class: "annotation-line-sample", style: "--sample-width: {value}px" }
                                 span { "{label}" }
+                                DropdownCheck {selected:selected_width==value}
                             }
                         }
                     }

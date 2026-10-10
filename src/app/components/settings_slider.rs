@@ -10,6 +10,7 @@ pub(super) fn SettingsSlider(
     step: f64,
     class: String,
     aria_label: String,
+    #[props(default)] aria_value_text: String,
     disabled: bool,
     oninput: EventHandler<f64>,
     oncommit: EventHandler<f64>,
@@ -49,6 +50,7 @@ pub(super) fn SettingsSlider(
             step: "{step}",
             value: "{draft}",
             aria_label: "{aria_label}",
+            aria_valuetext: if aria_value_text.is_empty(){None}else{Some(aria_value_text)},
             disabled,
             oninput: move |event| {
                 if let Ok(next) = event.value().parse::<f64>() {

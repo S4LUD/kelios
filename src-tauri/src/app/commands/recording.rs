@@ -302,6 +302,7 @@ fn stop_recording(app: tauri::AppHandle, state: State<AppState>) -> OpResult<Don
     }
     restore_main_after_recording(&app);
     if let Some(info) = result.data.as_ref() {
+        let _mutation = state.20.lock().unwrap();
         if !info.separate_media {
             if let Err(error) = write_combined_project_cache(
                 &app,

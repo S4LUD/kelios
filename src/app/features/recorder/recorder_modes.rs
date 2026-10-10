@@ -41,6 +41,7 @@ pub(super) fn RecorderModeBar(
 
     rsx! {
         nav { class: if menu_open.read().is_empty() { "recorder-mode-bar" } else { "recorder-mode-bar menu-open" }, aria_label: "Recording sources",
+            onkeydown:move |event|{if !menu_open.peek().is_empty()&&event.key()==Key::Escape {event.stop_propagation();menu_open.set(String::new());}},
             if !menu_open.read().is_empty() {
                 button { class: "recorder-source-menu-dismiss", aria_label: "Close source menu", onclick: move |_| menu_open.set(String::new()) }
             }
@@ -227,8 +228,8 @@ fn SourceMenu(
     on_select: EventHandler<String>,
 ) -> Element {
     rsx! {
-        div { class: "recorder-source-menu recorder-source-menu-{kind}", role: "listbox", aria_label: "{title}",
-            strong { "{title}" }
+        div { class: "recorder-source-menu recorder-source-menu-{kind} dropdown-menu", role: "listbox", aria_label: "{title}",
+            strong {class:"dropdown-title", "{title}" }
             if disabled {
                 small { "Source cannot be changed during recording." }
             } else if kind == "camera" {
@@ -253,19 +254,37 @@ fn SourceOption(
     selected: Signal<String>,
     on_select: EventHandler<String>,
 ) -> Element {
-    let checked = selected.read().as_str() == value;
+    // Camera-off is an empty device value, not a distinct source choice.
+    // Show the default source without changing camera enabled state.
+    let checked = recorder_source_selected(selected.read().as_str(), &value);
     rsx! {
         button {
-            class: if checked { "selected" } else { "" },
+            class: "dropdown-option",
             role: "option",
             aria_selected: checked,
             title: "{label}",
             onclick: move |_| on_select.call(value.clone()),
             span { "{label}" }
-            if checked {
-                Check { class: "recorder-source-check", size: 15, stroke_width: 3 }
-            }
+            DropdownCheck {selected:checked}
         }
+    }
+}
+
+fn recorder_source_selected(selected: &str, option: &str) -> bool {
+    selected == option || (selected.is_empty() && option == "__default__")
+}
+
+#[cfg(test)]
+mod source_selection_tests {
+    use super::recorder_source_selected;
+    #[test]
+    fn unset_source_checks_default_without_checking_explicit_devices() {
+        assert!(recorder_source_selected("", "__default__"));
+        assert!(recorder_source_selected("", ""));
+        assert!(!recorder_source_selected("", "camera-id"));
+        assert!(recorder_source_selected("__default__", "__default__"));
+        assert!(recorder_source_selected("camera-id", "camera-id"));
+        assert!(!recorder_source_selected("camera-id", "__default__"));
     }
 }
 

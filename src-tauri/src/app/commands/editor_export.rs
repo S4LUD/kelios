@@ -71,9 +71,12 @@ async fn start_editor_export(
         "original" => kelios_encode::EditorExportQuality::Original,
         _ => return Ok(OpResult::err("invalid export quality")),
     };
-    let session = match state.10.lock().unwrap().clone() {
-        Some(session) => session,
-        None => return Ok(OpResult::err("no editor project is open")),
+    let session = {
+        let _mutation = state.20.lock().unwrap();
+        match state.10.lock().unwrap().clone() {
+            Some(session) => session,
+            None => return Ok(OpResult::err("no editor project is open")),
+        }
     };
     if state
         .14

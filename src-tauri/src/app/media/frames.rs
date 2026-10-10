@@ -72,7 +72,8 @@ fn get_recording_preview_frame(after: Option<u64>, state: State<AppState>) -> ta
             payload.extend_from_slice(&frame.width.to_le_bytes());
             payload.extend_from_slice(&frame.height.to_le_bytes());
             payload.extend_from_slice(&frame.sequence.to_le_bytes());
-            payload.extend_from_slice(&frame.data);
+            if frame.bgra {extend_rgba_from_bgra(&mut payload,&frame.data);}
+            else {payload.extend_from_slice(&frame.data);}
             tauri::ipc::Response::new(payload)
         }
         _ => tauri::ipc::Response::new(Vec::<u8>::new()),

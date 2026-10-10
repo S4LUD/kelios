@@ -16,6 +16,7 @@ impl ProjectManifest {
         if self.frame_rate.numerator == 0 || self.frame_rate.denominator == 0 {
             return Err(ProjectValidationError::InvalidFrameRate);
         }
+        self.validate_editing_overlays()?;
         if !self.video_adjustments.valid() {
             return Err(ProjectValidationError::InvalidVideoAdjustments);
         }
@@ -56,6 +57,7 @@ impl ProjectManifest {
                         || segment.hold_until_ticks > segment.end_ticks
                         || segment.end_ticks > recording_duration
                         || !(1_000..=4_000).contains(&segment.scale_milli)
+                        || segment.focus_glide_ticks.is_some_and(|ticks| !(1..=2_400_000).contains(&ticks))
                         || segment.focus.is_empty()
                         || segment
                             .focus
@@ -307,6 +309,7 @@ pub enum ProjectValidationError {
     InvalidVideoAdjustments,
     InvalidInteractions,
     InvalidAutoZoomPlan,
+    InvalidEditingOverlay,
     InvalidRecordingSource,
     DuplicateOrEmptyAssetId(String),
     DuplicateOrEmptyTrackId(String),
@@ -339,6 +342,7 @@ impl std::fmt::Display for ProjectValidationError {
             Self::InvalidVideoAdjustments => formatter.write_str("video adjustments are outside supported ranges"),
             Self::InvalidInteractions => formatter.write_str("interaction metadata is invalid"),
             Self::InvalidAutoZoomPlan => formatter.write_str("Auto-Zoom plan is invalid"),
+            Self::InvalidEditingOverlay => formatter.write_str("zoom or drawing edits are invalid"),
             Self::InvalidRecordingSource => {
                 formatter.write_str("recording metadata source asset is unavailable")
             }

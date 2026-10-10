@@ -434,7 +434,7 @@ pub(super) fn scale_bgra_letterbox(
     Ok(output)
 }
 
-fn create_capture_device() -> Result<(ID3D11Device, IDirect3DDevice)> {
+pub(super) fn create_capture_device() -> Result<(ID3D11Device, IDirect3DDevice)> {
     unsafe {
         let mut device = None;
         let mut context = None;

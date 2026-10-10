@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn ordered_batch_rolls_back_all_changes_if_its_last_operation_fails() {
+    let mut project = ProjectManifest::new("batch", 5.0, 30);
+    project.add_recording_track(TrackKind::Screen, "screen.mp4");
+    let original = project.clone();
+    assert!(project.apply_edits(&[
+        EditOperation::SetVideoAdjustment { property: VideoAdjustmentProperty::Brightness, value: 20 },
+        EditOperation::SetTrackSpeed { track_id: "missing".into(), speed_milli: 2000 },
+    ]).is_err());
+    assert_eq!(project, original);
+}
+
+#[test]
+fn batch_matches_manual_edits_and_preserves_recording_sidecar_clock() {
+    let mut project = ProjectManifest::new("batch-clock", 5.0, 30);
+    project.add_recording_track(TrackKind::Screen, "screen.mp4");
+    project.add_recording_track(TrackKind::Microphone, "mic.wav");
+    let operations = [
+        EditOperation::Split { clip_id: "clip-screen".into(), timeline_ticks: 2_000_000 },
+        EditOperation::SetTrackSpeed { track_id: "track-screen".into(), speed_milli: 2000 },
+        EditOperation::SetVideoAdjustment { property: VideoAdjustmentProperty::Contrast, value: 15 },
+    ];
+    let mut manual = project.clone();
+    for operation in &operations { manual.apply_edit(operation.clone()).unwrap(); }
+    project.apply_edits(&operations).unwrap();
+    assert_eq!(project, manual);
+    assert_eq!(project.tracks[0].clips[0].speed_milli, 2000);
+    assert_eq!(project.tracks[1].clips[0].speed_milli, 2000);
+    let before = project.clone();
+    project.apply_edits(&[]).unwrap();
+    assert_eq!(project, before);
+}
+
+#[test]
 fn imported_sound_uses_its_video_clip_clock_through_split_move_speed_and_mute() {
     let mut project = ProjectManifest::new("linked-import-sound", 3.0, 30);
     project.add_recording_track(TrackKind::Screen, "screen.mp4");

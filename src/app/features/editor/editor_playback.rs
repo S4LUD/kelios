@@ -1,5 +1,107 @@
 use super::*;
 
+/// Capture before changing maximize state so restore and interrupted toggles
+/// start from the actual visible bounds, without touching playback state.
+pub(super) fn capture_editor_layout_transition(selector: &str) -> Option<serde_json::Value> {
+    let element = web_sys::window()?
+        .document()?
+        .query_selector(selector)
+        .ok()??;
+    let rect = element.get_bounding_client_rect();
+    let generation = element
+        .get_attribute("data-layout-transition")
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0)
+        .wrapping_add(1)
+        .to_string();
+    element
+        .set_attribute("data-layout-transition", &generation)
+        .ok()?;
+    Some(serde_json::json!({
+        "selector": selector, "generation": generation,
+        "from": {"left": rect.left(), "top": rect.top(), "width": rect.width(), "height": rect.height()}
+    }))
+}
+
+pub(super) fn animate_editor_layout_transition(config: Option<serde_json::Value>) {
+    let Some(config) = config else {
+        return;
+    };
+    spawn(async move {
+        next_animation_frame().await;
+        let evaluator = document::eval(include_str!(
+            "../../../../assets/editor-layout-transition.js"
+        ));
+        let _ = evaluator.send(config);
+        let _ = evaluator.await;
+    });
+}
+
+/// Keep both floating panels beside the rendered preview on wide layouts,
+/// including ultrawide displays. Only layout CSS variables are changed.
+pub(super) fn position_editor_assistant_panel() {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Some(document) = window.document() else {
+        return;
+    };
+    let Ok(Some(workspace)) = document.query_selector(".editor-upper-workspace") else {
+        return;
+    };
+    let Ok(Some(preview)) = workspace.query_selector(".editor-preview:not(.fullscreen)") else {
+        return;
+    };
+    let Some(workspace) = workspace.dyn_ref::<web_sys::HtmlElement>() else {
+        return;
+    };
+    let wide = window
+        .inner_width()
+        .ok()
+        .and_then(|v| v.as_f64())
+        .is_some_and(|width| width >= 1600.0);
+    let workspace_rect = workspace.get_bounding_client_rect();
+    let preview_rect = preview.get_bounding_client_rect();
+    for (selector, property, left) in [
+        (".editor-panel-slot-left", "--editor-tools-inset", true),
+        (".editor-panel-slot-right", "--editor-ai-inset", false),
+    ] {
+        let Ok(Some(panel)) = workspace.query_selector(selector) else {
+            continue;
+        };
+        let inset = if wide {
+            let clearance = if left {
+                preview_rect.left() - workspace_rect.left()
+            } else {
+                workspace_rect.right() - preview_rect.right()
+            };
+            (clearance - panel.get_bounding_client_rect().width() - 20.0).max(0.0)
+        } else {
+            0.0
+        };
+        let value = format!("{inset:.2}px");
+        if workspace
+            .style()
+            .get_property_value(property)
+            .ok()
+            .as_deref()
+            != Some(value.as_str())
+        {
+            let _ = workspace.style().set_property(property, &value);
+        }
+    }
+}
+
+/// Only native-generated PNG data URIs are used for proposal-only assets.
+/// Ordinary recording/media paths retain the existing file protocol resolver.
+pub(super) fn editor_asset_source(path: &str) -> String {
+    if path.starts_with("data:image/png;base64,") {
+        path.to_owned()
+    } else {
+        convert_file_src(path)
+    }
+}
+
 pub(super) static POINTER_ARROW_ASSET: Asset = asset!("/assets/cursors/mouse-pointer-2.svg");
 static POINTER_HAND_ASSET: Asset = asset!("/assets/cursors/pointer.svg");
 static POINTER_GRABBING_ASSET: Asset = asset!("/assets/cursors/hand-grab.svg");
@@ -49,7 +151,9 @@ pub(super) fn apply_editor_auto_zoom(
         return;
     };
     let ticks = (timeline_seconds.max(0.0) * f64::from(ticks_per_second.max(1))).round() as u64;
-    let zoom = plan.map(|plan| plan.transform_at(ticks)).unwrap_or_default();
+    let zoom = plan
+        .map(|plan| plan.transform_at(ticks))
+        .unwrap_or_default();
     let x = editor_media_number(&media, "data-position-x-percent");
     let y = editor_media_number(&media, "data-position-y-percent");
     let scale = editor_media_number(&media, "data-visual-scale") * zoom.scale;
@@ -215,8 +319,8 @@ fn editor_pointer_preview_scale(document: &web_sys::Document) -> f64 {
     let Some(stage) = document.get_element_by_id("editor-preview-content") else {
         return 1.0;
     };
-    let Some(video) = editor_preview_media()
-        .and_then(|media| media.dyn_into::<web_sys::HtmlVideoElement>().ok())
+    let Some(video) =
+        editor_preview_media().and_then(|media| media.dyn_into::<web_sys::HtmlVideoElement>().ok())
     else {
         return 1.0;
     };
@@ -291,12 +395,27 @@ pub(super) fn position_editor_camera_overlay() {
     else {
         return;
     };
-    let Some((video_width, video_height)) =
-        editor_preview_media().and_then(|media| media.dyn_into::<web_sys::HtmlVideoElement>().ok())
-            .map(|video| (f64::from(video.video_width()), f64::from(video.video_height())))
-            .or_else(|| document.query_selector("#editor-preview-content > img.editor-preview-media").ok().flatten()
+    let Some((video_width, video_height)) = editor_preview_media()
+        .and_then(|media| media.dyn_into::<web_sys::HtmlVideoElement>().ok())
+        .map(|video| {
+            (
+                f64::from(video.video_width()),
+                f64::from(video.video_height()),
+            )
+        })
+        .or_else(|| {
+            document
+                .query_selector("#editor-preview-content > img.editor-preview-media")
+                .ok()
+                .flatten()
                 .and_then(|element| element.dyn_into::<web_sys::HtmlImageElement>().ok())
-                .map(|image| (f64::from(image.natural_width()), f64::from(image.natural_height()))))
+                .map(|image| {
+                    (
+                        f64::from(image.natural_width()),
+                        f64::from(image.natural_height()),
+                    )
+                })
+        })
     else {
         return;
     };
@@ -315,8 +434,12 @@ pub(super) fn position_editor_camera_overlay() {
     } else {
         (stage_width, stage_width / canvas_aspect)
     };
-    let _ = canvas.style().set_property("width", &format!("{canvas_width:.2}px"));
-    let _ = canvas.style().set_property("height", &format!("{canvas_height:.2}px"));
+    let _ = canvas
+        .style()
+        .set_property("width", &format!("{canvas_width:.2}px"));
+    let _ = canvas
+        .style()
+        .set_property("height", &format!("{canvas_height:.2}px"));
     let padding_percent = canvas
         .get_attribute("data-canvas-padding")
         .and_then(|value| value.parse::<f64>().ok())
@@ -335,8 +458,12 @@ pub(super) fn position_editor_camera_overlay() {
     } else {
         (available_width, available_width / video_aspect)
     };
-    let _ = content.style().set_property("width", &format!("{content_width:.2}px"));
-    let _ = content.style().set_property("height", &format!("{content_height:.2}px"));
+    let _ = content
+        .style()
+        .set_property("width", &format!("{content_width:.2}px"));
+    let _ = content
+        .style()
+        .set_property("height", &format!("{content_height:.2}px"));
     let inset_x = 0.0;
     let inset_y = 0.0;
     let camera_width = (content_width * 0.24)
@@ -348,7 +475,10 @@ pub(super) fn position_editor_camera_overlay() {
     let _ = style.set_property("--preview-inset-x", &format!("{inset_x:.2}px"));
     let _ = style.set_property("--preview-inset-y", &format!("{inset_y:.2}px"));
     let _ = style.set_property("--preview-camera-width", &format!("{camera_width:.2}px"));
-    let _ = style.set_property("--preview-camera-max-height", &format!("{camera_max_height:.2}px"));
+    let _ = style.set_property(
+        "--preview-camera-max-height",
+        &format!("{camera_max_height:.2}px"),
+    );
     let _ = style.set_property("--preview-caption-size", &format!("{caption_size:.2}px"));
 }
 
@@ -381,9 +511,13 @@ pub(super) fn freeze_editor_preview_frame() {
     let Ok(context) = context.dyn_into::<web_sys::CanvasRenderingContext2d>() else {
         return;
     };
-    let adjusted = document.get_element_by_id("editor-preview-adjusted-frame")
+    let adjusted = document
+        .get_element_by_id("editor-preview-adjusted-frame")
         .and_then(|element| element.dyn_into::<web_sys::HtmlCanvasElement>().ok())
-        .filter(|canvas| canvas.style().get_property_value("display").ok().as_deref() == Some("block") && canvas.width() > 0);
+        .filter(|canvas| {
+            canvas.style().get_property_value("display").ok().as_deref() == Some("block")
+                && canvas.width() > 0
+        });
     let drawn = if let Some(adjusted) = adjusted {
         context.draw_image_with_html_canvas_element(&adjusted, 0.0, 0.0)
     } else {
@@ -545,7 +679,9 @@ pub(super) fn sync_editor_preview_video(timeline_seconds: f64) {
     let drift = timeline_seconds - video_timeline;
     if drift.abs() > 0.25 {
         let source_start = editor_media_number(&media, "data-source-start");
-        media.set_current_time(source_start + (timeline_seconds - timeline_start) * editor_media_rate(&media));
+        media.set_current_time(
+            source_start + (timeline_seconds - timeline_start) * editor_media_rate(&media),
+        );
         media.set_playback_rate(editor_media_rate(&media));
     } else {
         // Correct small decoder drift gradually. The audio clock is never rate-shifted,
@@ -579,11 +715,14 @@ fn sync_editor_preview_overlays(timeline_seconds: f64) {
         let drift = timeline_seconds - current;
         if drift.abs() > 0.2 {
             media.set_current_time(
-                editor_media_number(&media, "data-source-start") + (timeline_seconds - start) * editor_media_rate(&media),
+                editor_media_number(&media, "data-source-start")
+                    + (timeline_seconds - start) * editor_media_rate(&media),
             );
             media.set_playback_rate(editor_media_rate(&media));
         } else {
-            media.set_playback_rate(editor_media_rate(&media) * (1.0 + drift * 0.12).clamp(0.98, 1.02));
+            media.set_playback_rate(
+                editor_media_rate(&media) * (1.0 + drift * 0.12).clamp(0.98, 1.02),
+            );
         }
         if media.paused() && !media.ended() {
             let _ = media.play();
@@ -608,10 +747,13 @@ pub(super) fn sync_editor_preview_camera(timeline_seconds: f64) {
     let drift = timeline_seconds - camera_timeline;
     if drift.abs() > 0.25 {
         let source_start = editor_media_number(&camera, "data-source-start");
-        camera.set_current_time(source_start + (timeline_seconds - timeline_start) * editor_media_rate(&camera));
+        camera.set_current_time(
+            source_start + (timeline_seconds - timeline_start) * editor_media_rate(&camera),
+        );
         camera.set_playback_rate(editor_media_rate(&camera));
     } else {
-        camera.set_playback_rate(editor_media_rate(&camera) * (1.0 + drift * 0.12).clamp(0.98, 1.02));
+        camera
+            .set_playback_rate(editor_media_rate(&camera) * (1.0 + drift * 0.12).clamp(0.98, 1.02));
     }
     if camera.paused() && !camera.ended() {
         let _ = camera.play();
@@ -652,7 +794,9 @@ pub(super) fn seek_editor_media_to_timeline(timeline_seconds: f64, playing: bool
     let timeline_end = editor_media_number(&media, "data-timeline-end");
     if timeline_seconds >= timeline_start && timeline_seconds <= timeline_end {
         let source_start = editor_media_number(&media, "data-source-start");
-        media.set_current_time(source_start + (timeline_seconds - timeline_start) * editor_media_rate(&media));
+        media.set_current_time(
+            source_start + (timeline_seconds - timeline_start) * editor_media_rate(&media),
+        );
         media.set_playback_rate(editor_media_rate(&media));
     }
     if let Some(camera) = editor_preview_camera() {
@@ -660,7 +804,9 @@ pub(super) fn seek_editor_media_to_timeline(timeline_seconds: f64, playing: bool
         let camera_end = editor_media_number(&camera, "data-timeline-end");
         if timeline_seconds >= camera_start && timeline_seconds <= camera_end {
             let source_start = editor_media_number(&camera, "data-source-start");
-            camera.set_current_time(source_start + (timeline_seconds - camera_start) * editor_media_rate(&camera));
+            camera.set_current_time(
+                source_start + (timeline_seconds - camera_start) * editor_media_rate(&camera),
+            );
             camera.set_playback_rate(editor_media_rate(&camera));
             if playing && camera.paused() && !camera.ended() {
                 let _ = camera.play();
@@ -675,13 +821,25 @@ pub(super) fn seek_editor_media_to_timeline(timeline_seconds: f64, playing: bool
     };
     if let Ok(elements) = document.query_selector_all("video.editor-preview-overlay-media") {
         for index in 0..elements.length() {
-            let Some(media) = elements.item(index).and_then(|node| node.dyn_into::<web_sys::HtmlMediaElement>().ok()) else { continue };
+            let Some(media) = elements
+                .item(index)
+                .and_then(|node| node.dyn_into::<web_sys::HtmlMediaElement>().ok())
+            else {
+                continue;
+            };
             let start = editor_media_number(&media, "data-timeline-start");
             let end = editor_media_number(&media, "data-timeline-end");
             if timeline_seconds >= start && timeline_seconds < end {
-                media.set_current_time(editor_media_number(&media, "data-source-start") + (timeline_seconds - start) * editor_media_rate(&media));
+                media.set_current_time(
+                    editor_media_number(&media, "data-source-start")
+                        + (timeline_seconds - start) * editor_media_rate(&media),
+                );
                 media.set_playback_rate(editor_media_rate(&media));
-                if playing { let _ = media.play(); } else { let _ = media.pause(); }
+                if playing {
+                    let _ = media.play();
+                } else {
+                    let _ = media.pause();
+                }
             } else {
                 let _ = media.pause();
             }
@@ -728,7 +886,11 @@ pub(super) fn sync_editor_preview_audio(timeline_seconds: f64, playing: bool, fo
         let muted = audio
             .get_attribute("data-muted")
             .is_some_and(|value| value == "true");
-        editor_audio_playback::set_editor_audio_gain(&audio, if muted { 0.0 } else { volume }, playing);
+        editor_audio_playback::set_editor_audio_gain(
+            &audio,
+            if muted { 0.0 } else { volume },
+            playing,
+        );
         audio.set_muted(muted);
         let active = timeline_seconds >= timeline_start && timeline_seconds < timeline_end;
         let _ = audio.set_attribute("data-active", if active { "true" } else { "false" });
@@ -737,7 +899,9 @@ pub(super) fn sync_editor_preview_audio(timeline_seconds: f64, playing: bool, fo
             let _ = audio.pause();
             continue;
         }
-        let rate = (number("data-source-duration") / (timeline_end - timeline_start).max(0.000_001)).max(0.001);
+        let rate = (number("data-source-duration")
+            / (timeline_end - timeline_start).max(0.000_001))
+        .max(0.001);
         let desired_time = number("data-source-start") + (timeline_seconds - timeline_start) * rate;
         if force_seek {
             audio.set_current_time(desired_time.max(0.0));
@@ -783,11 +947,17 @@ pub(super) fn toggle_editor_preview(mut playing: Signal<bool>, mut playhead_seco
     }
 
     let Some(media) = editor_preview_media() else {
-        let duration = web_sys::window().and_then(|window| window.document())
+        let duration = web_sys::window()
+            .and_then(|window| window.document())
             .and_then(|document| document.get_element_by_id("editor-video-preview"))
             .and_then(|element| element.get_attribute("data-project-duration"))
-            .and_then(|value| value.parse::<f64>().ok()).unwrap_or(0.0);
-        let target = if duration > 0.0 && playhead_seconds() >= duration - 0.001 { 0.0 } else { playhead_seconds() };
+            .and_then(|value| value.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        let target = if duration > 0.0 && playhead_seconds() >= duration - 0.001 {
+            0.0
+        } else {
+            playhead_seconds()
+        };
         playhead_seconds.set(target);
         playing.set(true);
         sync_editor_preview_audio(target, true, true);

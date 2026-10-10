@@ -12,12 +12,19 @@ pub(super) fn EditorAnnotations(
     playing: Signal<bool>,
     playhead_seconds: Signal<f64>,
     visual_style: String,
+    override_document: Option<AnnotationDocument>,
 ) -> Element {
     let mut document = use_signal(|| None::<AnnotationDocument>);
     let mut visible_strokes = use_signal(Vec::<AnnotationStroke>::new);
     let mut visible_snapshot = use_signal(|| None::<usize>);
     let mut visible_view_box = use_signal(kelios_project::AnnotationViewBox::default);
     let mut viewport_short_side = use_signal(|| 1.0f64);
+    let mut edited_document=use_signal(||override_document.clone());
+    use_effect(use_reactive!(|(override_document,)| {
+        edited_document.set(override_document);
+        visible_snapshot.set(None);
+        visible_strokes.set(Vec::new());
+    }));
     let source_for_load = source.clone();
     use_future(move || {
         let source = source_for_load.clone();
@@ -69,9 +76,9 @@ pub(super) fn EditorAnnotations(
                         / u128::from(timeline_end_ticks.saturating_sub(timeline_start_ticks).max(1))) as u64
                 ));
             let next = active_ticks.and_then(|ticks| {
-                document
-                    .read()
-                    .as_ref()?
+                let edited=edited_document.read();
+                let original=document.read();
+                edited.as_ref().or(original.as_ref())?
                     .snapshots
                     .iter()
                     .enumerate()

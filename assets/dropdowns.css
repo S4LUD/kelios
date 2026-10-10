@@ -1,0 +1,97 @@
+/* Shared dropdown presentation. Feature styles own anchoring/width only.
+   Speed keeps its distinct stepped control; it shares just the glass surface. */
+:root {
+    --dropdown-glass-surface: rgba(24, 26, 30, .94);
+    --dropdown-glass-hover: rgba(255, 255, 255, .065);
+    --dropdown-glass-blur: 18px;
+}
+:root[data-theme="light"] {
+    --dropdown-glass-surface: rgba(248, 249, 253, .95);
+    --dropdown-glass-hover: rgba(28, 36, 52, .065);
+}
+.dropdown-menu,
+.timeline-speed-menu {
+    color:var(--text);
+    background:var(--dropdown-glass-surface);
+    border:1px solid var(--dropdown-border);
+    box-shadow:var(--dropdown-shadow);
+    backdrop-filter:blur(var(--dropdown-glass-blur)) saturate(115%);
+    -webkit-backdrop-filter:blur(var(--dropdown-glass-blur)) saturate(115%);
+}
+.dropdown-menu {
+    display:flex;
+    flex-direction:column;
+    gap:2px;
+    padding:6px;
+    border-radius:14px;
+    overflow-x:hidden;
+    overflow-y:auto;
+    scrollbar-width:thin;
+}
+.dropdown-menu .dropdown-title {
+    display:block;
+    margin:0;
+    padding:4px 8px 6px;
+    color:var(--text-faint);
+    font-size:12px;
+    font-weight:400;
+    line-height:1.4;
+}
+.dropdown-menu button.dropdown-option {
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:10px;
+    width:100%;
+    min-width:0;
+    min-height:32px;
+    padding:6px 8px;
+    flex:0 0 auto;
+    border:0;
+    border-radius:7px;
+    background:transparent;
+    box-shadow:none;
+    color:var(--text-soft);
+    font-size:13px;
+    font-weight:400;
+    line-height:1.4;
+    text-align:left;
+}
+.dropdown-menu button.dropdown-option:hover,
+.dropdown-menu button.dropdown-option:focus-visible {
+    color:var(--text);
+    background:var(--dropdown-glass-hover);
+    filter:none;
+    transform:none;
+}
+.dropdown-menu button.dropdown-option:focus-visible {
+    outline:2px solid var(--focus-ring);
+    outline-offset:-2px;
+}
+.dropdown-menu button.dropdown-option > span:not(.dropdown-check-slot) {
+    min-width:0;
+    overflow:hidden;
+    text-overflow:ellipsis;
+    white-space:nowrap;
+}
+.dropdown-check-slot {
+    display:grid;
+    place-items:center;
+    width:16px;
+    height:16px;
+    flex:0 0 16px;
+    color:var(--text-soft);
+}
+.dropdown-menu button.annotation-thickness-option {
+    display:grid;
+    grid-template-columns:28px minmax(0,1fr) 16px;
+}
+.dropdown-menu button.editor-project-menu-item {
+    align-items:flex-start;
+    flex-direction:column;
+    justify-content:center;
+    gap:3px;
+}
+@media (prefers-reduced-transparency: reduce) {
+    .dropdown-menu,.timeline-speed-menu { background:var(--dropdown-surface); backdrop-filter:none; -webkit-backdrop-filter:none; }
+}

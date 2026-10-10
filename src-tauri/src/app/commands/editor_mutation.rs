@@ -1,14 +1,31 @@
 #[tauri::command]
-fn get_editor_session(state: State<AppState>) -> Option<EditorSession> {
-    state.10.lock().unwrap().clone()
+async fn get_editor_session(app: tauri::AppHandle) -> Option<EditorSession> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state: State<AppState> = app.state();
+        let _mutation = state.20.lock().unwrap();
+        let snapshot = state.10.lock().unwrap().clone();
+        snapshot
+    }).await.ok().flatten()
 }
 
 #[tauri::command]
 async fn delete_editor_recording(
     path: String,
     app: tauri::AppHandle,
-    state: State<'_, AppState>,
+    _state: State<'_, AppState>,
 ) -> Result<OpResult<()>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state: State<AppState> = app.state();
+        delete_editor_recording_blocking(path, &app, state)
+    }).await.map_err(|error| format!("recording deletion task failed: {error}"))?
+}
+
+fn delete_editor_recording_blocking(
+    path: String,
+    app: &tauri::AppHandle,
+    state: State<AppState>,
+) -> Result<OpResult<()>, String> {
+    let _mutation = state.20.lock().unwrap();
     if state.0.lock().unwrap().is_some() {
         return Ok(OpResult::err(
             "stop the active recording before deleting saved media",
@@ -86,7 +103,7 @@ async fn delete_editor_recording(
         .then(|| combined_cache_path(&app, &selected).ok())
         .flatten();
     let selected_for_deletion = selected.clone();
-    match tauri::async_runtime::spawn_blocking(move || {
+    match (|| {
         let metadata = selected_for_deletion.symlink_metadata()?;
         if metadata.file_type().is_symlink() {
             return Err(std::io::Error::new(
@@ -99,18 +116,11 @@ async fn delete_editor_recording(
         } else {
             std::fs::remove_file(selected_for_deletion)
         }
-    })
-    .await
-    {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => {
-            return Ok(OpResult::err(format!(
-                "could not delete recording: {error}"
-            )))
-        }
+    })() {
+        Ok(()) => {}
         Err(error) => {
             return Ok(OpResult::err(format!(
-                "recording deletion task failed: {error}"
+                "could not delete recording: {error}"
             )))
         }
     }
@@ -168,11 +178,22 @@ fn validated_editor_name(name: &str) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn rename_editor_project(
+async fn rename_editor_project(name: String, app: tauri::AppHandle) -> OpResult<EditorSession> {
+    match tauri::async_runtime::spawn_blocking(move || {
+        let state: State<AppState> = app.state();
+        rename_editor_project_blocking(name, app.clone(), state)
+    }).await {
+        Ok(result) => result,
+        Err(_) => OpResult::err("project rename failed"),
+    }
+}
+
+fn rename_editor_project_blocking(
     name: String,
     app: tauri::AppHandle,
     state: State<AppState>,
 ) -> OpResult<EditorSession> {
+    let _mutation = state.20.lock().unwrap();
     let name = match validated_editor_name(&name) {
         Ok(name) => name,
         Err(error) => return OpResult::err(error),
@@ -180,6 +201,10 @@ fn rename_editor_project(
     let current = match state.10.lock().unwrap().clone() {
         Some(session) => session,
         None => return OpResult::err("no editor project is open"),
+    };
+    let revision = match current.edit_revision.next() {
+        Ok(revision) => revision,
+        Err(error) => return OpResult::err(error),
     };
     let recordings_root = match default_out_dir(&app).canonicalize() {
         Ok(root) => root,
@@ -193,6 +218,7 @@ fn rename_editor_project(
     let Some(parent) = source.parent() else {
         return OpResult::err("project path has no parent folder");
     };
+    if let Err(error) = recover_editor_transactions(&app, &source) { return OpResult::err(error); }
     let mut project = current.project;
     project.project_id = name.clone();
 
@@ -208,7 +234,7 @@ fn rename_editor_project(
         if let Err(error) = persist_editor_project(&app, &source, &project) {
             return OpResult::err(error);
         }
-        let session = make_editor_session(&app, source, project);
+        let session = make_revised_editor_session(&app, source, project, revision);
         state.12.lock().unwrap().reset(&session.output_path);
         *state.10.lock().unwrap() = Some(session.clone());
         return OpResult::ok(session);
@@ -243,7 +269,7 @@ fn rename_editor_project(
         return OpResult::err(error);
     }
 
-    let session = make_editor_session(&app, destination, project);
+    let session = make_revised_editor_session(&app, destination, project, revision);
     state.12.lock().unwrap().reset(&session.output_path);
     *state.10.lock().unwrap() = Some(session.clone());
     OpResult::ok(session)
@@ -256,6 +282,7 @@ fn write_editor_project_manifest(
     let manifest_path = project_root.join("project.json");
     let bytes = serde_json::to_vec_pretty(project)
         .map_err(|error| format!("could not encode editor project: {error}"))?;
+    if bytes.len() as u64 > MAX_EDITOR_MANIFEST_BYTES { return Err("project exceeds the supported manifest size".into()); }
     let temporary = project_root.join(format!("project.{}.tmp", std::process::id()));
     let mut file = std::fs::File::create(&temporary)
         .map_err(|error| format!("could not create editor project update: {error}"))?;
@@ -284,6 +311,15 @@ fn persist_editor_project(
     output_path: &std::path::Path,
     project: &ProjectManifest,
 ) -> Result<(), String> {
+    let store = editor_transaction_store(app, output_path)?;
+    let _lease = store.lock()?;
+    store.recover_locked()?;
+    let state: State<AppState> = app.state();
+    if let Some(active) = state.10.lock().unwrap().as_ref().filter(|s| s.output_path == output_path.to_string_lossy()) {
+        if active.manifest_fingerprint != store.manifest_hash()? {
+            return Err("project file changed externally; reopen it before saving edits".into());
+        }
+    }
     project
         .validate()
         .map_err(|error| format!("edited project is invalid: {error}"))?;
@@ -296,6 +332,11 @@ fn persist_editor_project(
 
 fn editor_edit_label(operation: &EditOperation) -> String {
     match operation {
+        EditOperation::SetZoomOverride { .. } => String::from("Changed source zoom"),
+        EditOperation::RemoveZoomOverride { .. } => String::from("Restored automatic zoom"),
+        EditOperation::PatchCameraLayout { .. } => String::from("Changed camera segment layout"),
+        EditOperation::SetDrawingDocument { .. } => String::from("Changed drawings"),
+        EditOperation::ResetDrawingDocument { .. } => String::from("Restored original drawings"),
         EditOperation::TrimStart { .. } => String::from("Trimmed clip start"),
         EditOperation::TrimEnd { .. } => String::from("Trimmed clip end"),
         EditOperation::Split { .. } => String::from("Split clip"),
@@ -366,13 +407,40 @@ fn editor_edit_label(operation: &EditOperation) -> String {
 }
 
 #[tauri::command]
-fn apply_editor_edit(
+async fn apply_editor_edit(
     operation: EditOperation,
     expected_output_path: Option<String>,
+    expected_revision: Option<EditorRevision>,
+    expected_session_id: Option<String>,
     app: tauri::AppHandle,
-    state: State<AppState>,
 ) -> OpResult<EditorEditResult> {
-    if matches!(&operation, EditOperation::SetTransition { .. }) {
+    match tauri::async_runtime::spawn_blocking(move || {
+        let state: State<AppState> = app.state();
+        let label = editor_edit_label(&operation);
+        commit_editor_operation_batch(&[operation], expected_output_path.as_deref(),
+            expected_revision.as_ref(), expected_session_id.as_deref(), label, &app, &state)
+    }).await {
+        Ok(result) => result,
+        Err(_) => OpResult::err("editor edit failed; reopen the project before retrying"),
+    }
+}
+
+/// Internal shared commit path. Not a model-callable command: proposal approval,
+/// durable receipts and generated-asset journals must precede AI exposure.
+fn commit_editor_operation_batch(
+    operations: &[EditOperation],
+    expected_output_path: Option<&str>,
+    expected_revision: Option<&EditorRevision>,
+    expected_session_id: Option<&str>,
+    label: String,
+    app: &tauri::AppHandle,
+    state: &State<AppState>,
+) -> OpResult<EditorEditResult> {
+    let _mutation = state.20.lock().unwrap();
+    if operations.is_empty() || operations.len() > 100 {
+        return OpResult::err("an editor batch must contain between 1 and 100 operations");
+    }
+    if operations.iter().any(|operation| matches!(operation, EditOperation::SetTransition { .. })) {
         return OpResult::err("clip transitions are currently unavailable");
     }
     // Serialize the read-modify-write transaction before reading the project.
@@ -382,29 +450,41 @@ fn apply_editor_edit(
         Some(session) => session,
         None => return OpResult::err("no editor project is open"),
     };
-    if expected_output_path
-        .as_deref()
-        .is_some_and(|expected| expected != current.output_path)
+    if expected_session_id.is_some_and(|id| id != current.edit_revision.session_id) {
+        return OpResult::err("the editor session changed before the edit was applied");
+    }
+    if let Some(expected) = expected_revision {
+        if let Err(error) = expected.require_current(&current.edit_revision) {
+            return OpResult::err(error);
+        }
+    }
+    let revision = match current.edit_revision.next() {
+        Ok(revision) => revision,
+        Err(error) => return OpResult::err(error),
+    };
+    if expected_output_path.is_some_and(|expected| expected != current.output_path)
     {
         return OpResult::err("the editor project changed before the edit was applied");
     }
     history.ensure_project(&current.output_path);
-    let label = editor_edit_label(&operation);
     let original = current.project;
     let mut edited = original.clone();
-    if let Err(error) = edited.apply_edit(operation) {
+    if let Err(error) = edited.apply_edits(operations) {
         return OpResult::err(error.to_string());
     }
+    if edited == original {
+        return OpResult::ok(EditorEditResult {
+            project: original,
+            can_undo: !history.undo.is_empty(),
+            can_redo: !history.redo.is_empty(),
+        });
+    }
     let output_path = std::path::PathBuf::from(&current.output_path);
-    if let Err(error) = persist_editor_project(&app, &output_path, &edited) {
+    if let Err(error) = persist_editor_candidate(&original, &edited, &mut history, label,
+        |candidate| persist_editor_project(app, &output_path, candidate)) {
         return OpResult::err(error);
     }
-    history.push_undo(EditorHistoryEntry {
-        project: original,
-        label,
-    });
-    history.redo.clear();
-    *state.10.lock().unwrap() = Some(make_editor_session(&app, output_path, edited.clone()));
+    *state.10.lock().unwrap() = Some(make_revised_editor_session(&app, output_path, edited.clone(), revision));
     OpResult::ok(EditorEditResult {
         project: edited,
         can_undo: true,
@@ -413,7 +493,15 @@ fn apply_editor_edit(
 }
 
 #[tauri::command]
-fn get_editor_history_state(state: State<AppState>) -> EditorHistoryState {
+async fn get_editor_history_state(app: tauri::AppHandle) -> EditorHistoryState {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state: State<AppState> = app.state();
+        editor_history_snapshot(state)
+    }).await.unwrap_or(EditorHistoryState { can_undo: false, can_redo: false, undo: Vec::new(), redo: Vec::new() })
+}
+
+fn editor_history_snapshot(state: State<AppState>) -> EditorHistoryState {
+    let _mutation = state.20.lock().unwrap();
     let Some(session) = state.10.lock().unwrap().clone() else {
         return EditorHistoryState {
             can_undo: false,
@@ -432,9 +520,14 @@ fn restore_editor_history(
     app: &tauri::AppHandle,
     state: &State<AppState>,
 ) -> OpResult<EditorEditResult> {
+    let _mutation = state.20.lock().unwrap();
     let current = match state.10.lock().unwrap().clone() {
         Some(session) => session,
         None => return OpResult::err("no editor project is open"),
+    };
+    let revision = match current.edit_revision.next() {
+        Ok(revision) => revision,
+        Err(error) => return OpResult::err(error),
     };
     let mut history = state.12.lock().unwrap();
     history.ensure_project(&current.output_path);
@@ -476,33 +569,56 @@ fn restore_editor_history(
         can_undo: !history.undo.is_empty(),
         can_redo: !history.redo.is_empty(),
     };
-    *state.10.lock().unwrap() = Some(make_editor_session(app, output_path, target.project));
+    *state.10.lock().unwrap() = Some(make_revised_editor_session(app, output_path, target.project, revision));
     OpResult::ok(result)
 }
 
 #[tauri::command]
-fn undo_editor_edit(app: tauri::AppHandle, state: State<AppState>) -> OpResult<EditorEditResult> {
-    restore_editor_history(true, &app, &state)
+async fn undo_editor_edit(app: tauri::AppHandle) -> OpResult<EditorEditResult> {
+    editor_restore_history_task(app, true, None).await
 }
 
 #[tauri::command]
-fn redo_editor_edit(app: tauri::AppHandle, state: State<AppState>) -> OpResult<EditorEditResult> {
-    restore_editor_history(false, &app, &state)
+async fn redo_editor_edit(app: tauri::AppHandle) -> OpResult<EditorEditResult> {
+    editor_restore_history_task(app, false, None).await
+}
+
+async fn editor_restore_history_task(app: tauri::AppHandle, undo: bool, steps: Option<usize>) -> OpResult<EditorEditResult> {
+    match tauri::async_runtime::spawn_blocking(move || {
+        let state: State<AppState> = app.state();
+        if let Some(steps) = steps { restore_editor_history_steps_blocking(undo, steps, app.clone(), state) }
+        else { restore_editor_history(undo, &app, &state) }
+    }).await {
+        Ok(result) => result,
+        Err(_) => OpResult::err("history restoration failed; reopen the project before retrying"),
+    }
 }
 
 #[tauri::command]
-fn restore_editor_history_steps(
+async fn restore_editor_history_steps(undo: bool, steps: usize, app: tauri::AppHandle) -> OpResult<EditorEditResult> {
+    editor_restore_history_task(app, undo, Some(steps)).await
+}
+
+fn restore_editor_history_steps_blocking(
     undo: bool,
     steps: usize,
     app: tauri::AppHandle,
     state: State<AppState>,
 ) -> OpResult<EditorEditResult> {
+    let _mutation = state.20.lock().unwrap();
+    restore_editor_history_steps_locked(undo,steps,app,&state)
+}
+fn restore_editor_history_steps_locked(undo:bool,steps:usize,app:tauri::AppHandle,state:&AppState)->OpResult<EditorEditResult> {
     if steps == 0 || steps > MAX_EDITOR_HISTORY {
         return OpResult::err("invalid history restore point");
     }
     let current = match state.10.lock().unwrap().clone() {
         Some(session) => session,
         None => return OpResult::err("no editor project is open"),
+    };
+    let revision = match current.edit_revision.next() {
+        Ok(revision) => revision,
+        Err(error) => return OpResult::err(error),
     };
     let mut history_guard = state.12.lock().unwrap();
     history_guard.ensure_project(&current.output_path);
@@ -520,6 +636,6 @@ fn restore_editor_history_steps(
         can_redo: !candidate.redo.is_empty(),
     };
     *history_guard = candidate;
-    *state.10.lock().unwrap() = Some(make_editor_session(&app, output_path, project));
+    *state.10.lock().unwrap() = Some(make_revised_editor_session(&app, output_path, project, revision));
     OpResult::ok(result)
 }

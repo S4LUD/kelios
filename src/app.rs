@@ -10,7 +10,7 @@ use kelios_project::{
 use lucide_dioxus::{
     AppWindow, ArrowLeft, ArrowUpRight, AudioLines, BrushCleaning, Camera, CameraOff, Captions,
     Check, ChevronDown, ChevronUp, Circle, CircleGauge, Clapperboard, Clock3, Copy as CopyIcon,
-    Ellipsis, FastForward, Highlighter, Image, Maximize2, Mic, MicOff, Minimize2, Minus, Monitor,
+    Ellipsis, FastForward, Highlighter, Image, Maximize2, Mic, MicOff, Minimize2, Minus, Monitor, MoveUp,
     PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pause, Pencil, Play, Plus,
     RectangleHorizontal, RectangleVertical, Redo2, RefreshCw, Rewind, Scan, Scissors, Settings,
     Sparkles, Square, StickyNote, Trash, Undo2, Volume2, VolumeX, X,

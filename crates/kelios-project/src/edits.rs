@@ -1,6 +1,18 @@
 use super::*;
 
 impl ProjectManifest {
+    /// Applies an ordered group as one all-or-nothing in-memory transaction.
+    /// Native callers must bound input and persist/publish only the final result.
+    pub fn apply_edits(&mut self, operations: &[EditOperation]) -> Result<(), ProjectEditError> {
+        if operations.is_empty() { return Ok(()); }
+        if operations.len() == 1 { return self.apply_edit(operations[0].clone()); }
+        let mut candidate = self.clone();
+        for operation in operations {
+            candidate.apply_edit(operation.clone())?;
+        }
+        *self = candidate;
+        Ok(())
+    }
     /// Applies one non-destructive edit transactionally. The manifest is only
     /// replaced after the complete result passes project validation.
     pub fn apply_edit(&mut self, operation: EditOperation) -> Result<(), ProjectEditError> {
@@ -174,6 +186,31 @@ impl ProjectManifest {
 
     fn apply_edit_unchecked(&mut self, operation: EditOperation) -> Result<(), ProjectEditError> {
         match operation {
+            EditOperation::SetZoomOverride { zoom } => {
+                if let Some(existing)=self.zoom_overrides.iter_mut().find(|v|v.id==zoom.id) { *existing=zoom; }
+                else { self.zoom_overrides.push(zoom); }
+                self.zoom_overrides.sort_by_key(|v|v.start_ticks);
+            }
+            EditOperation::RemoveZoomOverride { id } => {
+                let index=self.zoom_overrides.iter().position(|v|v.id==id).ok_or(ProjectEditError::AdjustmentNotSupported)?;
+                self.zoom_overrides.remove(index);
+            }
+            EditOperation::PatchCameraLayout { clip_id, mask, composition } => {
+                let (track,index)=self.clip_position(&clip_id)?;
+                if self.tracks[track].kind!=TrackKind::Camera || (mask.is_none() && composition.is_none()) { return Err(ProjectEditError::AdjustmentNotSupported); }
+                let visual=&mut self.tracks[track].clips[index].visual;
+                if let Some(mask)=mask { visual.mask=mask; }
+                if let Some(composition)=composition { visual.composition=Some(composition); }
+            }
+            EditOperation::SetDrawingDocument { asset_id, document } => {
+                if !self.assets.iter().any(|a|a.id==asset_id && a.kind==AssetKind::Annotations) { return Err(ProjectEditError::AdjustmentNotSupported); }
+                if let Some(existing)=self.drawing_documents.iter_mut().find(|v|v.asset_id==asset_id) { existing.document=document; }
+                else { self.drawing_documents.push(DrawingDocumentOverride {asset_id,document}); }
+            }
+            EditOperation::ResetDrawingDocument { asset_id } => {
+                let index=self.drawing_documents.iter().position(|v|v.asset_id==asset_id).ok_or(ProjectEditError::AdjustmentNotSupported)?;
+                self.drawing_documents.remove(index);
+            }
             EditOperation::SetTrackSpeed {
                 track_id,
                 speed_milli,

@@ -135,45 +135,49 @@ fn run_capture_inner(request: &CamRequest, slot: CamSlot, stop: &AtomicBool) -> 
         // USB drivers, so both paths share this single reader.)
         let reader: IMFSourceReader = processing_reader(&source).context("source reader failed")?;
 
-        // Phase 1: conversion-free raw path (RGB32, else YUY2), unless
-        // the caller forces the decoder path for testing.
+        // Compare frame rates across raw AND compressed modes. A slow raw
+        // mode must not mask a faster MJPEG mode offered by the same camera.
         let cands = collect_candidates(&reader)?;
-        let direct = if request.prefer_encoded {
-            None
+        let selected = if request.prefer_encoded {
+            let encoded = cands
+                .iter()
+                .copied()
+                .filter(|c| !c.direct)
+                .collect::<Vec<_>>();
+            pick_best(&encoded, false).or_else(|| pick_best(&cands, true))
         } else {
-            pick_best(&cands, true)
-        };
-        if let Some(direct) = direct {
+            pick_best(&cands, false)
+        }
+        .context("camera offers no usable format (RGB32/YUY2/MJPEG/H264)")?;
+        if selected.direct {
             reader
                 .SetCurrentMediaType(
                     FIRST_VIDEO,
                     None,
-                    &native_media_type(&reader, direct.index)?,
+                    &native_media_type(&reader, selected.index)?,
                 )
                 .context("failed to set camera format")?;
             info!(
                 "camera: direct {} path",
-                if direct.kind_rank == 0 {
+                if selected.kind_rank == 0 {
                     "rgb32"
                 } else {
                     "yuy2"
                 }
             );
-        } else if let Some(enc) = pick_best(&cands, false) {
+        } else {
             // Phase 2: decoder path — the processing reader converts to
             // RGB32 transparently (still native Windows components).
             info!("camera: decoder-assisted path (inbox MFT)");
-            let req = rgb_request(&enc)?;
+            let req = rgb_request(&selected)?;
             reader
                 .SetCurrentMediaType(FIRST_VIDEO, None, &req)
                 .context("decoder-assisted format failed")?;
-        } else {
-            bail!("camera offers no usable format (RGB32/YUY2/MJPEG/H264)");
         }
         reader
             .SetStreamSelection(FIRST_VIDEO, true)
             .context("failed to select video stream")?;
-        let actual = current_format(&reader)?;
+        let mut actual = current_format(&reader)?;
         info!(
             "camera live: {} {}x{} ({})",
             picked.name,
@@ -190,54 +194,85 @@ fn run_capture_inner(request: &CamRequest, slot: CamSlot, stop: &AtomicBool) -> 
         let dst_h = request.target_height.max(36);
         let mut failures = 0u32;
         let mut reads: u64 = 0;
-        let mut pushed: u64 = 0;
-        while !stop.load(Ordering::Relaxed) {
-            let mut flags = 0u32;
-            let mut sample: Option<IMFSample> = None;
-            if reader
-                .ReadSample(
-                    FIRST_VIDEO,
-                    0,
-                    None,
-                    Some(&mut flags),
-                    None,
-                    Some(&mut sample as *mut Option<IMFSample>),
-                )
-                .is_err()
-            {
-                failures += 1;
-                if failures > 20 {
-                    bail!("camera stopped responding");
+        // ReadSample must keep draining the driver even if CPU conversion is
+        // slower under recording load. One replaceable raw slot, no FIFO.
+        let pending = Mutex::new(None::<(Vec<u8>, (NativeFormat, u32, u32, i32), u64)>);
+        let conversion_done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let pending_ref = &pending;
+            let done_ref = &conversion_done;
+            let converter = std::thread::Builder::new()
+                .name("kelios-cam-convert".into())
+                .spawn_scoped(scope, move || {
+                    let mut pushed = 0u64;
+                    while !done_ref.load(Ordering::Acquire) && !stop.load(Ordering::Acquire) {
+                        let sample = pending_ref.lock().unwrap().take();
+                        if let Some((bytes, format, sequence)) = sample {
+                            if let Some(frame) =
+                                decode_frame(&bytes, format, dst_w, dst_h, request.mirror, sequence)
+                            {
+                                *slot.lock().unwrap() = Some(frame);
+                                pushed += 1;
+                            }
+                        } else {
+                            std::thread::sleep(std::time::Duration::from_millis(2));
+                        }
+                    }
+                    pushed
+                })
+                .context("could not start camera conversion worker")?;
+            let result = (|| -> Result<()> {
+                while !stop.load(Ordering::Relaxed) {
+                    let mut flags = 0u32;
+                    let mut sample: Option<IMFSample> = None;
+                    if reader
+                        .ReadSample(
+                            FIRST_VIDEO,
+                            0,
+                            None,
+                            Some(&mut flags),
+                            None,
+                            Some(&mut sample as *mut Option<IMFSample>),
+                        )
+                        .is_err()
+                    {
+                        failures += 1;
+                        if failures > 20 {
+                            bail!("camera stopped responding");
+                        }
+                        continue;
+                    }
+                    failures = 0;
+                    reads += 1;
+                    if flags & TYPE_CHANGED != 0 {
+                        // Update the format used by future samples, not stale stride.
+                        actual = current_format(&reader)?;
+                        continue;
+                    }
+                    let Some(sample) = sample else { continue };
+                    let buffer = match sample.ConvertToContiguousBuffer() {
+                        Ok(b) => b,
+                        Err(_) => continue,
+                    };
+                    let mut ptr: *mut u8 = std::ptr::null_mut();
+                    let mut current = 0u32;
+                    if buffer.Lock(&mut ptr, None, Some(&mut current)).is_err() {
+                        continue;
+                    }
+                    let bytes = std::slice::from_raw_parts(ptr, current as usize);
+                    let bytes = bytes.to_vec();
+                    buffer.Unlock().ok();
+                    *pending.lock().unwrap() = Some((bytes, actual, reads));
                 }
-                continue;
-            }
-            failures = 0;
-            reads += 1;
-            if flags & TYPE_CHANGED != 0 {
-                // Camera renegotiated mid-stream; re-read the actual type
-                // next pass instead of decoding stale bytes.
-                continue;
-            }
-            let Some(sample) = sample else { continue };
-            let buffer = match sample.ConvertToContiguousBuffer() {
-                Ok(b) => b,
-                Err(_) => continue,
-            };
-            let mut ptr: *mut u8 = std::ptr::null_mut();
-            let mut current = 0u32;
-            if buffer.Lock(&mut ptr, None, Some(&mut current)).is_err() {
-                continue;
-            }
-            let bytes = std::slice::from_raw_parts(ptr, current as usize);
-            let frame = decode_frame(bytes, actual, dst_w, dst_h, request.mirror, pushed + 1);
-            buffer.Unlock().ok();
-            if let Some(frame) = frame {
-                pushed += 1;
-                *slot.lock().unwrap() = Some(frame);
-            }
-        }
-        info!("camera stopped: {reads} samples read, {pushed} frames pushed");
-        Ok(())
+                Ok(())
+            })();
+            conversion_done.store(true, Ordering::Release);
+            let pushed = converter
+                .join()
+                .map_err(|_| anyhow::anyhow!("camera converter panicked"))?;
+            info!("camera stopped: {reads} samples read, {pushed} frames pushed");
+            result
+        })
     }
 }
 

@@ -470,8 +470,11 @@ fn set_recording_live_preview(
 
 #[tauri::command]
 fn open_recording(path: String, app: tauri::AppHandle) -> OpResult<()> {
+    let state: State<AppState> = app.state();
+    let _mutation = state.20.lock().unwrap();
     let requested_path = std::path::PathBuf::from(path);
     let media_path = if requested_path.is_dir() {
+        if let Err(error) = recover_editor_transactions(&app, &requested_path) { return OpResult::err(error); }
         let (project_root, manifest) = match read_editor_project(&requested_path) {
             Ok(project) => project,
             Err(error) => return OpResult::err(error),

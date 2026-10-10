@@ -28,6 +28,7 @@ fn configure_main_workspace(
         .is_maximized()
         .map_err(|error| format!("could not read window state: {error}"))?;
     let state: State<AppState> = app.state();
+    if !editor { invalidate_editor_proposals(&state); }
     let (was_editor, compact_size, compact_position) = {
         let workspace = state.18.lock().unwrap();
         (
@@ -105,6 +106,7 @@ fn configure_main_workspace(
     set_main_window_frame(&window, editor);
     let mut workspace = state.18.lock().unwrap();
     workspace.editor_active = editor;
+    if !editor {state.24.lock().unwrap().invalidate();}
     workspace.recorder_size = if editor { saved_size } else { None };
     workspace.recorder_position = if editor { saved_position } else { None };
     Ok(())
