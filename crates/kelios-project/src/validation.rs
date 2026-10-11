@@ -2,6 +2,9 @@ use super::*;
 
 impl ProjectManifest {
     pub fn validate(&self) -> Result<(), ProjectValidationError> {
+        if !(MIN_CURSOR_SIZE_PERCENT..=MAX_CURSOR_SIZE_PERCENT).contains(&self.cursor_size_percent) {
+            return Err(ProjectValidationError::InvalidCursorSize);
+        }
         if self.schema_version != CURRENT_SCHEMA_VERSION {
             return Err(ProjectValidationError::UnsupportedSchemaVersion(
                 self.schema_version,
@@ -301,6 +304,7 @@ impl ProjectManifest {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjectValidationError {
+    InvalidCursorSize,
     UnsupportedSchemaVersion(u32),
     EmptyProjectId,
     InvalidTimebase,
@@ -332,6 +336,7 @@ pub enum ProjectValidationError {
 impl std::fmt::Display for ProjectValidationError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::InvalidCursorSize => formatter.write_str("cursor size must be between 50 and 200 percent"),
             Self::UnsupportedSchemaVersion(version) => {
                 write!(formatter, "unsupported project schema version {version}")
             }

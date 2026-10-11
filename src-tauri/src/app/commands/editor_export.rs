@@ -116,6 +116,7 @@ async fn start_editor_export(
     {
         destination.set_extension("mp4");
     }
+    if let Err(error) = protect_active_recording_path(&destination) { return Ok(OpResult::err(error)); }
     let cancel = Arc::new(AtomicBool::new(false));
     let progress_milli = Arc::new(AtomicU64::new(0));
     let outcome = Arc::new(Mutex::new(None));

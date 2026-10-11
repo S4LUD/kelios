@@ -79,6 +79,8 @@ fn import_editor_assets_blocking(
     requested_kind: &str,
     files: &[std::path::PathBuf],
 ) -> Result<ProjectManifest, String> {
+    protect_active_recording_path(output_path)?;
+    for source in files { protect_active_recording_path(source)?; }
     let asset_root = editor_asset_root(output_path);
     let import_dir = editor_import_directory(output_path);
     std::fs::create_dir_all(&import_dir)

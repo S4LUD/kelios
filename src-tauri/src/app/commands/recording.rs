@@ -31,6 +31,9 @@ fn start_recording(
     if guard.is_some() {
         return OpResult::err("already recording");
     }
+    if RECORDING_STORAGE.lock().unwrap().is_some() {
+        return OpResult::err("The previous recording is still saving.");
+    }
     if let Some(requested_camera) = camera_device.filter(|value| !value.is_empty()) {
         let generation = state.4.fetch_add(1, Ordering::AcqRel) + 1;
         let _transition = state.5.lock().unwrap();
@@ -178,6 +181,8 @@ fn start_recording(
         format,
         separate_media,
         live_preview,
+        cursor_size_percent: read_preferences(&app).cursor_size_percent.clamp(
+            kelios_project::MIN_CURSOR_SIZE_PERCENT, kelios_project::MAX_CURSOR_SIZE_PERCENT),
         auto_zoom: kelios_project::AutoZoomSettings {
             enabled: auto_zoom_enabled,
             intensity: auto_zoom_intensity,
@@ -206,6 +211,13 @@ fn start_recording(
             ToggleSource::Hotkeys
         },
     };
+    let protected_path = if config.separate_media {
+        out_dir.join(&recording_name)
+    } else { out_dir.join(format!("{recording_name}.mp4")) };
+    let mut protection = match reserve_recording_storage(protected_path, config.separate_media) {
+        Ok(protection) => protection,
+        Err(error) => return OpResult::err(error),
+    };
     // The recorder publishes a level from its own microphone stream. Pause
     // the idle preview meter so the same endpoint is never opened twice.
     state.2.lock().unwrap().pause();
@@ -220,6 +232,7 @@ fn start_recording(
     }
     match start(config) {
         Ok(handle) => {
+            protection.release_on_drop = false;
             let effective_fps = handle.fps;
             *guard = Some(handle);
             *state.16.lock().unwrap() = Some(preview_target_bounds);
@@ -267,6 +280,7 @@ fn stop_recording(app: tauri::AppHandle, state: State<AppState>) -> OpResult<Don
         let _ = overlay.hide();
     }
     let handle = state.0.lock().unwrap().take();
+    let _storage = handle.as_ref().and_then(|_| finish_recording_storage());
     let result = match handle {
         Some(handle) => match handle.stop() {
             Ok(output) => OpResult::ok(DoneInfo {
@@ -313,13 +327,15 @@ fn stop_recording(app: tauri::AppHandle, state: State<AppState>) -> OpResult<Don
             }
         }
         *state.9.lock().unwrap() = Some(info.clone());
-        let editor_session = make_editor_session(
-            &app,
-            std::path::PathBuf::from(&info.output_path),
-            info.project.clone(),
-        );
-        state.12.lock().unwrap().reset(&editor_session.output_path);
-        *state.10.lock().unwrap() = Some(editor_session);
+        let preserve_editor = cfg!(debug_assertions)
+            && state.18.lock().unwrap().editor_active
+            && state.10.lock().unwrap().is_some();
+        if !preserve_editor {
+            let editor_session = make_editor_session(
+                &app, std::path::PathBuf::from(&info.output_path), info.project.clone());
+            state.12.lock().unwrap().reset(&editor_session.output_path);
+            *state.10.lock().unwrap() = Some(editor_session);
+        }
         notify_recording_complete(&app, &state, info);
     }
     result
@@ -336,6 +352,7 @@ fn delete_recording(app: tauri::AppHandle, state: State<AppState>) -> OpResult<(
     }
 
     let handle = state.0.lock().unwrap().take();
+    let _storage = handle.as_ref().and_then(|_| finish_recording_storage());
     let result = match handle {
         Some(handle) => match handle.stop() {
             Ok(output) => remove_discarded_recording(&app, &output.output_path),

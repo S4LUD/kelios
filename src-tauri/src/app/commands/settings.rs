@@ -6,6 +6,7 @@ struct AppPreferences {
     fps: String,
     separate_media: bool,
     live_preview: bool,
+    cursor_size_percent: u16,
     auto_zoom_enabled: bool,
     auto_zoom_intensity: String,
     auto_zoom_motion: String,
@@ -38,6 +39,7 @@ impl Default for AppPreferences {
             fps: String::from("auto"),
             separate_media: true,
             live_preview: false,
+            cursor_size_percent: kelios_project::default_cursor_size_percent(),
             auto_zoom_enabled: true,
             auto_zoom_intensity: String::from("balanced"),
             auto_zoom_motion: String::from("smooth"),
@@ -71,7 +73,10 @@ fn preferences_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String
         .map_err(|error| format!("could not resolve the settings directory: {error}"))
 }
 
+static PREFERENCES_IO_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn read_preferences(app: &tauri::AppHandle) -> AppPreferences {
+    let _guard = PREFERENCES_IO_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let Ok(path) = preferences_path(app) else {
         return AppPreferences::default();
     };
@@ -82,6 +87,9 @@ fn read_preferences(app: &tauri::AppHandle) -> AppPreferences {
 }
 
 fn validate_preferences(mut preferences: AppPreferences) -> Result<AppPreferences, String> {
+    if !(kelios_project::MIN_CURSOR_SIZE_PERCENT..=kelios_project::MAX_CURSOR_SIZE_PERCENT).contains(&preferences.cursor_size_percent) {
+        return Err("Cursor size must be between 50% and 200%.".into());
+    }
     if !matches!(preferences.theme.as_str(), "system" | "light" | "dark") {
         return Err(String::from("invalid appearance theme"));
     }
@@ -136,6 +144,21 @@ mod camera_preference_tests {
     use super::*;
 
     #[test]
+    fn cursor_preferences_default_and_reject_invalid_sizes() {
+        let defaults: AppPreferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.cursor_size_percent, 100);
+        for percent in [50, 100, 150, 200] {
+            let preferences = AppPreferences { cursor_size_percent: percent, ..defaults.clone() };
+            let accepted = validate_preferences(preferences).unwrap();
+            let decoded: AppPreferences = serde_json::from_slice(&serde_json::to_vec(&accepted).unwrap()).unwrap();
+            assert_eq!(decoded.cursor_size_percent, percent);
+        }
+        for percent in [0, 49, 201, u16::MAX] {
+            assert!(validate_preferences(AppPreferences { cursor_size_percent: percent, ..defaults.clone() }).is_err());
+        }
+    }
+
+    #[test]
     fn parses_strict_camera_background_colors() {
         assert_eq!(parse_camera_color("#4d4291"), Some([77, 66, 145]));
         assert_eq!(parse_camera_color("4d4291"), None);
@@ -145,6 +168,7 @@ mod camera_preference_tests {
 }
 
 fn write_preferences(app: &tauri::AppHandle, preferences: &AppPreferences) -> Result<(), String> {
+    let _guard = PREFERENCES_IO_LOCK.lock().map_err(|_| "Settings storage is unavailable.".to_owned())?;
     let path = preferences_path(app)?;
     let parent = path.parent().ok_or_else(|| String::from("invalid settings path"))?;
     std::fs::create_dir_all(parent)

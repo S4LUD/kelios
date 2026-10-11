@@ -11,7 +11,15 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 15;
+pub const CURRENT_SCHEMA_VERSION: u32 = 16;
+pub const MIN_CURSOR_SIZE_PERCENT: u16 = 50;
+pub const MAX_CURSOR_SIZE_PERCENT: u16 = 200;
+pub const fn default_cursor_size_percent() -> u16 {
+    100
+}
+pub fn cursor_size_scale(percent: u16) -> f64 {
+    f64::from(percent.clamp(MIN_CURSOR_SIZE_PERCENT, MAX_CURSOR_SIZE_PERCENT)) / 100.0
+}
 pub const TIMELINE_TICKS_PER_SECOND: u32 = 1_000_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +70,9 @@ pub struct ProjectManifest {
     /// vector edges remain sharp at every zoom level.
     #[serde(default)]
     pub pointer_overlay: bool,
+    /// Recorded style preference; independent of global settings after saving.
+    #[serde(default = "default_cursor_size_percent")]
+    pub cursor_size_percent: u16,
     /// Compatibility marker for early Auto-Zoom recordings where the cursor
     /// was accidentally written into the otherwise clean screen track.
     #[serde(default)]
@@ -692,6 +703,7 @@ impl ProjectManifest {
             zoom_overrides: Vec::new(),
             drawing_documents: Vec::new(),
             pointer_overlay: false,
+            cursor_size_percent: default_cursor_size_percent(),
             baked_cursor: false,
         }
     }

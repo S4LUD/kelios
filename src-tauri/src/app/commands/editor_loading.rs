@@ -397,6 +397,10 @@ fn list_editor_recordings_blocking(app: &tauri::AppHandle) -> OpResult<Vec<Edito
         if !path.starts_with(&canonical_root) {
             continue;
         }
+        if protect_active_recording_path(&path).is_err() {
+            recordings.push(unavailable_recording_entry(&path, "Recording in progress"));
+            continue;
+        }
         if path.is_dir() && path.join("project.json").is_file() {
             let (project_root, project) = match recover_editor_transactions(app, &path)
                 .and_then(|_| read_editor_project(&path)) {
@@ -604,6 +608,7 @@ fn open_editor_recording_blocking(
         }
         Err(error) => return OpResult::err(format!("recording is unavailable: {error}")),
     };
+    if let Err(error) = protect_active_recording_path(&selected) { return OpResult::err(error); }
     let loaded = if selected.is_dir() {
         recover_editor_transactions(&app, &selected).and_then(|_| read_editor_project(&selected))
     } else if selected

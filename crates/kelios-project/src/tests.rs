@@ -1540,3 +1540,24 @@ fn manual_caption_rejects_overlapping_times_without_mutating_project() {
     );
     assert_eq!(project, original);
 }
+#[test]
+fn cursor_size_defaults_migrates_and_roundtrips_without_losing_recording_data() {
+    let mut project = ProjectManifest::new("cursor", 10.0, 30);
+    project.add_recording_track(TrackKind::Screen, "screen.mp4");
+    let mut legacy = serde_json::to_value(&project).unwrap();
+    legacy["schema_version"] = serde_json::json!(15);
+    legacy.as_object_mut().unwrap().remove("cursor_size_percent");
+    let migrated = decode_manifest(&serde_json::to_vec(&legacy).unwrap(), "cursor").unwrap();
+    assert_eq!(migrated, project);
+    for percent in [50, 100, 150, 200] {
+        project.cursor_size_percent = percent;
+        assert_eq!(decode_manifest(&encode_manifest(&project).unwrap(), "cursor").unwrap(), project);
+    }
+    for percent in [0, 49, 201, u16::MAX] {
+        project.cursor_size_percent = percent;
+        assert!(project.validate().is_err());
+    }
+    assert_eq!(cursor_size_scale(50), 0.5);
+    assert_eq!(cursor_size_scale(100), 1.0);
+    assert_eq!(cursor_size_scale(200), 2.0);
+}

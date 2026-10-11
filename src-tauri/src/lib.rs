@@ -68,6 +68,7 @@ include!("app/commands/ai_edit_approval.rs");
 include!("app/commands/ai_markdown.rs");
 include!("app/commands/editor_transaction_tests.rs");
 include!("app/commands/recording.rs");
+include!("app/support/recording_access.rs");
 include!("app/commands/editor_loading.rs");
 include!("app/commands/project_recovery.rs");
 include!("app/commands/editor_mutation.rs");
@@ -254,6 +255,7 @@ pub fn run() {
             get_countdown_state,
             get_preferences,
             get_dev_recording_visibility,
+            authorize_dev_project_browsing,
             set_dev_recording_visibility,
             save_preferences,
             take_completed_recording,

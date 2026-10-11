@@ -101,7 +101,7 @@ fn ai_editor_guard(
 ) -> Result<(), String> {
     if cancel.load(Ordering::Acquire)
         || !state.18.lock().unwrap().editor_active
-        || state.0.lock().unwrap().is_some()
+        || recording_blocks_editor_actions(&state)
     {
         return Err("AI request canceled or editor unavailable".into());
     }
@@ -254,7 +254,7 @@ fn ai_editor_guard_without_config(
     state: &AppState,
     revision: &EditorRevision,
 ) -> Result<(), String> {
-    if !state.18.lock().unwrap().editor_active || state.0.lock().unwrap().is_some() {
+    if !state.18.lock().unwrap().editor_active || recording_blocks_editor_actions(&state) {
         return Err("Stop recording and open the editor first.".into());
     }
     revision.require_current(

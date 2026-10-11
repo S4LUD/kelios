@@ -1,5 +1,13 @@
-use super::preferences::{PreferenceSignals, persist_preferences};
+use super::preferences::{PreferenceSignals, flush_preferences};
 use super::*;
+
+static SETTINGS_CURSOR_PREVIEWS: [(&str, Asset); 5] = [
+    ("Arrow", asset!("/assets/cursors/mouse-pointer-2.svg")),
+    ("Hand", asset!("/assets/cursors/pointer.svg")),
+    ("Grab", asset!("/assets/cursors/hand-grab.svg")),
+    ("Text", asset!("/assets/cursors/text-cursor.svg")),
+    ("Draw", asset!("/assets/cursors/pencil.svg")),
+];
 
 #[component]
 pub(super) fn SettingsScreen(
@@ -16,7 +24,6 @@ pub(super) fn SettingsScreen(
     system_level: Signal<f32>,
 ) -> Element {
     let mut workspace = workspace;
-    let saved = use_signal(String::new);
     let theme = preferences.theme;
     let mut countdown = preferences.countdown_seconds;
     let notifications = preferences.notifications;
@@ -25,6 +32,7 @@ pub(super) fn SettingsScreen(
     let camera_size = preferences.camera_size_index;
     let mut separate_media = preferences.separate_media;
     let auto_zoom = preferences.auto_zoom_enabled;
+    let mut cursor_size = preferences.cursor_size_percent;
     use_effect(move || apply_theme_preference(&theme.read(), true));
     use_effect(move || {
         if auto_zoom() && !separate_media() {
@@ -59,7 +67,9 @@ pub(super) fn SettingsScreen(
                         class: "app-back-button",
                         aria_label: "Back to recorder",
                         title: "Back to recorder",
+                        disabled: busy() || camera_background_busy(),
                         onclick: move |_| async move {
+                            if !flush_preferences(preferences).await { return; }
                             let args = serde_wasm_bindgen::to_value(&WorkspaceArgs {
                                 editor: false,
                                 reduced_motion: prefers_reduced_motion(),
@@ -84,14 +94,13 @@ pub(super) fn SettingsScreen(
                     h1 { "Settings" }
                 }
                 div { class: "settings-save-area",
-                    if !saved.read().is_empty() {
-                        span { class: "settings-saved", "{saved}" }
-                    }
-                    button {
-                        class: "app-primary-action",
-                        disabled: busy() || recording,
-                        onclick: move |_| persist_preferences(preferences, saved, error),
-                        "Save settings"
+                    if !preferences.autosave_status.read().is_empty() {
+                        span { class: if preferences.autosave_status.read().as_str() == "error" { "settings-autosave-error" } else { "settings-saved" }, role: "status",
+                            title: preferences.autosave_error.read().clone(),
+                            {match preferences.autosave_status.read().as_str() {
+                                "saving" => "Saving…", "error" => "Couldn't save settings", _ => "Saved",
+                            }}
+                        }
                     }
                 }
             }
@@ -102,6 +111,38 @@ pub(super) fn SettingsScreen(
               }
               section { class: "settings-panel",
                 div { class: "panel-heading", h3 { "Recording defaults" } p { "Output and monitoring defaults for new sessions" } }
+                div { class: "format-row cursor-size-setting",
+                    div { class: "setting-copy",
+                        span { class: "format-label", "Cursor size" }
+                        span { class: "setting-note", "Styled cursor for new recordings" }
+                    }
+                    div { class: "volume-control",
+                        SettingsSlider {
+                            class: "volume-slider", aria_label: "Cursor size",
+                            aria_value_text: format!("{} percent", cursor_size()),
+                            min: f64::from(kelios_project::MIN_CURSOR_SIZE_PERCENT),
+                            max: f64::from(kelios_project::MAX_CURSOR_SIZE_PERCENT),
+                            step: 5.0, value: f64::from(cursor_size()),
+                            disabled: busy() || recording,
+                            oninput: move |value: f64| cursor_size.set(value.round() as u16),
+                            oncommit: move |_value: f64| {},
+                        }
+                        output { class: "volume-value", "{cursor_size}%" }
+                    }
+                    div { class: "cursor-size-preview", aria_label: "Cursor previews",
+                        for (label, source) in SETTINGS_CURSOR_PREVIEWS.iter() {
+                            figure { class: "cursor-size-preview-item", key: "{label}",
+                                div { class: "cursor-size-preview-shape",
+                                    img {
+                                        src: *source, alt: format!("{label} cursor"), draggable: "false",
+                                        style: format!("width: {0}px; height: {0}px;", 32.0 * kelios_project::cursor_size_scale(cursor_size())),
+                                    }
+                                }
+                                figcaption { "{label}" }
+                            }
+                        }
+                    }
+                }
                 ChoiceRow { label: "Output format", values: vec![("mp4", "MP4"), ("mkv", "MKV")], selected: preferences.format, disabled: busy() || recording }
                 ChoiceRow { label: "Frame rate", values: vec![("auto", "Auto"), ("24", "24"), ("30", "30"), ("60", "60")], selected: preferences.fps, disabled: busy() || recording }
                 ToggleRow { label: "Save separate media tracks", note: if *preferences.auto_zoom_enabled.read() { "Required while Auto-Zoom is enabled." } else { "Recommended for editing screen, camera, and audio independently." }, value: preferences.separate_media, disabled: busy() || recording || *preferences.auto_zoom_enabled.read() }

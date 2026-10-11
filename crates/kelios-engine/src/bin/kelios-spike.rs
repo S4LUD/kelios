@@ -93,6 +93,7 @@ fn main() -> anyhow::Result<()> {
         format,
         separate_media: false,
         live_preview: false,
+        cursor_size_percent: kelios_project::default_cursor_size_percent(),
         auto_zoom: kelios_project::AutoZoomSettings {
             enabled: false,
             ..Default::default()

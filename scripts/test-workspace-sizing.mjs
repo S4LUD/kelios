@@ -17,3 +17,18 @@ const app=read('../src/app.rs');
 assert(app.includes('"set_main_workspace"'),'initial/hot-reloaded UI must reconcile native bounds');
 assert(app.includes('if latest!=editor'),'late workspace replies must reconcile to the current route');
 console.log('Workspace size guards passed: fixed 500×640 logical compact bounds, editor limits released, hot-reload reconciliation.');
+// Native debug authority must unlock dev navigation without granting release
+// overrides or exposing files currently being written by the capture engine.
+assert(app.includes('DevRecordingAccessLoader { access: dev_recording_access }'));
+assert(app.includes('recording && !dev_recording_access()'));
+const access=read('../src-tauri/src/app/support/recording_access.rs');
+assert(access.includes('!cfg!(debug_assertions)'));
+assert(access.includes('normalize_recording_path'));
+assert(access.includes('This recording is still being captured or saved'));
+const recording=read('../src-tauri/src/app/commands/recording.rs');
+assert(recording.includes('reserve_recording_storage'));
+assert.equal(recording.split('finish_recording_storage()').length-1,2,'stop and discard retain output protection through finalization');
+assert(recording.includes('if !preserve_editor'),'finishing a dev recording must not replace an open editor');
+for(const file of ['editor_loading','editor_mutation','editor_export','editor_import'])
+  assert(read('../src-tauri/src/app/commands/'+file+'.rs').includes('protect_active_recording_path'));
+console.log('Dev recording access guards passed: native debug gate, active-output protection, preserved editor and unchanged release restrictions.');

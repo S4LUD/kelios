@@ -308,6 +308,7 @@ body:has(.editor-window) .app-window-actions button.close:hover { color: #e5484d
 .settings-back-area h1 { color: #202844; font-size: 20px; letter-spacing: -.025em; line-height: 1; }
 .settings-save-area { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; }
 .settings-saved { color: #318467; font-size: 11px; }
+.settings-autosave-error { color: var(--danger); font-size: 11px; }
 .settings-page-content { display: flex; min-height: 0; padding: 4px 8px 16px 18px; overflow-y: auto; flex: 1; flex-direction: column; gap: 12px; scrollbar-color: rgba(68,78,111,.34) transparent; }
 .settings-page .settings-panel { position: relative; overflow: visible; flex: 0 0 auto; background: rgba(255,255,255,.44); border: 0; border-radius: 13px; box-shadow: 0 7px 20px rgba(22,28,48,.08); }
 .settings-page .settings-panel:has(.custom-picker.open) { z-index: 30; }
@@ -345,6 +346,12 @@ body:has(.editor-window) .app-window-actions button.close:hover { color: #e5484d
 .settings-page .volume-control { flex-basis: auto; }
 .settings-page .volume-value { color: #68718f; font-size: 11px; }
 .settings-page .volume-slider { accent-color: #5279e8; }
+.settings-page .cursor-size-setting { flex-wrap: wrap; }
+.settings-page .cursor-size-preview { display: flex; flex: 0 0 100%; min-width: 0; flex-direction: row; flex-wrap: nowrap; gap: 8px; padding: 10px 8px; border-radius: 12px; background: var(--dropdown-glass-hover); overflow-x: auto; overflow-y: hidden; }
+.settings-page .cursor-size-preview-item { flex: 1 0 64px; margin: 0; min-width: 64px; text-align: center; }
+.settings-page .cursor-size-preview-shape { display: flex; height: 64px; align-items: center; justify-content: center; }
+.settings-page .cursor-size-preview-item figcaption { margin-top: 4px; color: var(--text-soft); font-size: 11px; }
+.settings-page .cursor-size-preview img { display: block; flex: none; pointer-events: none; user-select: none; }
 .settings-page input[type="range"] { accent-color: #5279e8; }
 .settings-page input[type="range"]:disabled { cursor: default; opacity: .38; }
 .settings-page > .error,

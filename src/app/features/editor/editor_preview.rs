@@ -303,6 +303,7 @@ pub(super) fn EditorPreview(
                             apply_editor_pointer_overlay(
                                 project.pointer_overlay,
                                 project.baked_cursor,
+                                project.cursor_size_percent,
                                 interactions,
                                 plan.as_ref(),
                                 ticks_per_second,
@@ -313,6 +314,7 @@ pub(super) fn EditorPreview(
                             apply_editor_pointer_overlay(
                                 false,
                                 project.baked_cursor,
+                                project.cursor_size_percent,
                                 &project.interactions,
                                 None,
                                 ticks_per_second,
@@ -356,6 +358,7 @@ pub(super) fn EditorPreview(
                             apply_editor_pointer_overlay(
                                 active_recording && project.pointer_overlay,
                                 project.baked_cursor,
+                                project.cursor_size_percent,
                                 mapped_interactions,
                                 mapped_plan,
                                 ticks_per_second,
@@ -439,6 +442,7 @@ pub(super) fn EditorPreview(
     });
     let effect_pointer_overlay = project.pointer_overlay;
     let effect_baked_cursor = project.baked_cursor;
+    let effect_cursor_size_percent = project.cursor_size_percent;
     let effect_ticks_per_second = project.timebase.ticks_per_second;
     let effect_recording_active = project.recording_source_time_at(timeline_ticks).is_some();
     use_effect(move || {
@@ -479,6 +483,7 @@ pub(super) fn EditorPreview(
         apply_editor_pointer_overlay(
             effect_recording_active && effect_pointer_overlay,
             effect_baked_cursor,
+            effect_cursor_size_percent,
             mapped_interactions,
             mapped_plan,
             effect_ticks_per_second,

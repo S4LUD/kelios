@@ -209,7 +209,7 @@ fn editor_analysis_guard(
 ) -> Result<EditorSession, String> {
     if cancel.load(Ordering::Acquire)
         || !state.18.lock().unwrap().editor_active
-        || state.0.lock().unwrap().is_some()
+        || recording_blocks_editor_actions(&state)
         || state
             .14
             .lock()

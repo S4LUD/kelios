@@ -26,7 +26,7 @@ fn delete_editor_recording_blocking(
     state: State<AppState>,
 ) -> Result<OpResult<()>, String> {
     let _mutation = state.20.lock().unwrap();
-    if state.0.lock().unwrap().is_some() {
+    if recording_blocks_editor_actions(&state) {
         return Ok(OpResult::err(
             "stop the active recording before deleting saved media",
         ));
@@ -60,6 +60,7 @@ fn delete_editor_recording_blocking(
         }
         Err(error) => return Ok(OpResult::err(format!("recording is unavailable: {error}"))),
     };
+    if let Err(error) = protect_active_recording_path(&selected) { return Ok(OpResult::err(error)); }
     let is_project = selected.is_dir() && read_editor_project(&selected).is_ok();
     let is_recording = selected.is_file()
         && selected
@@ -219,6 +220,7 @@ fn rename_editor_project_blocking(
         return OpResult::err("project path has no parent folder");
     };
     if let Err(error) = recover_editor_transactions(&app, &source) { return OpResult::err(error); }
+    if let Err(error) = protect_active_recording_path(&source) { return OpResult::err(error); }
     let mut project = current.project;
     project.project_id = name.clone();
 
@@ -242,6 +244,7 @@ fn rename_editor_project_blocking(
     if destination.exists() {
         return OpResult::err("another recording or project already uses that name");
     }
+    if let Err(error) = protect_active_recording_path(&destination) { return OpResult::err(error); }
 
     if !source.is_dir() {
         let Some(filename) = destination
@@ -311,6 +314,7 @@ fn persist_editor_project(
     output_path: &std::path::Path,
     project: &ProjectManifest,
 ) -> Result<(), String> {
+    protect_active_recording_path(output_path)?;
     let store = editor_transaction_store(app, output_path)?;
     let _lease = store.lock()?;
     store.recover_locked()?;

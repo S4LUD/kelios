@@ -34,7 +34,7 @@ fn begin_area_selection(
     app: tauri::AppHandle,
     state: State<AppState>,
 ) -> OpResult<u64> {
-    if state.0.lock().unwrap().is_some() {
+    if recording_blocks_editor_actions(&state) {
         return OpResult::err("an area cannot be changed while recording");
     }
 

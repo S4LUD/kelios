@@ -6,7 +6,10 @@ pub(super) fn ProjectsScreen(
     error: Signal<String>,
     transition: Signal<WorkspaceTransition>,
     initial_editor_session: Signal<Option<EditorSessionInfo>>,
+    recording: bool,
 ) -> Element {
+    let mut workspace = workspace;
+    let recording_active = recording;
     let recordings = use_signal(Vec::<EditorRecordingEntry>::new);
     let loading = use_signal(|| true);
     let busy = use_signal(|| false);
@@ -16,6 +19,12 @@ pub(super) fn ProjectsScreen(
     rsx! {
         main { class: "project-picker-window projects-workspace",
             header { class: "projects-workspace-header",
+                if recording {
+                    button { r#type: "button", class: "app-back-button", title: "Back to developer controls", aria_label: "Back to developer controls",
+                        onclick: move |_| workspace.set("dev-controls".into()),
+                        ArrowLeft { size: 18, stroke_width: 2 }
+                    }
+                }
                 h1 { "Projects" }
                 button {
                     aria_label: "Refresh projects", title: "Refresh projects",
@@ -40,7 +49,7 @@ pub(super) fn ProjectsScreen(
                         for recording in recordings.read().iter() {
                             article { class: "project-picker-card", key: "{recording.path}",
                                 button {
-                                    class: "project-picker-open", disabled: busy(),
+                                    class: "project-picker-open", disabled: busy() || recording_active,
                                     aria_label: format!("Open {}", recording.name),
                                     onclick: {
                                         let path = recording.path.clone();
@@ -63,7 +72,7 @@ pub(super) fn ProjectsScreen(
                                     }
                                 }
                                 button {
-                                    class: "project-picker-delete", disabled: busy(),
+                                    class: "project-picker-delete", disabled: busy() || recording_active,
                                     title: format!("Delete {}", recording.name),
                                     aria_label: format!("Delete {}", recording.name),
                                     onclick: {

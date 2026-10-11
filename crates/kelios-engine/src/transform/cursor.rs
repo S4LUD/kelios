@@ -64,6 +64,7 @@ pub fn overlay_cursor(
     zoom_scale: f32,
     pixel_scale: f32,
     kind: CursorKind,
+    size_percent: u16,
 ) {
     let expected = (width * height * 4) as usize;
     if frame.len() != expected || width == 0 || height == 0 {
@@ -72,7 +73,8 @@ pub fn overlay_cursor(
     let Some(sprite) = cursor_sprite(kind) else {
         return;
     };
-    let scale = zoom_scale.clamp(1.0, 4.0) * pixel_scale.clamp(1.0, 4.0);
+    let scale = zoom_scale.clamp(1.0, 4.0) * pixel_scale.clamp(1.0, 4.0)
+        * kelios_project::cursor_size_scale(size_percent) as f32;
     let left = x - sprite.hotspot.0 * scale;
     let top = y - sprite.hotspot.1 * scale;
     let rendered_size = CURSOR_SIZE as f32 * scale;

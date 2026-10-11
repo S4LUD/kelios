@@ -135,6 +135,27 @@ fn get_dev_recording_visibility() -> OpResult<DevVisibilitySnapshot> {
     }
 }
 
+// Native build authority, not the WASM optimization profile. This grants
+// development navigation only; release authority always remains unavailable.
+#[tauri::command]
+fn authorize_dev_project_browsing() -> OpResult<()> {
+    if cfg!(debug_assertions) {
+        OpResult::ok(())
+    } else {
+        OpResult::err("Developer project browsing is unavailable in release builds.")
+    }
+}
+
+#[cfg(test)]
+mod dev_project_browsing_tests {
+    use super::*;
+    #[test]
+    fn project_browsing_permission_depends_on_native_build_mode() {
+        let result = authorize_dev_project_browsing();
+        assert_eq!(result.ok, cfg!(debug_assertions));
+    }
+}
+
 #[tauri::command]
 fn set_dev_recording_visibility(
     id: String,
@@ -149,11 +170,12 @@ fn set_dev_recording_visibility(
     }
     #[cfg(debug_assertions)]
     {
-        // Serialize against capture startup: never change privacy mid-recording.
-        let recording = state.0.lock().unwrap();
-        if recording.is_some() || state.7.load(Ordering::Acquire) != 0 {
+        // Explicit debug controls may change during capture, but never race
+        // startup. Production builds cannot reach this branch.
+        let _recording = state.0.lock().unwrap();
+        if state.7.load(Ordering::Acquire) != 0 {
             return OpResult::err(
-                "Stop recording or the countdown before changing developer controls.",
+                "Wait for the countdown before changing developer controls.",
             );
         }
         let Some(&(_, _, required)) = DEV_CAPTURE_WINDOWS

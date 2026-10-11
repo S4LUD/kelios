@@ -134,6 +134,7 @@ pub struct EngineConfig {
     pub separate_media: bool,
     /// Publish a throttled, downscaled copy for the floating live monitor.
     pub live_preview: bool,
+    pub cursor_size_percent: u16,
     /// Preserve pointer activity and generate a non-destructive zoom plan.
     pub auto_zoom: kelios_project::AutoZoomSettings,
     pub transition_ms: f32,

@@ -70,6 +70,7 @@ pub(super) struct RecordingMenuArgs {
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub(super) struct AppPreferences {
+    pub(super) cursor_size_percent: u16,
     pub(super) theme: String,
     pub(super) format: String,
     pub(super) fps: String,
@@ -107,6 +108,7 @@ impl Default for AppPreferences {
             fps: String::from("auto"),
             separate_media: true,
             live_preview: false,
+            cursor_size_percent: kelios_project::default_cursor_size_percent(),
             auto_zoom_enabled: true,
             auto_zoom_intensity: String::from("balanced"),
             auto_zoom_motion: String::from("smooth"),

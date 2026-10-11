@@ -120,6 +120,7 @@ pub struct EngineHandle {
     pub(super) annotations: AnnotationRuntime,
     pub(super) interactions: Arc<Mutex<Vec<kelios_project::InteractionEvent>>>,
     pub(super) auto_zoom: kelios_project::AutoZoomSettings,
+    pub(super) cursor_size_percent: u16,
     pub epoch: Instant,
     pub(super) clock: MediaClock,
     pub(super) paused: Arc<AtomicBool>,
@@ -462,6 +463,7 @@ impl EngineHandle {
                 .unwrap_or("kelios-recording");
             let mut project = ProjectManifest::new(project_id, screen.duration_s, screen.fps);
             attach_auto_zoom(&mut project, self.auto_zoom, interactions.clone());
+            project.cursor_size_percent = self.cursor_size_percent;
             add_manifest_track(
                 &mut project,
                 TrackKind::Screen,
@@ -523,6 +525,7 @@ impl EngineHandle {
             .unwrap_or("kelios-project");
         let mut manifest = ProjectManifest::new(project_id, screen.duration_s, screen.fps);
         attach_auto_zoom(&mut manifest, self.auto_zoom, interactions);
+        manifest.cursor_size_percent = self.cursor_size_percent;
         add_manifest_track(
             &mut manifest,
             TrackKind::Screen,

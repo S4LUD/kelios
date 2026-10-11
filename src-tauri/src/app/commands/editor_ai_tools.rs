@@ -139,7 +139,7 @@ fn set_editor_ai_transcript_consent_blocking(
     state: State<AppState>,
 ) -> OpResult<()> {
     let _mutation = state.20.lock().unwrap();
-    if !state.18.lock().unwrap().editor_active || state.0.lock().unwrap().is_some() {
+    if !state.18.lock().unwrap().editor_active || recording_blocks_editor_actions(&state) {
         return OpResult::err(
             "transcript permission requires the active editor with recording stopped",
         );
@@ -263,7 +263,7 @@ async fn prepare_editor_ai_tools(
     let steps = tauri::async_runtime::spawn_blocking(move || {
         let state: State<AppState> = worker.state();
         let _mutation = state.20.lock().unwrap();
-        if !state.18.lock().unwrap().editor_active || state.0.lock().unwrap().is_some() {
+        if !state.18.lock().unwrap().editor_active || recording_blocks_editor_actions(&state) {
             return Err(
                 "tool preparation requires the active editor with recording stopped".into(),
             );

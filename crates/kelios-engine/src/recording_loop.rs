@@ -71,6 +71,7 @@ pub(super) fn run_transform(
     annotation_view_box: SharedAnnotationViewBox,
     burn_annotations: bool,
     burn_pointer: bool,
+    cursor_size_percent: u16,
 ) -> Result<()> {
     let mut transformer = match transform::WgpuTransformer::new(source.0, source.1) {
         Ok(transformer) => transformer,
@@ -359,6 +360,7 @@ pub(super) fn run_transform(
                 scale,
                 sample.pixel_scale,
                 sample.kind,
+                cursor_size_percent,
             );
         }
         // Click ripples: drain new presses, drop expired ones, draw the
@@ -429,6 +431,7 @@ pub(super) fn run_transform(
                                 scale,
                                 sample.pixel_scale,
                                 sample.kind,
+                                cursor_size_percent,
                             );
                         }
                         for event in &ripples {

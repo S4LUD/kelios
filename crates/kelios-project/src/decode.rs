@@ -82,7 +82,7 @@ pub fn decode_manifest(
         }
         // Older versions use serde defaults for newer non-destructive
         // clip, track, and camera-mask controls, so migration needs no rewrite.
-        if matches!(manifest.schema_version, 2..=14) {
+        if matches!(manifest.schema_version, 2..=15) {
             manifest.schema_version = CURRENT_SCHEMA_VERSION;
         }
         if manifest.recording_source_asset_id.is_none() {

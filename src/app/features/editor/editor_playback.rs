@@ -174,6 +174,7 @@ pub(super) fn apply_editor_auto_zoom(
 pub(super) fn apply_editor_pointer_overlay(
     enabled: bool,
     baked_cursor: bool,
+    cursor_size_percent: u16,
     interactions: &[kelios_project::InteractionEvent],
     plan: Option<&kelios_project::AutoZoomPlan>,
     ticks_per_second: u32,
@@ -225,15 +226,16 @@ pub(super) fn apply_editor_pointer_overlay(
             let _ = style.set_property("display", "block");
             let _ = style.set_property("left", &format!("{:.4}%", x * 100.0));
             let _ = style.set_property("top", &format!("{:.4}%", y * 100.0));
-            let cursor_size = 32.0 * zoom.scale * preview_scale;
+            let pointer_scale = zoom.scale * preview_scale * kelios_project::cursor_size_scale(cursor_size_percent);
+            let cursor_size = 32.0 * pointer_scale;
             let _ = style.set_property("width", &format!("{cursor_size:.3}px"));
             let _ = style.set_property("height", &format!("{cursor_size:.3}px"));
             let _ = style.set_property(
                 "transform",
                 &format!(
                     "translate(-{:.3}px, -{:.3}px)",
-                    f64::from(hotspot_x) * zoom.scale * preview_scale,
-                    f64::from(hotspot_y) * zoom.scale * preview_scale
+                    f64::from(hotspot_x) * pointer_scale,
+                    f64::from(hotspot_y) * pointer_scale
                 ),
             );
         } else {

@@ -2,6 +2,7 @@ use super::*;
 
 #[component]
 pub(super) fn RecorderModeBar(
+    dev_recording_access: bool,
     capture_targets: Signal<Vec<CaptureTargetInfo>>,
     mut capture_target: Signal<String>,
     capture_region: Signal<Option<CaptureRegionSelection>>,
@@ -19,6 +20,7 @@ pub(super) fn RecorderModeBar(
     let mut menu_open = use_signal(String::new);
     let source_busy = use_signal(|| false);
     let current = status.read().clone();
+    let recording_locked = current.recording && !dev_recording_access;
     let selected_kind = capture_targets
         .read()
         .iter()
@@ -45,9 +47,9 @@ pub(super) fn RecorderModeBar(
             if !menu_open.read().is_empty() {
                 button { class: "recorder-source-menu-dismiss", aria_label: "Close source menu", onclick: move |_| menu_open.set(String::new()) }
             }
-            ModeButton { label: "Choose display", active: !area_active && selected_kind == "display", disabled: busy() || current.recording, onclick: move |_| { menu_open.set(String::new()); open_display_picker.call(String::from("display")); }, Monitor { size: 27, stroke_width: 2 } }
-            ModeButton { label: "Choose window", active: !area_active && selected_kind == "window", disabled: busy() || current.recording, onclick: move |_| { menu_open.set(String::new()); open_window_picker.call(String::from("window")); }, AppWindow { size: 27, stroke_width: 2 } }
-            ModeButton { label: "Choose area", active: area_active, disabled: busy() || current.recording, onclick: move |_| { menu_open.set(String::new()); select_recording_area(current.recording, capture_targets, capture_target, capture_region, busy, error, actions); }, Scan { size: 27, stroke_width: 2 } }
+            ModeButton { label: "Choose display", active: !area_active && selected_kind == "display", disabled: busy() || recording_locked, onclick: move |_| { menu_open.set(String::new()); open_display_picker.call(String::from("display")); }, Monitor { size: 27, stroke_width: 2 } }
+            ModeButton { label: "Choose window", active: !area_active && selected_kind == "window", disabled: busy() || recording_locked, onclick: move |_| { menu_open.set(String::new()); open_window_picker.call(String::from("window")); }, AppWindow { size: 27, stroke_width: 2 } }
+            ModeButton { label: "Choose area", active: area_active, disabled: busy() || recording_locked, onclick: move |_| { menu_open.set(String::new()); select_recording_area(current.recording, capture_targets, capture_target, capture_region, busy, error, actions, dev_recording_access); }, Scan { size: 27, stroke_width: 2 } }
             SourceModeButton {
                 kind: "camera",
                 label: if camera_active { "Turn camera off" } else { "Turn camera on" },
@@ -75,13 +77,13 @@ pub(super) fn RecorderModeBar(
                 kind: "microphone",
                 label: if microphone_active { "Mute microphone" } else { "Unmute microphone" },
                 active: microphone_active,
-                disabled: busy() || source_busy() || (current.recording && !current.mic_enabled),
+                disabled: busy() || source_busy() || (recording_locked && !current.mic_enabled),
                 menu_open,
                 on_toggle: move |_| { menu_open.set(String::new()); toggle_recorder_microphone(status, microphone_enabled, source_busy, error); },
                 icon: rsx! { if microphone_active { Mic { size: 28, stroke_width: 2 } } else { MicOff { size: 28, stroke_width: 2 } } },
                 menu: rsx! { SourceMenu {
                     title: "Microphone source", kind: "microphone",
-                    disabled: current.recording || source_busy(), selected: microphone_device,
+                    disabled: recording_locked || source_busy(), selected: microphone_device,
                     camera_devices, microphone_devices,
                     on_select: move |value| {
                         microphone_device.set(value);
@@ -103,8 +105,9 @@ pub(super) fn select_recording_area(
     mut busy: Signal<bool>,
     mut error: Signal<String>,
     actions: RecorderActionState,
+    dev_recording_access: bool,
 ) {
-    if recording || busy() {
+    if (recording && !dev_recording_access) || busy() {
         return;
     }
     capture_region.set(None);
@@ -166,7 +169,7 @@ pub(super) fn select_recording_area(
             break should_start;
         };
         busy.set(false);
-        if start_after_selection {
+        if start_after_selection && !recording {
             start_recording(actions).await;
             if !actions.error.read().is_empty() {
                 let _ = invoke("dismiss_area_selection_boundary", JsValue::UNDEFINED).await;

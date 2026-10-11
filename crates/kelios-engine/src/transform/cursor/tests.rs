@@ -14,6 +14,33 @@ fn changed_pixels(frame: &[u8]) -> usize {
 }
 
 #[test]
+fn cursor_size_setting_changes_area_and_preserves_hotspot_alignment() {
+    let (w, h) = (320, 240);
+    for kind in [CursorKind::Arrow, CursorKind::Hand, CursorKind::IBeam, CursorKind::Pencil] {
+        let sprite = cursor_sprite(kind).unwrap();
+        let mut areas = Vec::new();
+        for percent in [50, 100, 200] {
+            let mut frame = gray_frame(w, h);
+            overlay_cursor(&mut frame, w, h, 100.0, 100.0, 1.0, 1.0, kind, percent);
+            areas.push(changed_pixels(&frame));
+            let scale = kelios_project::cursor_size_scale(percent) as f32;
+            let left = 100.0 - sprite.hotspot.0 * scale;
+            let top = 100.0 - sprite.hotspot.1 * scale;
+            for y in 0..h {
+                for x in 0..w {
+                    let index = ((y * w + x) * 4) as usize;
+                    if frame[index..index + 4] != [0x80; 4] {
+                        assert!(x as f32 >= left.floor() && (x as f32) < (left + 32.0 * scale).ceil());
+                        assert!(y as f32 >= top.floor() && (y as f32) < (top + 32.0 * scale).ceil());
+                    }
+                }
+            }
+        }
+        assert!(areas[0] > 0 && areas[0] < areas[1] && areas[1] < areas[2]);
+    }
+}
+
+#[test]
 fn every_visible_cursor_sprite_draws() {
     let (w, h) = (320, 200);
     for kind in [
@@ -24,7 +51,7 @@ fn every_visible_cursor_sprite_draws() {
         CursorKind::Pencil,
     ] {
         let mut frame = gray_frame(w, h);
-        overlay_cursor(&mut frame, w, h, 100.0, 60.0, 1.0, 1.0, kind);
+        overlay_cursor(&mut frame, w, h, 100.0, 60.0, 1.0, 1.0, kind, 100);
         assert!(changed_pixels(&frame) > 0, "{kind:?} cursor not drawn");
     }
 }
@@ -62,7 +89,7 @@ fn every_cursor_sprite_has_light_detail_and_a_dark_edge() {
 fn hidden_draws_nothing() {
     let (w, h) = (320, 200);
     let mut frame = gray_frame(w, h);
-    overlay_cursor(&mut frame, w, h, 100.0, 60.0, 4.0, 1.0, CursorKind::Hidden);
+    overlay_cursor(&mut frame, w, h, 100.0, 60.0, 4.0, 1.0, CursorKind::Hidden, 100);
     assert!(frame.iter().all(|&b| b == 0x80));
 }
 
@@ -80,6 +107,7 @@ fn cursor_grows_with_zoom() {
             scale,
             1.0,
             CursorKind::Arrow,
+            100,
         );
         changed_pixels(&frame)
     };
@@ -106,6 +134,7 @@ fn cursor_preserves_apparent_size_on_retina_frames() {
             1.0,
             pixel_scale,
             CursorKind::Arrow,
+            100,
         );
         changed_pixels(&frame)
     };
@@ -121,7 +150,7 @@ fn cursor_preserves_apparent_size_on_retina_frames() {
 fn off_screen_is_noop() {
     let (w, h) = (160, 100);
     let mut frame = gray_frame(w, h);
-    overlay_cursor(&mut frame, w, h, -500.0, -500.0, 4.0, 1.0, CursorKind::Hand);
+    overlay_cursor(&mut frame, w, h, -500.0, -500.0, 4.0, 1.0, CursorKind::Hand, 100);
     assert!(frame.iter().all(|&b| b == 0x80));
     // Partially clipped tip still draws without panicking.
     overlay_cursor(
@@ -133,6 +162,7 @@ fn off_screen_is_noop() {
         2.0,
         1.0,
         CursorKind::IBeam,
+        100,
     );
 }
 
@@ -148,6 +178,7 @@ fn wrong_size_frame_is_ignored() {
         2.0,
         1.0,
         CursorKind::Arrow,
+        100,
     );
     assert!(frame.iter().all(|&b| b == 0x80));
 }

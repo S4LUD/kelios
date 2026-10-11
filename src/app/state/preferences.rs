@@ -1,12 +1,18 @@
 use super::*;
+#[path = "preference_autosave.rs"]
+mod preference_autosave;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct PreferenceSignals {
+    pub(super) autosave_status: Signal<String>,
+    pub(super) autosave_error: Signal<String>,
+    pub(super) autosave_saved: Signal<Option<AppPreferences>>,
     pub(super) theme: Signal<String>,
     pub(super) format: Signal<String>,
     pub(super) fps: Signal<String>,
     pub(super) separate_media: Signal<bool>,
     pub(super) live_preview: Signal<bool>,
+    pub(super) cursor_size_percent: Signal<u16>,
     pub(super) auto_zoom_enabled: Signal<bool>,
     pub(super) auto_zoom_intensity: Signal<String>,
     pub(super) auto_zoom_motion: Signal<String>,
@@ -43,6 +49,7 @@ impl PreferenceSignals {
         self.separate_media
             .set(preferences.separate_media || preferences.auto_zoom_enabled);
         self.live_preview.set(preferences.live_preview);
+        self.cursor_size_percent.set(preferences.cursor_size_percent);
         self.auto_zoom_enabled.set(preferences.auto_zoom_enabled);
         self.auto_zoom_intensity
             .set(preferences.auto_zoom_intensity);
@@ -74,44 +81,82 @@ impl PreferenceSignals {
 
     fn snapshot(self) -> AppPreferences {
         AppPreferences {
-            theme: self.theme.read().clone(),
-            format: self.format.read().clone(),
-            fps: self.fps.read().clone(),
-            separate_media: *self.separate_media.read() || *self.auto_zoom_enabled.read(),
-            live_preview: *self.live_preview.read(),
-            auto_zoom_enabled: *self.auto_zoom_enabled.read(),
-            auto_zoom_intensity: self.auto_zoom_intensity.read().clone(),
-            auto_zoom_motion: self.auto_zoom_motion.read().clone(),
-            countdown_seconds: *self.countdown_seconds.read(),
-            microphone_enabled: *self.mic.read(),
-            microphone_device: self.mic_device.read().clone(),
-            microphone_gain: *self.mic_gain.read(),
-            voice_processing: self.voice_processing.read().clone(),
-            system_audio_enabled: *self.system.read(),
-            system_audio_device: self.system_device.read().clone(),
-            system_audio_gain: *self.system_gain.read(),
-            camera_device: self.camera.read().clone(),
-            camera_background: self.camera_background.read().clone(),
-            camera_background_name: self.camera_background_name.read().clone(),
-            camera_background_path: self.camera_background_path.read().clone(),
-            camera_background_color: self.camera_background_color.read().clone(),
-            camera_mirror: *self.camera_mirror.read(),
-            camera_corner: self.camera_corner.read().clone(),
-            camera_shape: self.camera_shape.read().clone(),
-            camera_size_index: *self.camera_size_index.read(),
-            notifications_enabled: *self.notifications.read(),
-            minimize_while_recording: *self.minimize.read(),
+            // Peeks deliberately keep the single long-lived save task from
+            // restarting or being cancelled when a setting changes.
+            theme: self.theme.peek().clone(),
+            format: self.format.peek().clone(),
+            fps: self.fps.peek().clone(),
+            separate_media: *self.separate_media.peek() || *self.auto_zoom_enabled.peek(),
+            live_preview: *self.live_preview.peek(),
+            cursor_size_percent: *self.cursor_size_percent.peek(),
+            auto_zoom_enabled: *self.auto_zoom_enabled.peek(),
+            auto_zoom_intensity: self.auto_zoom_intensity.peek().clone(),
+            auto_zoom_motion: self.auto_zoom_motion.peek().clone(),
+            countdown_seconds: *self.countdown_seconds.peek(),
+            microphone_enabled: *self.mic.peek(),
+            microphone_device: self.mic_device.peek().clone(),
+            microphone_gain: *self.mic_gain.peek(),
+            voice_processing: self.voice_processing.peek().clone(),
+            system_audio_enabled: *self.system.peek(),
+            system_audio_device: self.system_device.peek().clone(),
+            system_audio_gain: *self.system_gain.peek(),
+            camera_device: self.camera.peek().clone(),
+            camera_background: self.camera_background.peek().clone(),
+            camera_background_name: self.camera_background_name.peek().clone(),
+            camera_background_path: self.camera_background_path.peek().clone(),
+            camera_background_color: self.camera_background_color.peek().clone(),
+            camera_mirror: *self.camera_mirror.peek(),
+            camera_corner: self.camera_corner.peek().clone(),
+            camera_shape: self.camera_shape.peek().clone(),
+            camera_size_index: *self.camera_size_index.peek(),
+            notifications_enabled: *self.notifications.peek(),
+            minimize_while_recording: *self.minimize.peek(),
         }
     }
 }
 
 #[component]
 pub(super) fn PreferencesLoader(state: PreferenceSignals, error: Signal<String>) -> Element {
-    use_future(move || load_preferences(state, error));
+    use_future(move || async move {
+        let mut state = state;
+        if !load_preferences(state, error).await {
+            state.autosave_status.set("error".into());
+            state.autosave_error.set("Could not load settings. Reopen Kelios before changing them.".into());
+            return;
+        }
+        let mut queue = preference_autosave::AutosaveQueue::new(state.snapshot());
+        state.autosave_saved.set(Some(queue.saved.clone()));
+        loop {
+            sleep_ms(50).await;
+            queue.observe(state.snapshot());
+            if let Some(submitted) = queue.take_due() {
+                state.autosave_status.set("saving".into());
+                let result = persist_preferences(submitted.clone()).await;
+                // An edit or revert made while awaiting IPC must survive its
+                // older response. Never apply an obsolete snapshot to the UI.
+                queue.observe(state.snapshot());
+                match result {
+                    Ok(accepted) => {
+                        if state.snapshot() == submitted { state.apply(accepted.clone()); }
+                        queue.complete(submitted, Some(accepted));
+                        state.autosave_saved.set(Some(queue.saved.clone()));
+                        state.autosave_error.set(String::new());
+                    }
+                    Err(message) => {
+                        queue.complete(submitted, None);
+                        state.autosave_error.set(message);
+                    }
+                }
+            }
+            if state.autosave_status.peek().as_str() != queue.status() {
+                state.autosave_status.set(queue.status().into());
+            }
+        }
+    });
     rsx! {}
 }
 
-pub(super) async fn load_preferences(state: PreferenceSignals, mut error: Signal<String>) {
+pub(super) async fn load_preferences(state: PreferenceSignals, mut error: Signal<String>) -> bool {
     let response = serde_wasm_bindgen::from_value::<PreferencesResp>(
         invoke("get_preferences", JsValue::UNDEFINED).await,
     );
@@ -138,6 +183,7 @@ pub(super) async fn load_preferences(state: PreferenceSignals, mut error: Signal
             })
             .unwrap();
             let _ = invoke("set_camera_mirror", args).await;
+            true
         }
         Ok(response) => {
             error.set(
@@ -145,42 +191,35 @@ pub(super) async fn load_preferences(state: PreferenceSignals, mut error: Signal
                     .error
                     .unwrap_or_else(|| String::from("Could not load settings.")),
             );
+            false
         }
         Err(_) => {
             error.set(String::from("Unexpected settings response."));
+            false
         }
     }
 }
 
-pub(super) async fn persist_preferences(
-    state: PreferenceSignals,
-    mut message: Signal<String>,
-    mut error: Signal<String>,
-) {
-    message.set(String::new());
-    error.set(String::new());
-    let theme = state.theme.read().clone();
+async fn persist_preferences(preferences: AppPreferences) -> Result<AppPreferences, String> {
     let args = serde_wasm_bindgen::to_value(&PreferencesArgs {
-        preferences: state.snapshot(),
+        preferences,
     })
-    .unwrap();
+    .map_err(|_| String::from("Could not prepare settings."))?;
     match serde_wasm_bindgen::from_value::<PreferencesResp>(invoke("save_preferences", args).await)
     {
-        Ok(PreferencesResp { ok: true, .. }) => {
-            apply_theme_preference(&theme, true);
-            message.set(String::from("Settings saved"));
-        }
-        Ok(response) => {
-            apply_theme_preference(&stored_theme_preference(), false);
-            error.set(
-                response
-                    .error
-                    .unwrap_or_else(|| String::from("Could not save settings.")),
-            );
-        }
-        Err(_) => {
-            apply_theme_preference(&stored_theme_preference(), false);
-            error.set(String::from("Unexpected settings response."));
-        }
+        Ok(PreferencesResp { ok: true, data: Some(accepted), .. }) => Ok(accepted),
+        Ok(response) => Err(response.error.unwrap_or_else(|| "Could not save settings.".into())),
+        Err(_) => Err("Unexpected settings response.".into()),
     }
+}
+
+pub(super) async fn flush_preferences(mut state: PreferenceSignals) -> bool {
+    for _ in 0..120 {
+        if state.autosave_saved.peek().as_ref() == Some(&state.snapshot()) { return true; }
+        if state.autosave_status.peek().as_str() == "error" { return false; }
+        sleep_ms(50).await;
+    }
+    state.autosave_status.set("error".into());
+    state.autosave_error.set("Settings are taking too long to save. Please try again.".into());
+    false
 }

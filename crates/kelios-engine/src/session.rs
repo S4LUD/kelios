@@ -397,6 +397,8 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
     let transform_annotation_view_box = annotations.view_box.clone();
     let burn_annotations = !config.separate_media;
     let burn_pointer = !config.auto_zoom.enabled;
+    let cursor_size_percent = config.cursor_size_percent.clamp(
+        kelios_project::MIN_CURSOR_SIZE_PERCENT, kelios_project::MAX_CURSOR_SIZE_PERCENT);
     let transform_follow = FollowParams {
         smoothing: config.follow_smoothing,
         dead_zone_px: config.dead_zone_px,
@@ -430,6 +432,7 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
                 transform_annotation_view_box,
                 burn_annotations,
                 burn_pointer,
+                cursor_size_percent,
             );
             // Transform failures are logged; the encoder still gets a clean
             // channel close so the recording finalizes with what was made.
@@ -502,6 +505,7 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
         annotations,
         interactions,
         auto_zoom: config.auto_zoom,
+        cursor_size_percent,
         epoch,
         clock,
         paused,

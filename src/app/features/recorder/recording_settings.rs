@@ -4,6 +4,7 @@ use super::recorder_modes::select_recording_area;
 #[component]
 pub(super) fn RecordingSettings(
     recording: bool,
+    dev_recording_access: bool,
     busy: Signal<bool>,
     error: Signal<String>,
     actions: RecorderActionState,
@@ -19,7 +20,7 @@ pub(super) fn RecordingSettings(
         section { class: "recorder-target-bar",
             button {
                 class: "recorder-target-trigger",
-                disabled: busy() || recording,
+                disabled: busy() || (recording && !dev_recording_access),
                 onclick: move |_| {
                     if capture_region.read().is_some() {
                         select_recording_area(
@@ -30,6 +31,7 @@ pub(super) fn RecordingSettings(
                             busy,
                             error,
                             actions,
+                            dev_recording_access,
                         );
                         return;
                     }

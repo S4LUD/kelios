@@ -79,6 +79,7 @@ pub fn App() -> Element {
     let auto_zoom_enabled = use_signal(|| true);
     let auto_zoom_intensity = use_signal(|| String::from("balanced"));
     let auto_zoom_motion = use_signal(|| String::from("smooth"));
+    let cursor_size_percent = use_signal(kelios_project::default_cursor_size_percent);
     let countdown_seconds = use_signal(|| 3u64);
     let mut mic_devices = use_signal(Vec::<AudioDevice>::new);
     let mut sys_devices = use_signal(Vec::<AudioDevice>::new);
@@ -112,6 +113,10 @@ pub fn App() -> Element {
     // Last saved recording path, for the toast actions.
     let mut saved_path = use_signal(String::new);
     let preferences = PreferenceSignals {
+        autosave_status: use_signal(String::new),
+        autosave_error: use_signal(String::new),
+        autosave_saved: use_signal(|| None),
+        cursor_size_percent,
         theme,
         format,
         fps,
@@ -140,6 +145,7 @@ pub fn App() -> Element {
         notifications,
         minimize: minimize_while_recording,
     };
+    let dev_recording_access = use_signal(|| false);
 
     // Poll engine status twice a second.
     use_future(move || async move {
@@ -147,7 +153,7 @@ pub fn App() -> Element {
             let raw = invoke("get_status", JsValue::UNDEFINED).await;
             if let Ok(info) = serde_wasm_bindgen::from_value::<StatusInfo>(raw) {
                 let previous = status.read().clone();
-                if previous.recording && !info.recording {
+                if previous.recording && !info.recording && !*dev_recording_access.peek() {
                     mic.set(info.mic_enabled);
                 }
                 if info.recording {
@@ -226,7 +232,7 @@ pub fn App() -> Element {
     });
 
     let open_source_picker = move |kind: String| {
-        if status.read().recording || (kind != "display" && kind != "window") {
+        if (status.read().recording && !dev_recording_access()) || (kind != "display" && kind != "window") {
             return;
         }
         source_picker_kind.set(kind);
@@ -416,8 +422,9 @@ pub fn App() -> Element {
     rsx! {
         Stylesheets {}
         PreferencesLoader { state: preferences, error }
+        dev_recording_settings::DevRecordingAccessLoader { access: dev_recording_access }
         WindowChrome { maximizable: window_maximizable }
-        WorkspaceSwitcher { workspace, error, transition: workspace_transition, disabled: busy() || recording }
+        WorkspaceSwitcher { workspace, error, transition: workspace_transition, disabled: busy() || (recording && !dev_recording_access()) }
         div { class: "workspace-stage {stage_class}",
             if workspace.read().starts_with("editor") {
                 EditorWindow {
@@ -425,19 +432,19 @@ pub fn App() -> Element {
                     on_projects: move |_| workspace_switcher::transition_main_workspace(false, "projects", workspace, error, workspace_transition),
                 }
             } else if workspace.read().as_str() == "projects" {
-                ProjectsScreen { workspace, error, transition: workspace_transition, initial_editor_session }
+                ProjectsScreen { workspace, error, transition: workspace_transition, initial_editor_session, recording: recording && !dev_recording_access() }
             } else if workspace.read().as_str() == "settings" {
-                SettingsScreen { workspace, error, busy, recording, preferences, mic_devices, system_devices: sys_devices, camera_devices: cam_devices, camera_background_busy, mic_level, system_level }
+                SettingsScreen { workspace, error, busy, recording: recording && !dev_recording_access(), preferences, mic_devices, system_devices: sys_devices, camera_devices: cam_devices, camera_background_busy, mic_level, system_level }
             } else if workspace.read().as_str() == "dev-controls" {
                 dev_recording_settings::DevControlsScreen { workspace, recording }
             } else if workspace.read().as_str() == "source-picker" {
-                SourcePicker { workspace, targets: capture_targets, capture_target, capture_region, initial_kind: source_picker_kind, disabled: busy() || recording }
+                SourcePicker { workspace, targets: capture_targets, capture_target, capture_region, initial_kind: source_picker_kind, disabled: busy() || (recording && !dev_recording_access()) }
             } else if workspace.read().as_str() == "teleprompter" {
                 TeleprompterScreen { workspace }
             } else if workspace.read().as_str() == "notes" {
                 InvisibleNotesScreen { workspace }
             } else {
-                RecorderScreen { workspace, transition: workspace_transition, initial_editor_session, status, done, error, busy, capture_targets, capture_target, capture_region, camera_devices: cam_devices, microphone_devices: mic_devices, saved_path, preferences, on_open_source_picker: open_source_picker }
+                RecorderScreen { workspace, transition: workspace_transition, initial_editor_session, status, done, error, busy, capture_targets, capture_target, capture_region, camera_devices: cam_devices, microphone_devices: mic_devices, saved_path, preferences, on_open_source_picker: open_source_picker, dev_recording_access: dev_recording_access() }
             }
         }
     }

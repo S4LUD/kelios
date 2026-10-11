@@ -638,6 +638,7 @@ fn append_pointer_overlays(
         generated_assets,
         cursor_events.iter().map(|event| event.cursor),
     )?;
+    let cursor_size = 32.0 * kelios_project::cursor_size_scale(project.cursor_size_percent);
     for (sequence, appearance) in [
         kelios_project::CursorAppearance::Arrow,
         kelios_project::CursorAppearance::Hand,
@@ -667,7 +668,7 @@ fn append_pointer_overlays(
             .map(|plan| auto_zoom_state_expressions(plan, &time))
             .unwrap_or_else(|| (String::from("1"), String::from("0.5"), String::from("0.5")));
         graph.push(format!(
-            "[{input}:v:0]format=rgba,loop=loop=-1:size=1:start=0,setpts=N/{fps:.6}/TB,scale=w='max(2,32*{pixel_scale:.9}*({cursor_zoom}))':h='max(2,32*{pixel_scale:.9}*({cursor_zoom}))':eval=frame[{cursor_source}]"
+            "[{input}:v:0]format=rgba,loop=loop=-1:size=1:start=0,setpts=N/{fps:.6}/TB,scale=w='max(2,{cursor_size}*{pixel_scale:.9}*({cursor_zoom}))':h='max(2,{cursor_size}*{pixel_scale:.9}*({cursor_zoom}))':eval=frame[{cursor_source}]"
         ));
         let cursor_labels = if chunks.len() == 1 {
             vec![cursor_source]
@@ -687,6 +688,8 @@ fn append_pointer_overlays(
             labels
         };
         let (hotspot_x, hotspot_y) = cursor_hotspot(appearance);
+        let hotspot_x = f64::from(hotspot_x) / 32.0;
+        let hotspot_y = f64::from(hotspot_y) / 32.0;
         for (chunk_sequence, (chunk, cursor)) in chunks.into_iter().zip(cursor_labels).enumerate() {
             let (zoom, focus_x, focus_y) = auto_zoom
                 .map(|plan| {
@@ -718,7 +721,7 @@ fn append_pointer_overlays(
             let mapped_y = format!("({focus_y})+(({cursor_y})-({focus_y}))*({zoom})");
             let next = format!("pointer-cursor-{sequence}-{chunk_sequence}");
             graph.push(format!(
-                "[{video_label}][{cursor}]overlay=x='main_w*({mapped_x})-{hotspot_x}*({zoom})':y='main_h*({mapped_y})-{hotspot_y}*({zoom})':enable='{}':eof_action=pass[{next}]",
+                "[{video_label}][{cursor}]overlay=x='main_w*({mapped_x})-overlay_w*{hotspot_x:.6}':y='main_h*({mapped_y})-overlay_h*{hotspot_y:.6}':enable='{}':eof_action=pass[{next}]",
                 chunk.intervals.join("+")
             ));
             *video_label = next;
@@ -898,6 +901,30 @@ fn ticks_seconds(ticks: u64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recorded_cursor_size_scales_export_sprite_without_moving_hotspot() {
+        let mut project = ProjectManifest::new("cursor-size", 1.0, 30);
+        project.add_recording_track(TrackKind::Screen, "screen.mp4");
+        project.pointer_overlay = true;
+        project.interactions.push(kelios_project::InteractionEvent {
+            at_ticks: 0, kind: kelios_project::InteractionKind::CursorMove,
+            x: 5000, y: 5000, cursor: kelios_project::CursorAppearance::Arrow,
+        });
+        let temporary = std::env::temp_dir().join(format!("kelios-cursor-size-test-{}", std::process::id()));
+        let assets = HashMap::from([(String::from("asset-screen"), PathBuf::from("screen.mp4"))]);
+        for (percent, pixels) in [(50, 16), (100, 32), (200, 64)] {
+            project.cursor_size_percent = percent;
+            let (_, graph, _, _) = build_export_graph(ExportGraphContext {
+                project: &project, assets: &assets, size: (320, 180), source_size: (320, 180), fps: 30.0,
+                generated_assets: &temporary, cancel: &AtomicBool::new(false), progress_milli: &AtomicU64::new(0),
+            }).unwrap();
+            assert!(graph.contains(&format!("scale=w='max(2,{pixels}*")), "{graph}");
+            // Position remains tied to the sprite's hotspot fraction, not a
+            // fixed offset that would drift when the image size changes.
+            assert!(graph.contains("overlay_w*0.156250"), "{graph}");
+        }
+        let _ = std::fs::remove_dir_all(temporary);
+    }
     #[test]
     fn screen_resize_skips_identity_and_uses_high_quality_sampling() {
         assert!(super::screen_resize_filter((1920, 1080), (1920, 1080)).is_empty());

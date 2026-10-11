@@ -564,7 +564,7 @@ async fn prepare_editor_proposal(
         if !state.18.lock().unwrap().editor_active {
             return OpResult::err("editor is no longer active");
         }
-        if state.0.lock().unwrap().is_some() {
+        if recording_blocks_editor_actions(&state) {
             return OpResult::err("stop recording before preparing editor changes");
         }
         let Some(current) = state.10.lock().unwrap().clone() else {
@@ -772,7 +772,7 @@ async fn apply_editor_proposal(
         if !state.18.lock().unwrap().editor_active {
             return Err("open the editor before applying changes".into());
         }
-        if state.0.lock().unwrap().is_some() {
+        if recording_blocks_editor_actions(&state) {
             return Err("stop recording before applying changes".into());
         }
         let current = state
