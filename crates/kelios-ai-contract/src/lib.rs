@@ -351,7 +351,7 @@ pub const BLOCKED: &[(&str, &str)] = &[
     ),
     (
         "single_clip_speed",
-        "Excluded by the whole-track-only product decision.",
+        "Not exposed through AI tools. Available manually in the video clip context menu.",
     ),
     (
         "automatic_transcription",

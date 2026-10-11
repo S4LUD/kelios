@@ -1,6 +1,21 @@
 use super::editor_timeline_support::*;
 use super::*;
 
+#[derive(Clone, PartialEq)]
+struct ClipSpeedMenu {
+    clip_id: String,
+    owner_path: String,
+    owner_session: Option<String>,
+    x: f64,
+    y: f64,
+}
+
+fn clip_speed_menu_position(x: f64, y: f64, width: f64, height: f64) -> (f64, f64) {
+    let left = x.clamp(12.0, (width - 272.0).max(12.0));
+    let top = if y >= 124.0 { y - 112.0 } else { y + 6.0 };
+    (left, top.clamp(12.0, (height - 124.0).max(12.0)))
+}
+
 #[component]
 pub(super) fn TimelineTracks(
     project: ProjectManifest,
@@ -24,6 +39,7 @@ pub(super) fn TimelineTracks(
     frame_rate_denominator: u32,
 ) -> Element {
     let mute_busy = use_signal(|| false);
+    let mut clip_speed_menu = use_signal(|| None::<ClipSpeedMenu>);
     let microphone_track = project
         .tracks
         .iter()
@@ -202,6 +218,9 @@ pub(super) fn TimelineTracks(
                             let has_thumbnail = thumbnail_source.is_some();
                             let clip_id = clip.id.clone();
                             let click_clip_id = clip.id.clone();
+                            let context_clip_id = clip.id.clone();
+                            let can_change_clip_speed = track.kind == TrackKind::Screen
+                                && asset.is_some_and(|asset| asset.kind == AssetKind::Video);
                             let drag_clip_id = clip.id.clone();
                             let clip_start_ticks = clip.timeline_start_ticks;
                             let clip_duration_ticks = clip.duration_ticks;
@@ -232,11 +251,25 @@ pub(super) fn TimelineTracks(
                                     title: format!("{} · {asset_name}", track.name),
                                     aria_pressed: selected,
                                     draggable: false,
+                                    oncontextmenu: move |event| {
+                                        event.prevent_default();
+                                        event.stop_propagation();
+                                        if busy() || !can_change_clip_speed { return; }
+                                        let Some(owner) = session.peek().as_ref().map(|owner| (owner.output_path.clone(), owner.native_session_id())) else { return; };
+                                        let point = event.data().client_coordinates();
+                                        let window = web_sys::window();
+                                        let width = window.as_ref().and_then(|window| window.inner_width().ok()).and_then(|value| value.as_f64()).unwrap_or(800.0);
+                                        let height = window.as_ref().and_then(|window| window.inner_height().ok()).and_then(|value| value.as_f64()).unwrap_or(600.0);
+                                        let (x, y) = clip_speed_menu_position(point.x, point.y, width, height);
+                                        on_select.call(context_clip_id.clone());
+                                        clip_speed_menu.set(Some(ClipSpeedMenu { clip_id: context_clip_id.clone(), owner_path: owner.0, owner_session: owner.1, x, y }));
+                                    },
                                     onclick: move |event| {
                                         event.stop_propagation();
                                         select_on_click.call(click_clip_id.clone());
                                     },
                                     onpointerdown: move |event| {
+                                        if event.data().trigger_button() != Some(dioxus::html::input_data::MouseButton::Primary) { return; }
                                         if busy() {
                                             return;
                                         }
@@ -380,6 +413,7 @@ pub(super) fn TimelineTracks(
                                             title: "Adjust element start",
                                             aria_hidden: "true",
                                             onpointerdown: move |event| {
+                                                if event.data().trigger_button() != Some(dioxus::html::input_data::MouseButton::Primary) { return; }
                                                 if busy() { return; }
                                                 event.prevent_default();
                                                 event.stop_propagation();
@@ -410,6 +444,7 @@ pub(super) fn TimelineTracks(
                                             title: "Adjust element end",
                                             aria_hidden: "true",
                                             onpointerdown: move |event| {
+                                                if event.data().trigger_button() != Some(dioxus::html::input_data::MouseButton::Primary) { return; }
                                                 if busy() { return; }
                                                 event.prevent_default();
                                                 event.stop_propagation();
@@ -459,5 +494,46 @@ pub(super) fn TimelineTracks(
                 }
             }
         }
+        if let Some(menu) = clip_speed_menu.read().as_ref().filter(|menu| session.read().as_ref().is_some_and(|owner|
+            owner.output_path == menu.owner_path && owner.native_session_id() == menu.owner_session)) {
+            if let Some(current_speed) = project.tracks.iter().flat_map(|track| &track.clips).find(|clip| clip.id == menu.clip_id).map(|clip| clip.speed_milli) {
+                button { class: "clip-speed-menu-dismiss", r#type: "button", aria_label: "Close clip speed menu",
+                    onclick: move |event| { event.stop_propagation(); clip_speed_menu.set(None); }
+                }
+                div { class: "clip-speed-menu", role: "group", aria_label: "Clip speed", tabindex: "-1", autofocus: true,
+                    style: format!("left: {:.1}px; top: {:.1}px;", menu.x, menu.y),
+                    onpointerdown: move |event| event.stop_propagation(),
+                    onclick: move |event| event.stop_propagation(),
+                    onkeydown: move |event| {
+                        event.stop_propagation();
+                        if event.key() == Key::Escape { event.prevent_default(); clip_speed_menu.set(None); }
+                    },
+                    super::editor_timeline::TrackSpeedPicker {
+                            value: Some(current_speed), disabled: busy(), scope_label: "Clip speed".to_owned(),
+                            on_select: {
+                                let clip_id = menu.clip_id.clone();
+                                let owner_path = menu.owner_path.clone();
+                                let owner_session = menu.owner_session.clone();
+                                move |speed| {
+                                    clip_speed_menu.set(None);
+                                    if busy() || current_speed == speed { return; }
+                                    if !session.peek().as_ref().is_some_and(|owner| owner.output_path == owner_path && owner.native_session_id() == owner_session) { return; }
+                                    submit_editor_edit(EditOperation::SetClipSpeed { clip_id: clip_id.clone(), speed_milli: speed }, session, busy, error, can_undo, can_redo);
+                                }
+                            }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod clip_speed_menu_tests {
+    use super::*;
+    #[test]
+    fn context_menu_stays_in_viewport_and_prefers_above_the_click() {
+        assert_eq!(clip_speed_menu_position(1800.0, 900.0, 1920.0, 1080.0), (1648.0, 788.0));
+        assert_eq!(clip_speed_menu_position(20.0, 30.0, 500.0, 640.0), (20.0, 36.0));
     }
 }

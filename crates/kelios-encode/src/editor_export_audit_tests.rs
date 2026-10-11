@@ -8,6 +8,26 @@ use std::{
 struct Fixture(PathBuf);
 
 #[test]
+fn deleting_ends_exports_only_retained_middle_without_blank_tail() {
+    let fixture = Fixture::new();
+    let source = fixture.video("screen.mp4", "blue", "160x90", 4.0, false);
+    let original_bytes = std::fs::read(&source).unwrap();
+    let mut project = ProjectManifest::new("retained-middle", 4.0, 30);
+    project.add_recording_track(TrackKind::Screen, "screen.mp4");
+    project.apply_edit(EditOperation::Split { clip_id: "clip-screen".into(), timeline_ticks: 1_000_000 }).unwrap();
+    let middle = project.tracks[0].clips[1].id.clone();
+    project.apply_edit(EditOperation::Split { clip_id: middle, timeline_ticks: 3_000_000 }).unwrap();
+    let last = project.tracks[0].clips[2].id.clone();
+    project.apply_edit(EditOperation::DeleteClip { clip_id: last }).unwrap();
+    project.apply_edit(EditOperation::DeleteClip { clip_id: "clip-screen".into() }).unwrap();
+    assert_eq!(project.duration_ticks, 2_000_000);
+    let output = fixture.export(project, vec![("asset-screen".into(), source.clone())], "middle.mp4");
+    assert!((probe_media(&output).unwrap().duration_s - 2.0).abs() < 0.1);
+    assert!((probe_media(&source).unwrap().duration_s - 4.0).abs() < 0.1);
+    assert_eq!(std::fs::read(source).unwrap(), original_bytes);
+}
+
+#[test]
 fn edited_source_zoom_is_visible_after_cut_and_speed_change() {
     let fixture=Fixture::new();
     let source=fixture.0.join("zoom-source.mp4");

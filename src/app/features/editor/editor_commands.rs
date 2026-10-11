@@ -45,7 +45,7 @@ pub(super) fn use_editor_mutation_queue(
                 continue;
             }
             active.set(true);
-            let changes_speed = matches!(request.operation, EditOperation::SetTrackSpeed { .. });
+            let changes_timing = request.operation.changes_timeline_extent();
             let changes_audio = matches!(request.operation, EditOperation::SetTrackMuted { .. });
             let args = serde_wasm_bindgen::to_value(&EditorEditArgs {
                 operation: request.operation,
@@ -55,23 +55,24 @@ pub(super) fn use_editor_mutation_queue(
             match serde_wasm_bindgen::from_value::<EditorEditResp>(invoke("apply_editor_edit", args).await) {
                 Ok(EditorEditResp { ok: true, data: Some(result), .. }) => {
                     if session.read().as_ref().is_some_and(|current| current.output_path == request.output_path) {
-                        let resume = changes_speed && playing();
+                        let resume = changes_timing && playing();
                         // Pausing snapshots the live media clock into the playhead.
                         // During audio-led playback the signal may still hold the
                         // last seek position, so capture it before retiming.
                         if resume { toggle_editor_preview(playing, playhead_seconds); }
                         let current = playhead_seconds();
-                        let target = if changes_speed {
-                            session.read().as_ref().map(|current_session| playhead_after_track_speed_change(&current_session.project, &result.project, current)).unwrap_or(current)
-                        } else { current };
+                        let target = if changes_timing {
+                            session.read().as_ref().map(|current_session| playhead_after_timeline_change(&current_session.project, &result.project, current)).unwrap_or(current)
+                        } else { current.clamp(0.0, result.project.duration_seconds()) };
+                        let updated_duration = result.project.duration_seconds();
                         if let Some(current_session) = session.write().as_mut() { current_session.project = result.project; }
                         can_undo.set(result.can_undo);
                         can_redo.set(result.can_redo);
-                        if changes_speed {
+                        if changes_timing {
                             playhead_seconds.set(target);
                             next_animation_frame().await;
                             seek_editor_media_to_timeline(target, false);
-                            if resume {
+                            if resume && target < updated_duration {
                                 playing.set(true);
                                 if let Some(camera) = editor_preview_camera() { let _ = camera.set_attribute("data-playback-enabled", "true"); }
                                 seek_editor_media_to_timeline(target, true);
@@ -327,7 +328,7 @@ pub(super) fn submit_editor_edit(
 }
 
 
-fn playhead_after_track_speed_change(
+fn playhead_after_timeline_change(
     previous: &ProjectManifest,
     updated: &ProjectManifest,
     timeline_seconds: f64,
@@ -361,7 +362,8 @@ fn playhead_after_track_speed_change(
     };
     let old_offset = old_tick.saturating_sub(previous_clip.timeline_start_ticks);
     let within_clip = old_offset.min(previous_clip.duration_ticks);
-    let source_offset = previous_clip.source_offset_at(within_clip);
+    let source_tick = previous_clip.source_start_ticks.saturating_add(previous_clip.source_offset_at(within_clip));
+    let source_offset = source_tick.saturating_sub(updated_clip.source_start_ticks).min(updated_clip.source_duration_ticks());
     let mapped = updated_clip
         .timeline_start_ticks
         .saturating_add(updated_clip.timeline_offset_at(source_offset))
@@ -420,7 +422,7 @@ pub(super) fn submit_editor_track_speed_edit(
                     .read()
                     .as_ref()
                     .map(|active| {
-                        playhead_after_track_speed_change(&active.project, &result.project, current)
+                        playhead_after_timeline_change(&active.project, &result.project, current)
                     })
                     .unwrap_or(current);
                 if let Some(active) = session.write().as_mut() {
@@ -871,6 +873,21 @@ mod speed_playhead_tests {
     use super::*;
 
     #[test]
+    fn cuts_keep_playhead_on_surviving_source_or_clamp_to_new_end() {
+        let mut original = ProjectManifest::new("cut-playhead", 4.0, 30);
+        original.add_recording_track(TrackKind::Screen, "source.mp4");
+        original.apply_edit(EditOperation::Split { clip_id: "clip-screen".into(), timeline_ticks: 2_000_000 }).unwrap();
+        let mut edited = original.clone();
+        edited.apply_edit(EditOperation::DeleteClip { clip_id: "clip-screen".into() }).unwrap();
+        assert_eq!(playhead_after_timeline_change(&original, &edited, 3.0), 1.0);
+        assert_eq!(playhead_after_timeline_change(&original, &edited, 4.0), 2.0);
+        let mut trimmed = original.clone();
+        let clip_id = trimmed.tracks[0].clips[1].id.clone();
+        trimmed.apply_edit(EditOperation::TrimStart { clip_id, delta_ticks: 500_000 }).unwrap();
+        assert_eq!(playhead_after_timeline_change(&original, &trimmed, 3.0), 3.0);
+    }
+
+    #[test]
     fn focus_blur_empty_or_unchanged_names_never_request_a_rename() {
         for draft in ["", "   ", "kelios-recording", "  kelios-recording  "] {
             assert!(!editor_rename_needed(draft, "kelios-recording"));
@@ -896,8 +913,8 @@ mod speed_playhead_tests {
                 speed_milli: 2_000,
             })
             .unwrap();
-        assert_eq!(playhead_after_track_speed_change(&original, &faster, 1.5), 0.75);
-        assert_eq!(playhead_after_track_speed_change(&original, &faster, 3.0), 1.5);
+        assert_eq!(playhead_after_timeline_change(&original, &faster, 1.5), 0.75);
+        assert_eq!(playhead_after_timeline_change(&original, &faster, 3.0), 1.5);
         let mut slower = original.clone();
         slower
             .apply_edit(EditOperation::SetTrackSpeed {
@@ -905,6 +922,6 @@ mod speed_playhead_tests {
                 speed_milli: 500,
             })
             .unwrap();
-        assert_eq!(playhead_after_track_speed_change(&original, &slower, 3.0), 6.0);
+        assert_eq!(playhead_after_timeline_change(&original, &slower, 3.0), 6.0);
     }
 }

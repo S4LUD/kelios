@@ -81,7 +81,7 @@ fn start_recording(
         Err(err) => return OpResult::err(format!("invalid capture target: {err}")),
     };
     // "auto" paces at the selected display, or the display containing the
-    // selected window, then remains subject to the encoder safety fallback.
+    // selected window, without an artificial FPS cap or encoder downgrade.
     let fps = match fps.as_deref() {
         None | Some("auto") => kelios_engine::recommended_fps_for_target(&capture_target),
         Some("24") => 24,

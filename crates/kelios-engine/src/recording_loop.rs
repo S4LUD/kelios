@@ -588,6 +588,8 @@ mod pacing_tests {
         assert_eq!(frame_count_for_duration(Duration::from_secs(1), 24), 24);
         assert_eq!(frame_count_for_duration(Duration::from_secs(1), 60), 60);
         assert_eq!(frame_count_for_duration(Duration::from_secs(1), 144), 144);
+        assert_eq!(frame_count_for_duration(Duration::from_secs(1), 360), 360);
+        assert_eq!(frame_count_for_duration(Duration::from_secs(1), 500), 500);
         assert_eq!(frame_count_for_duration(Duration::from_millis(500), 75), 37);
     }
 

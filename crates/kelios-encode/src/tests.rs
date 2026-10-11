@@ -9,6 +9,12 @@ fn parses_ffmpeg_recording_metadata() {
 }
 
 #[test]
+fn parses_refresh_rates_above_the_previous_recording_cap() {
+    let description = "Stream #0:0: Video: h264, yuv420p, 1920x1080, 360 fps, 360 tbr";
+    assert_eq!(parse_ffmpeg_fps(description), Some(360));
+}
+
+#[test]
 fn rendered_text_element_contains_visible_pixels() {
     let path = std::env::temp_dir().join(format!(
         "kelios-text-render-{}-{}.png",

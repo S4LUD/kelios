@@ -1561,3 +1561,25 @@ fn cursor_size_defaults_migrates_and_roundtrips_without_losing_recording_data() 
     assert_eq!(cursor_size_scale(100), 1.0);
     assert_eq!(cursor_size_scale(200), 2.0);
 }
+#[test]
+fn individual_clip_speed_changes_only_that_speed_and_keeps_linked_audio_aligned() {
+    let mut project = ProjectManifest::new("individual-speed", 4.0, 30);
+    project.add_recording_track(TrackKind::Screen, "screen.mp4");
+    project.add_recording_track(TrackKind::SystemAudio, "system-audio.wav");
+    let original_assets = project.assets.clone();
+    project.apply_edit(EditOperation::Split { clip_id: "clip-screen".into(), timeline_ticks: 2_000_000 }).unwrap();
+    let second = project.tracks[0].clips[1].id.clone();
+    project.apply_edit(EditOperation::SetClipSpeed { clip_id: second, speed_milli: 2000 }).unwrap();
+    assert_eq!(project.duration_ticks, 3_000_000);
+    assert_eq!(project.assets, original_assets);
+    for track in &project.tracks {
+        assert_eq!(track.clips[0].speed_milli, 1000);
+        assert_eq!(track.clips[0].duration_ticks, 2_000_000);
+        assert_eq!(track.clips[1].speed_milli, 2000);
+        assert_eq!(track.clips[1].duration_ticks, 1_000_000);
+        assert_eq!(track.clips[1].timeline_start_ticks, 2_000_000);
+        assert_eq!(track.clips[1].source_start_ticks, 2_000_000);
+    }
+    assert_eq!(decode_manifest(&encode_manifest(&project).unwrap(), "reopened").unwrap(), project);
+}
+

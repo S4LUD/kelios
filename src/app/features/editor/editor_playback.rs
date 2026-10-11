@@ -1016,3 +1016,43 @@ pub(super) fn sync_editor_playhead_position() -> Option<f64> {
     }
     Some(timeline_seconds)
 }
+
+// Continuous playback is DOM-driven to avoid rebuilding a long waveform and
+// timeline at video frame rate. Readouts must use that same live media clock,
+// not the reactive seek position (which changes only at edit/seek boundaries).
+pub(super) fn sync_editor_playback_readouts(timeline_seconds: f64, duration_seconds: f64) {
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else { return; };
+    let current = if timeline_seconds.is_finite() { timeline_seconds.clamp(0.0, duration_seconds.max(0.0)) } else { 0.0 };
+    if let Ok(readouts) = document.query_selector_all("[data-editor-playback-clock=\"true\"]") {
+        for index in 0..readouts.length() {
+            let Some(element) = readouts.item(index).and_then(|node| node.dyn_into::<web_sys::Element>().ok()) else { continue; };
+            let milliseconds = element.get_attribute("data-clock-milliseconds").as_deref() == Some("true");
+            let text = playback_readout_text(current, duration_seconds, milliseconds);
+            // Preserve the renderer-owned text node so later pause/seek
+            // renders still update the same node rather than a detached one.
+            if let Some(node) = element.first_child().filter(|node| node.node_type() == web_sys::Node::TEXT_NODE) {
+                if node.node_value().as_deref() != Some(text.as_str()) { node.set_node_value(Some(&text)); }
+            }
+        }
+    }
+    if let Some(scrubber) = document.query_selector(".editor-preview-fullscreen-scrubber").ok().flatten() {
+        // Paused seeking still uses normal reactive renders; only advance the
+        // range property while playback owns the clock.
+        let _ = js_sys::Reflect::set(scrubber.as_ref(), &JsValue::from_str("value"), &JsValue::from_str(&current.to_string()));
+    }
+}
+
+fn playback_readout_text(current: f64, duration: f64, milliseconds: bool) -> String {
+    format!("{} / {}", fmt_timeline_time(current, milliseconds), fmt_timeline_time(duration, milliseconds))
+}
+
+#[cfg(test)]
+mod playback_readout_tests {
+    use super::*;
+    #[test]
+    fn live_media_time_formats_long_and_short_recordings() {
+        assert_eq!(playback_readout_text(90.0, 3920.0, false), "01:30 / 01:05:20");
+        assert_eq!(playback_readout_text(0.125, 5.924, true), "00:00.125 / 00:05.924");
+        assert_ne!(playback_readout_text(2.0, 3920.0, false), playback_readout_text(0.0, 3920.0, false));
+    }
+}

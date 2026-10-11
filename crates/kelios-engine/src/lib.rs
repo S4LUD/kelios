@@ -163,13 +163,12 @@ pub struct EngineConfig {
 
 /// Recommended recording fps for this device (the "use the device fps" mode):
 /// matches the display's refresh rate exactly (75 Hz → 75 fps, 144 Hz →
-/// 144 fps) with no cap. On the software-encode fallback it is capped to
-/// 30 so weak machines stay within the performance budget (plan §3.2
-/// rule 2, §4).
+/// 144 fps) without an artificial upper cap or software-encoder downgrade.
+/// Actual capture throughput remains dependent on the device and encoder.
 pub fn recommended_fps() -> u32 {
     kelios_capture::primary_refresh_hz()
         .unwrap_or(30)
-        .clamp(1, 240)
+        .max(1)
 }
 
 /// Summary of either a combined recording or a separate-media project.
@@ -191,7 +190,7 @@ pub fn recommended_fps_for_target(target: &CaptureTarget) -> u32 {
     kelios_capture::target_refresh_hz(target)
         .or_else(kelios_capture::primary_refresh_hz)
         .unwrap_or(30)
-        .clamp(1, 240)
+        .max(1)
 }
 
 /// Shared pipeline counters.

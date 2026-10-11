@@ -16,6 +16,7 @@ impl ProjectManifest {
     /// Applies one non-destructive edit transactionally. The manifest is only
     /// replaced after the complete result passes project validation.
     pub fn apply_edit(&mut self, operation: EditOperation) -> Result<(), ProjectEditError> {
+        let changes_extent = operation.changes_timeline_extent();
         let sync_recording_sidecars = self.edit_changes_screen_timing(&operation);
         let mut edited = self.clone();
         edited.apply_edit_unchecked(operation)?;
@@ -23,6 +24,7 @@ impl ProjectManifest {
             edited.sync_recording_sidecars();
         }
         edited.normalize_clip_effects();
+        if changes_extent { edited.refresh_edited_duration()?; }
         edited.validate().map_err(ProjectEditError::InvalidResult)?;
         *self = edited;
         Ok(())

@@ -11,7 +11,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 16;
+pub const CURRENT_SCHEMA_VERSION: u32 = 17;
 pub const MIN_CURSOR_SIZE_PERCENT: u16 = 50;
 pub const MAX_CURSOR_SIZE_PERCENT: u16 = 200;
 pub const fn default_cursor_size_percent() -> u16 {
@@ -1005,6 +1005,7 @@ pub fn default_camera_composition(mask: VisualMask, source_aspect: f64) -> Compo
     CompositionRect { x_milli: 980 - width_milli, y_milli: 980 - height_milli, width_milli, height_milli }
 }
 mod decode;
+mod duration;
 mod encoding;
 pub use encoding::*;
 mod edits;

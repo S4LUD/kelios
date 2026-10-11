@@ -47,28 +47,10 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
     std::fs::create_dir_all(&recording_out_dir)
         .with_context(|| format!("create_dir_all {}", recording_out_dir.display()))?;
 
-    // Software-encode fallback caps to 30 fps (plan §3.2 rule 2); hardware
-    // encoders take the requested fps as-is. Probing also warms the cached
-    // backend detection the encoder thread would do anyway.
-    let backend = kelios_encode::preflight(&recording_out_dir)?;
-    let requested_fps = config.fps.clamp(1, 240);
-    let fps = if backend == kelios_encode::Backend::X264 {
-        requested_fps.min(30)
-    } else {
-        requested_fps
-    };
-    if requested_fps != config.fps {
-        info!(
-            "recording frame rate clamped from {} to {requested_fps} fps",
-            config.fps
-        );
-    }
-    if fps != requested_fps {
-        info!(
-            "software encoder fallback: capping recording from {} to {fps} fps",
-            requested_fps
-        );
-    }
+    // Validate encoder availability without silently reducing the selected
+    // frame rate on either hardware or software encoding.
+    kelios_encode::preflight(&recording_out_dir)?;
+    let fps = config.fps.max(1);
 
     // Capture and every media worker are prewarmed against an armed clock.
     // Timeline zero is released only after the transform has a real frame.

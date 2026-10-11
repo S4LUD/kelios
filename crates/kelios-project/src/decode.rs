@@ -82,7 +82,8 @@ pub fn decode_manifest(
         }
         // Older versions use serde defaults for newer non-destructive
         // clip, track, and camera-mask controls, so migration needs no rewrite.
-        if matches!(manifest.schema_version, 2..=15) {
+        let legacy_duration = matches!(manifest.schema_version, 2..=16);
+        if legacy_duration {
             manifest.schema_version = CURRENT_SCHEMA_VERSION;
         }
         if manifest.recording_source_asset_id.is_none() {
@@ -107,6 +108,7 @@ pub fn decode_manifest(
                 manifest.duration_ticks,
             );
         }
+        if legacy_duration { manifest.repair_legacy_recording_duration(); }
         manifest.validate()?;
         return Ok(manifest);
     }

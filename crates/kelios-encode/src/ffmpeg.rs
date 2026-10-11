@@ -70,7 +70,7 @@ pub fn probe_media(path: &Path) -> Result<MediaProbe> {
         .output()
         .with_context(|| format!("failed to inspect {}", path.display()))?;
     let description = String::from_utf8_lossy(&output.stderr);
-    let fps = parse_ffmpeg_fps(&description).unwrap_or(30).clamp(1, 240);
+    let fps = parse_ffmpeg_fps(&description).unwrap_or(30).max(1);
     let dimensions = parse_ffmpeg_dimensions(&description);
     // Still-image inputs have dimensions but no container duration. Timeline
     // placement supplies their duration; callers importing video/audio still

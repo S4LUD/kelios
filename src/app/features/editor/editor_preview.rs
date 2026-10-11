@@ -209,6 +209,17 @@ pub(super) fn EditorPreview(
     });
     let mut playback_clock = playing;
     let mut playback_playhead = playhead_seconds;
+    // Covers history, AI application and other project replacement paths,
+    // not only edits dispatched through the ordinary mutation queue.
+    use_effect(move || {
+        let duration = session.read().as_ref().map(|active| active.project.duration_seconds()).unwrap_or_default();
+        if *playback_playhead.peek() > duration {
+            playback_playhead.set(duration);
+            playback_clock.set(false);
+            seek_editor_media_to_timeline(duration, false);
+            sync_editor_playback_readouts(duration, duration);
+        }
+    });
     let playback_video_slot = active_video_slot;
     let mut playback_camera_layout = use_signal(|| usize::MAX);
     use_future(move || {
@@ -265,6 +276,7 @@ pub(super) fn EditorPreview(
                         }
                         timeline
                     });
+                    sync_editor_playback_readouts(timeline, playback_duration);
                     let camera_layout = session
                         .read()
                         .as_ref()
@@ -1135,7 +1147,7 @@ pub(super) fn EditorPreview(
                 div {
                     class: "editor-preview-fullscreen-controls",
                     onclick: move |event| event.stop_propagation(),
-                    span { class: "editor-preview-fullscreen-time",
+                    span { class: "editor-preview-fullscreen-time", "data-editor-playback-clock": "true", "data-clock-milliseconds": "false",
                         {format!(
                             "{} / {}",
                             fmt_timeline_time(timeline_seconds, false),
