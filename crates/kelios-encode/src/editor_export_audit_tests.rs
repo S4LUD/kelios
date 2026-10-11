@@ -8,6 +8,26 @@ use std::{
 struct Fixture(PathBuf);
 
 #[test]
+#[ignore = "explicit read-only recording qualification; requires KELIOS_TEST_ZOOM_MANIFEST and KELIOS_TEST_ZOOM_EXPORT"]
+fn exports_existing_zoom_recording_without_changing_sources() {
+    let manifest = PathBuf::from(std::env::var_os("KELIOS_TEST_ZOOM_MANIFEST").expect("manifest path"));
+    let destination = PathBuf::from(std::env::var_os("KELIOS_TEST_ZOOM_EXPORT").expect("separate test destination"));
+    let root = manifest.parent().unwrap();
+    assert!(!destination.starts_with(root), "test output must be outside the original recording");
+    let bytes = std::fs::read(&manifest).unwrap();
+    let project = decode_manifest(&bytes, "test-existing").unwrap();
+    assert_eq!(project.auto_zoom.as_ref().unwrap().algorithm_version, AUTO_ZOOM_ALGORITHM_VERSION);
+    let assets: Vec<_> = project.assets.iter().map(|asset| (asset.id.clone(), root.join(&asset.relative_path))).collect();
+    let originals: Vec<_> = assets.iter().map(|(_, path)| (path.clone(), std::fs::read(path).unwrap())).collect();
+    let duration = project.duration_seconds();
+    export_editor_project(EditorExportRequest { project, assets, destination: destination.clone(), quality: EditorExportQuality::Original },
+        EditorExportControl { cancel: Arc::new(AtomicBool::new(false)), progress_milli: Arc::new(AtomicU64::new(0)) }).unwrap();
+    assert!((probe_media(&destination).unwrap().duration_s - duration).abs() < 0.05);
+    assert_eq!(std::fs::read(manifest).unwrap(), bytes);
+    for (path, original) in originals { assert_eq!(std::fs::read(path).unwrap(), original); }
+}
+
+#[test]
 fn deleting_ends_exports_only_retained_middle_without_blank_tail() {
     let fixture = Fixture::new();
     let source = fixture.video("screen.mp4", "blue", "160x90", 4.0, false);

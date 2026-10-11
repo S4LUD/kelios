@@ -226,9 +226,9 @@ fn automatic_zoom_stops_at_speed_boundaries_and_excludes_imported_media() {
     assert!(plan.segments.iter().all(|s| s.end_ticks <= boundary || s.start_ticks >= boundary));
     assert!(plan.segments.iter().all(|s| s.end_ticks <= recording_end));
     // The click at source 4.2s is now 0.6s into the second clip;
-    // its smooth activation delay is also halved, from 100ms to 50ms.
+    // its smooth activation delay is also halved, from 40ms to 20ms.
     let fast = plan.segments.iter().find(|s| s.start_ticks >= boundary).unwrap();
-    assert_eq!(fast.start_ticks, boundary + 650_000);
+    assert_eq!(fast.start_ticks, boundary + 620_000);
     assert_eq!(plan.transform_at(recording_end + 500_000).scale, 1.0);
 }
 #[test]

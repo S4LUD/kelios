@@ -1,6 +1,6 @@
 use super::*;
 
-pub const AUTO_ZOOM_ALGORITHM_VERSION: u32 = 3;
+pub const AUTO_ZOOM_ALGORITHM_VERSION: u32 = 4;
 const MAX_FOCUS_POINTS_PER_SEGMENT: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,7 +130,7 @@ pub struct AutoZoomSegment {
     pub hold_until_ticks: u64,
     pub end_ticks: u64,
     pub scale_milli: u16,
-    /// Retimed focus glide; absent in legacy and one-times source plans.
+    /// Retimed base glide; adaptive burst timing is resolved from focus points.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus_glide_ticks: Option<u64>,
     pub focus: Vec<AutoZoomFocusPoint>,
@@ -250,7 +250,9 @@ impl AutoZoomPlan {
                 if previous
                     .focus
                     .last()
-                    .is_none_or(|last| focus_distance(*last, point) >= 100)
+                    // Keep nearby controls in one stable frame instead of
+                    // chasing every small click or typing-position change.
+                    .is_none_or(|last| focus_distance(*last, point) >= stable_focus_radius(previous.scale_milli))
                 {
                     if previous.focus.len() >= MAX_FOCUS_POINTS_PER_SEGMENT {
                         previous
@@ -339,35 +341,90 @@ impl AutoZoomPlan {
 impl AutoZoomMotion {
     pub const fn activity_delay_ticks(self) -> u64 {
         match self {
-            Self::Smooth => 100_000,
-            Self::Responsive => 80_000,
+            Self::Smooth => 40_000,
+            Self::Responsive => 20_000,
         }
     }
 
     pub const fn enter_duration_ticks(self) -> u64 {
         match self {
-            Self::Smooth => 680_000,
-            Self::Responsive => 450_000,
+            Self::Smooth => 450_000,
+            Self::Responsive => 300_000,
         }
     }
 
     pub const fn exit_duration_ticks(self) -> u64 {
         match self {
-            Self::Smooth => 640_000,
-            Self::Responsive => 400_000,
+            Self::Smooth => 460_000,
+            Self::Responsive => 300_000,
         }
     }
 
     pub const fn focus_glide_ticks(self) -> u64 {
         match self {
-            Self::Smooth => 600_000,
-            Self::Responsive => 380_000,
+            Self::Smooth => 320_000,
+            Self::Responsive => 200_000,
         }
     }
 }
 
 fn focus_distance(left: AutoZoomFocusPoint, right: AutoZoomFocusPoint) -> u16 {
     left.x.abs_diff(right.x).max(left.y.abs_diff(right.y))
+}
+
+fn stable_focus_radius(scale_milli: u16) -> u16 {
+    // About 12% of the visible source extent; tighter crops have less room.
+    (1_200_000 / u32::from(scale_milli.max(1000))) as u16
+}
+
+/// A resolved pan shared by preview and export. Coordinates remain floating
+/// point so retargeting does not introduce quantization jumps.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AutoZoomFocusTransition {
+    pub start_ticks: u64,
+    pub duration_ticks: u64,
+    pub from_x: f64,
+    pub from_y: f64,
+    pub to_x: f64,
+    pub to_y: f64,
+}
+
+impl AutoZoomFocusTransition {
+    pub fn position_at(self, at_ticks: u64, motion: AutoZoomMotion) -> (f64, f64) {
+        if at_ticks >= self.start_ticks.saturating_add(self.duration_ticks) {
+            return (self.to_x, self.to_y);
+        }
+        let progress = motion_easing(normalized_progress(at_ticks, self.start_ticks,
+            self.start_ticks.saturating_add(self.duration_ticks)), motion);
+        (self.from_x + (self.to_x - self.from_x) * progress,
+         self.from_y + (self.to_y - self.from_y) * progress)
+    }
+}
+
+pub fn auto_zoom_focus_transitions(
+    points: &[AutoZoomFocusPoint], motion: AutoZoomMotion, glide_ticks: u64,
+) -> impl Iterator<Item = AutoZoomFocusTransition> + '_ {
+    points.iter().scan(None::<AutoZoomFocusTransition>, move |state, point| {
+        let target = (f64::from(point.x) / 10_000.0, f64::from(point.y) / 10_000.0);
+        let Some(previous) = *state else {
+            let first = AutoZoomFocusTransition { start_ticks: point.at_ticks, duration_ticks: 1,
+                from_x: target.0, from_y: target.1, to_x: target.0, to_y: target.1 };
+            *state = Some(first);
+            return Some(first);
+        };
+        let (from_x, from_y) = previous.position_at(point.at_ticks, motion);
+        // Bursts shorten the glide proportionally to their spacing, without
+        // imposing unretimed millisecond constants on edited-speed timelines.
+        let spacing = point.at_ticks.saturating_sub(previous.start_ticks);
+        let duration_ticks = spacing.saturating_mul(3).saturating_div(5)
+            .clamp((glide_ticks / 4).max(1), glide_ticks.max(1));
+        let next = AutoZoomFocusTransition {
+            start_ticks: point.at_ticks, duration_ticks, from_x, from_y,
+            to_x: target.0, to_y: target.1,
+        };
+        *state = Some(next);
+        Some(next)
+    })
 }
 
 fn normalized_progress(value: u64, start: u64, end: u64) -> f64 {
@@ -398,33 +455,71 @@ fn interpolated_focus(
     motion: AutoZoomMotion,
     glide_ticks: u64,
 ) -> (f64, f64) {
-    if points.is_empty() {
-        return (0.5, 0.5);
-    }
-    let active_index = points
-        .partition_point(|point| point.at_ticks <= at_ticks)
-        .saturating_sub(1);
-    let right = &points[active_index];
-    let left = active_index
-        .checked_sub(1)
-        .and_then(|index| points.get(index))
-        .unwrap_or(right);
-    let progress = motion_easing(
-        normalized_progress(
-            at_ticks,
-            right.at_ticks,
-            right.at_ticks.saturating_add(glide_ticks),
-        ),
-        motion,
-    );
-    let x = f64::from(left.x) + (f64::from(right.x) - f64::from(left.x)) * progress;
-    let y = f64::from(left.y) + (f64::from(right.y) - f64::from(left.y)) * progress;
-    (x / 10_000.0, y / 10_000.0)
+    let active = points.partition_point(|point| point.at_ticks <= at_ticks).max(1).min(points.len());
+    auto_zoom_focus_transitions(&points[..active], motion, glide_ticks)
+        .last().map_or((0.5, 0.5), |transition| transition.position_at(at_ticks, motion))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn burst_retargets_from_displayed_position_without_jumps() {
+        let points = [
+            AutoZoomFocusPoint { at_ticks: 0, x: 1000, y: 9000 },
+            AutoZoomFocusPoint { at_ticks: 500_000, x: 9000, y: 1000 },
+            AutoZoomFocusPoint { at_ticks: 600_000, x: 2000, y: 8000 },
+            AutoZoomFocusPoint { at_ticks: 640_000, x: 8000, y: 2000 },
+        ];
+        for motion in [AutoZoomMotion::Smooth, AutoZoomMotion::Responsive] {
+            let transitions: Vec<_> = auto_zoom_focus_transitions(&points, motion, motion.focus_glide_ticks()).collect();
+            for pair in transitions.windows(2) {
+                let at = pair[1].start_ticks;
+                assert_eq!(pair[0].position_at(at, motion), pair[1].position_at(at, motion));
+                let before = interpolated_focus(&points, at - 1, motion, motion.focus_glide_ticks());
+                let after = interpolated_focus(&points, at, motion, motion.focus_glide_ticks());
+                assert!((before.0 - after.0).abs() < 0.0001);
+                assert!((before.1 - after.1).abs() < 0.0001);
+            }
+            assert!(transitions[2].duration_ticks < transitions[1].duration_ticks);
+            assert_eq!(interpolated_focus(&points, 1_000_000, motion, motion.focus_glide_ticks()), (0.8, 0.2));
+        }
+    }
+
+    #[test]
+    fn nearby_activity_holds_framing_but_distant_click_retargets() {
+        let events: Vec<_> = [(1_000_000, 3000, 4000), (1_200_000, 3200, 4200),
+            (1_400_000, 3400, 4400), (1_600_000, 9000, 9000)].into_iter()
+            .map(|(at_ticks, x, y)| InteractionEvent { at_ticks, x, y,
+                kind: InteractionKind::Click, cursor: CursorAppearance::Arrow }).collect();
+        let plan = AutoZoomPlan::generate(AutoZoomSettings::default(), &events, 4_000_000).unwrap();
+        assert_eq!(plan.segments.len(), 1);
+        assert_eq!(plan.segments[0].focus.len(), 2);
+        assert_eq!(plan.transform_at(1_500_000).focus_x, 0.3);
+        assert!(plan.transform_at(2_000_000).focus_x > 0.8);
+    }
+
+    #[test]
+    fn burst_motion_is_source_clock_equivalent_at_every_speed() {
+        let original = [AutoZoomFocusPoint { at_ticks: 100_000, x: 0, y: 10_000 },
+            AutoZoomFocusPoint { at_ticks: 700_000, x: 10_000, y: 0 },
+            AutoZoomFocusPoint { at_ticks: 790_000, x: 2000, y: 8000 }];
+        for speed in [250u64, 500, 1000, 2000, 3000] {
+            let retime = |t: u64| (t * 1000 + speed / 2) / speed;
+            let points: Vec<_> = original.iter().map(|p| AutoZoomFocusPoint { at_ticks: retime(p.at_ticks), ..*p }).collect();
+            for motion in [AutoZoomMotion::Smooth, AutoZoomMotion::Responsive] {
+                for time in (100_000..1_200_000).step_by(13_000) {
+                    let source = interpolated_focus(&original, time, motion, motion.focus_glide_ticks());
+                    let edited = interpolated_focus(&points, retime(time), motion, retime(motion.focus_glide_ticks()));
+                    assert!((source.0 - edited.0).abs() < 0.0001);
+                    assert!((source.1 - edited.1).abs() < 0.0001);
+                    assert!((0.0..=1.0).contains(&edited.0));
+                    assert!((0.0..=1.0).contains(&edited.1));
+                }
+            }
+        }
+    }
 
     #[test]
     fn cursor_interpolates_motion_but_holds_across_idle_time() {
@@ -500,10 +595,10 @@ mod tests {
         let plan = AutoZoomPlan::generate(AutoZoomSettings::default(), &interactions, 4_000_000)
             .expect("click should create a plan");
         assert_eq!(plan.segments.len(), 1);
-        assert_eq!(plan.transform_at(1_050_000), AutoZoomTransform::default());
+        assert_eq!(plan.transform_at(1_020_000), AutoZoomTransform::default());
         let entering = plan.transform_at(1_300_000);
         assert!(entering.scale > 1.0 && entering.scale < 1.65);
-        let active = plan.transform_at(2_000_000);
+        let active = plan.transform_at(1_700_000);
         assert!((active.scale - 1.65).abs() < 0.01);
         assert!((active.focus_x - 0.25).abs() < 0.01);
         assert!((active.focus_y - 0.35).abs() < 0.01);
@@ -610,7 +705,7 @@ mod tests {
     }
 
     #[test]
-    fn updating_version_two_zoom_preserves_separate_cursor_rendering() {
+    fn updating_version_two_and_three_zoom_preserves_sources_and_cursor_rendering() {
         let mut project = ProjectManifest::new("auto-zoom-timing-migration", 4.0, 60);
         project.interactions.push(InteractionEvent {
             at_ticks: 1_000_000,
@@ -626,13 +721,17 @@ mod tests {
         );
         project.pointer_overlay = true;
         project.baked_cursor = false;
-        project.auto_zoom.as_mut().unwrap().algorithm_version = 2;
-
-        let encoded = serde_json::to_vec(&project).unwrap();
-        let migrated = decode_manifest(&encoded, "unused").unwrap();
-        assert!(!migrated.baked_cursor);
-        let plan = migrated.auto_zoom.unwrap();
-        assert_eq!(plan.algorithm_version, AUTO_ZOOM_ALGORITHM_VERSION);
-        assert!(plan.transform_at(1_600_000).scale > 1.5);
+        for version in [2, 3] {
+            project.auto_zoom.as_mut().unwrap().algorithm_version = version;
+            let encoded = serde_json::to_vec(&project).unwrap();
+            let migrated = decode_manifest(&encoded, "unused").unwrap();
+            assert!(!migrated.baked_cursor);
+            assert_eq!(migrated.interactions, project.interactions);
+            assert_eq!(migrated.assets, project.assets);
+            assert_eq!(migrated.tracks, project.tracks);
+            let plan = migrated.auto_zoom.unwrap();
+            assert_eq!(plan.algorithm_version, AUTO_ZOOM_ALGORITHM_VERSION);
+            assert!(plan.transform_at(1_600_000).scale > 1.5);
+        }
     }
 }

@@ -879,17 +879,14 @@ fn auto_zoom_focus_expression(
     let coordinate = |point: &kelios_project::AutoZoomFocusPoint| {
         f64::from(if horizontal { point.x } else { point.y }) / 10_000.0
     };
-    let glide_seconds = ticks_seconds(glide_ticks);
     let mut expression = format!("{:.6}", coordinate(first));
-    for pair in points.windows(2) {
-        let left = pair[0];
-        let right = pair[1];
-        let start = ticks_seconds(right.at_ticks);
-        let progress = normalized_expression(time, start, start + glide_seconds);
+    for transition in kelios_project::auto_zoom_focus_transitions(points, motion, glide_ticks).skip(1) {
+        let start = ticks_seconds(transition.start_ticks);
+        let progress = normalized_expression(time, start, start + ticks_seconds(transition.duration_ticks));
         let eased = motion_easing_expression(&progress, motion);
-        let left_value = coordinate(&left);
-        let delta = coordinate(&right) - left_value;
-        let interpolation = format!("{left_value:.6}+{delta:.6}*({eased})");
+        let left_value = if horizontal { transition.from_x } else { transition.from_y };
+        let delta = if horizontal { transition.to_x } else { transition.to_y } - left_value;
+        let interpolation = format!("{left_value:.12}+{delta:.12}*({eased})");
         expression = format!(r"if(lt({time}\,{start:.9})\,{expression}\,{interpolation})");
     }
     expression
@@ -936,6 +933,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ffmpeg_burst_focus_matches_preview_at_all_supported_speeds() {
+        use kelios_project::{AutoZoomFocusPoint, AutoZoomMotion, auto_zoom_focus_transitions};
+        let original = [AutoZoomFocusPoint { at_ticks: 100_000, x: 1000, y: 9000 },
+            AutoZoomFocusPoint { at_ticks: 700_000, x: 9000, y: 1000 },
+            AutoZoomFocusPoint { at_ticks: 790_000, x: 2000, y: 8000 },
+            AutoZoomFocusPoint { at_ticks: 850_000, x: 8000, y: 2000 }];
+        for speed in [250u64, 500, 1000, 2000, 3000] {
+            let retime = |t: u64| (t * 1000 + speed / 2) / speed;
+            let points: Vec<_> = original.iter().map(|p| AutoZoomFocusPoint { at_ticks: retime(p.at_ticks), ..*p }).collect();
+            for motion in [AutoZoomMotion::Smooth, AutoZoomMotion::Responsive] {
+                let glide = retime(motion.focus_glide_ticks());
+                let x = auto_zoom_focus_expression(&points, "T", true, motion, glide);
+                let y = auto_zoom_focus_expression(&points, "T", false, motion, glide);
+                // Two gray pixels expose FFmpeg's evaluated x/y coordinates.
+                let filter = format!("format=gray,geq=lum='255*if(eq(X\\,0)\\,{x}\\,{y})'");
+                let output = ffmpeg_command().args(["-v", "error", "-f", "lavfi", "-i", "color=s=2x2:r=100:d=5",
+                    "-vf", &filter, "-frames:v", "500", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"])
+                    .output().expect("FFmpeg is required for export parity qualification");
+                assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+                assert_eq!(output.stdout.len(), 2000);
+                for (frame, pixels) in output.stdout.chunks_exact(4).enumerate() {
+                    let at = frame as u64 * 10_000;
+                    let expected = auto_zoom_focus_transitions(&points, motion, glide)
+                        .take_while(|t| t.start_ticks <= at).last()
+                        .map_or((0.1, 0.9), |t| t.position_at(at, motion));
+                    assert!((f64::from(pixels[0]) - expected.0 * 255.0).abs() <= 1.1, "x frame {frame}, speed {speed}, {motion:?}");
+                    assert!((f64::from(pixels[1]) - expected.1 * 255.0).abs() <= 1.1, "y frame {frame}, speed {speed}, {motion:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn pointer_zoom_expressions_include_only_overlapping_segments() {
         let interactions = (0..50)
             .map(|index| kelios_project::InteractionEvent {
@@ -955,8 +985,8 @@ mod tests {
 
         let full = auto_zoom_state_expressions(&plan, "t");
         let local = auto_zoom_state_expressions_in_window(&plan, "t", Some((1_000_000, 1_450_000)));
-        assert!(local.0.contains("1.100000000"));
-        assert!(!local.0.contains("5.100000000"));
+        assert!(local.0.contains("1.040000000"));
+        assert!(!local.0.contains("5.040000000"));
         assert!(full.0.len() > local.0.len() * 10);
         assert!(full.1.len() > local.1.len() * 10);
     }
@@ -996,7 +1026,7 @@ mod tests {
                 y: 1000,
             },
             kelios_project::AutoZoomFocusPoint {
-                at_ticks: 900_000,
+                at_ticks: 1_900_000,
                 x: 9000,
                 y: 9000,
             },
@@ -1020,7 +1050,7 @@ mod tests {
         assert!(fast.2.contains("0.300000000"));
         plan.segments[0].focus_glide_ticks = None;
         let legacy = auto_zoom_state_expressions(&plan, "t");
-        assert!(legacy.1.contains("0.600000000"));
+        assert!(legacy.1.contains("0.320000000"));
         assert_ne!(fast.1, legacy.1);
     }
 
