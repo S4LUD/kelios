@@ -16,7 +16,10 @@ pub(super) fn AnnotationOverlay() -> Element {
     let mut scene = use_signal(AnnotationScene::default);
     let mut undo = use_signal(Vec::<Vec<AnnotationStroke>>::new);
     let mut redo = use_signal(Vec::<Vec<AnnotationStroke>>::new);
-    let tool = use_signal(|| AnnotationTool::Pen);
+    let mut tool = use_signal(|| AnnotationTool::Pen);
+    let mut drawing_enabled = use_signal(|| false);
+    let mut erasing = use_signal(|| false);
+    let mut input_generation = use_signal(|| 0u64);
     let color = use_signal(|| COLORS[0]);
     let width = use_signal(|| 6u16);
     let mut drawing = use_signal(|| false);
@@ -25,6 +28,13 @@ pub(super) fn AnnotationOverlay() -> Element {
     let mut last_publish_ms = use_signal(|| 0.0f64);
 
     let mut finish_stroke = move || {
+        if !drawing() { return; }
+        if let Some(id) = pointer_id() {
+            if let Some(element) = web_sys::window().and_then(|w| w.document())
+                .and_then(|d| d.get_element_by_id("annotation-canvas")) {
+                let _ = element.release_pointer_capture(id);
+            }
+        }
         drawing.set(false);
         pointer_id.set(None);
         let mut next = scene.read().clone();
@@ -34,47 +44,54 @@ pub(super) fn AnnotationOverlay() -> Element {
     };
     use_future(move || async move {
         super::overlays::set_transparent_document_background();
+        let mut status_tick = 0u8;
         loop {
-            if let Ok(next) = serde_wasm_bindgen::from_value::<StatusInfo>(
-                invoke("get_status", JsValue::UNDEFINED).await,
-            ) {
-                if !next.annotation_active && status.read().annotation_active {
-                    let mut cleared = scene.read().clone();
-                    cleared.revision = cleared.revision.wrapping_add(1).max(1);
-                    cleared.strokes.clear();
-                    scene.set(cleared.clone());
-                    undo.set(Vec::new());
-                    redo.set(Vec::new());
-                    publish_scene(cleared, true);
+            if status_tick == 0 {
+                if let Ok(next) = serde_wasm_bindgen::from_value::<StatusInfo>(
+                    invoke("get_status", JsValue::UNDEFINED).await,
+                ) {
+                    if next.annotation_active != status.read().annotation_active {
+                        finish_stroke();
+                        drawing_enabled.set(false);
+                    }
+                    if next.recording && !was_recording() {
+                        let empty = AnnotationScene {
+                            revision: scene.read().revision.wrapping_add(1).max(1),
+                            ..Default::default()
+                        };
+                        scene.set(empty);
+                        undo.set(Vec::new());
+                        redo.set(Vec::new());
+                        drawing.set(false);
+                        pointer_id.set(None);
+                        drawing_enabled.set(false);
+                    }
+                    was_recording.set(next.recording);
+                    status.set(next);
                 }
-                if next.recording && !was_recording() {
-                    let empty = AnnotationScene {
-                        revision: scene.read().revision.wrapping_add(1).max(1),
-                        ..Default::default()
-                    };
-                    scene.set(empty);
-                    undo.set(Vec::new());
-                    redo.set(Vec::new());
-                    drawing.set(false);
-                    pointer_id.set(None);
-                }
-                was_recording.set(next.recording);
-                status.set(next);
             }
-            sleep_ms(80).await;
+            status_tick = (status_tick + 1) % 3;
+            let generation = input_generation();
+            let regions = annotation_toolbar_regions();
+            let args = serde_json::json!({"generation": generation, "drawing": drawing_enabled() && status.read().annotation_active, "regions": regions});
+            if let Ok(args) = serde_wasm_bindgen::to_value(&args) {
+                if let Ok(response) = serde_wasm_bindgen::from_value::<serde_json::Value>(invoke("set_annotation_input_mode", args).await) {
+                    if let Some(current) = response.get("data").and_then(|v| v.as_u64()) {
+                        if current != generation {
+                            finish_stroke();
+                            drawing_enabled.set(false);
+                            input_generation.set(current);
+                        }
+                    }
+                }
+            }
+            sleep_ms(32).await;
         }
     });
 
     let close_mode = move || async move {
-        drawing.set(false);
-        pointer_id.set(None);
-        let mut cleared = scene.read().clone();
-        cleared.revision = cleared.revision.wrapping_add(1).max(1);
-        cleared.strokes.clear();
-        scene.set(cleared.clone());
-        undo.set(Vec::new());
-        redo.set(Vec::new());
-        publish_scene(cleared, true);
+        finish_stroke();
+        drawing_enabled.set(false);
         let _ = invoke("close_annotation_mode", JsValue::UNDEFINED).await;
     };
 
@@ -86,9 +103,12 @@ pub(super) fn AnnotationOverlay() -> Element {
             tabindex: "0",
             onkeydown: move |event| {
                 if event.key() == Key::Escape {
-                    spawn(close_mode());
+                    event.prevent_default();
+                    finish_stroke();
+                    drawing_enabled.set(false);
                     return;
                 }
+                if !drawing_enabled() { return; }
                 let modifiers = event.modifiers();
                 let command = modifiers.contains(Modifiers::CONTROL) || modifiers.contains(Modifiers::META);
                 let shift = modifiers.contains(Modifiers::SHIFT);
@@ -106,12 +126,12 @@ pub(super) fn AnnotationOverlay() -> Element {
             },
             svg {
                 id: "annotation-canvas",
-                class: "annotation-canvas",
-                style: "cursor: url('{ANNOTATION_PENCIL_CURSOR}') 3 29, crosshair;",
+                class: if drawing_enabled() { "annotation-canvas drawing" } else { "annotation-canvas interacting" },
+                style: if drawing_enabled() { format!("cursor: url('{ANNOTATION_PENCIL_CURSOR}') 3 29, crosshair;") } else { "cursor: default;".to_owned() },
                 view_box: "0 0 10000 10000",
                 preserve_aspect_ratio: "none",
                 onpointerdown: move |event| {
-                    if !status.read().annotation_active { return; }
+                    if !status.read().annotation_active || !drawing_enabled() { return; }
                     if event.data().trigger_button()
                         != Some(dioxus::html::input_data::MouseButton::Primary) { return; }
                     event.prevent_default();
@@ -125,7 +145,7 @@ pub(super) fn AnnotationOverlay() -> Element {
                     {
                         let _ = element.set_pointer_capture(id);
                     }
-                    let erasing = tool() == AnnotationTool::Pen && width() == 0;
+                    let erasing = erasing();
                     if !erasing && scene.read().strokes.len() >= kelios_project::MAX_ANNOTATION_STROKES {
                         return;
                     }
@@ -222,16 +242,39 @@ pub(super) fn AnnotationOverlay() -> Element {
             if status.read().annotation_active {
                 AnnotationToolbar {
                     tool,
+                    drawing_enabled,
+                    erasing,
                     color,
                     width,
                     scene,
                     undo,
                     redo,
-                    on_close: move |_| { spawn(close_mode()); }
+                    on_close: move |_| { spawn(close_mode()); },
+                    on_select_tool: move |(chosen, erase)| {
+                        finish_stroke();
+                        let enabled = next_drawing_enabled(drawing_enabled(), tool(), erasing(), chosen, erase);
+                        tool.set(chosen);
+                        erasing.set(erase);
+                        drawing_enabled.set(enabled);
+                    }
                 }
             }
         }
     }
+}
+
+fn next_drawing_enabled(enabled: bool, current: AnnotationTool, erasing: bool,
+    chosen: AnnotationTool, erase: bool) -> bool {
+    !(enabled && current == chosen && erasing == erase)
+}
+
+fn annotation_toolbar_regions() -> Vec<[f64; 4]> {
+    let Some(document) = web_sys::window().and_then(|w| w.document()) else { return Vec::new(); };
+    let Ok(elements) = document.query_selector_all(".annotation-toolbar, .annotation-thickness-menu") else { return Vec::new(); };
+    (0..elements.length()).filter_map(|i| elements.item(i))
+        .filter_map(|node| node.dyn_into::<web_sys::Element>().ok())
+        .map(|element| { let rect = element.get_bounding_client_rect(); [rect.x(), rect.y(), rect.width(), rect.height()] })
+        .collect()
 }
 
 fn normalized_pointer(x: f64, y: f64) -> AnnotationPoint {
@@ -484,7 +527,21 @@ pub(super) fn stroke_path(stroke: &AnnotationStroke) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_stroke_width;
+    use super::{normalize_stroke_width, next_drawing_enabled};
+    use kelios_project::AnnotationTool;
+
+    #[test]
+    fn every_tool_can_be_selected_deselected_and_switched_without_resetting_preferences() {
+        for chosen in [AnnotationTool::Pen, AnnotationTool::Highlighter, AnnotationTool::Line,
+            AnnotationTool::Arrow, AnnotationTool::Rectangle, AnnotationTool::Ellipse] {
+            assert!(next_drawing_enabled(false, AnnotationTool::Pen, false, chosen, false));
+            assert!(!next_drawing_enabled(true, chosen, false, chosen, false));
+            assert!(next_drawing_enabled(false, chosen, false, chosen, false));
+        }
+        assert!(next_drawing_enabled(true, AnnotationTool::Pen, false, AnnotationTool::Pen, true));
+        assert!(!next_drawing_enabled(true, AnnotationTool::Pen, true, AnnotationTool::Pen, true));
+        assert!(next_drawing_enabled(true, AnnotationTool::Pen, true, AnnotationTool::Highlighter, false));
+    }
 
     #[test]
     fn stroke_width_tracks_the_selected_area_size() {

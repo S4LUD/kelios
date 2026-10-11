@@ -415,6 +415,7 @@ button.floating-source.active { color: #315ed2; background: rgba(82, 121, 232, .
 .annotation-root { position: fixed; inset: 0; overflow: hidden; background: transparent; outline: none; }
 .annotation-canvas { position: absolute; top: var(--annotation-canvas-y, 0); left: var(--annotation-canvas-x, 0); z-index: 1; display: block; width: var(--annotation-canvas-width, 100%); height: var(--annotation-canvas-height, 100%); overflow: visible; touch-action: none; }
 .annotation-canvas path { pointer-events: none; }
+.annotation-canvas.interacting { pointer-events: none; }
 .annotation-root.active .annotation-canvas { cursor: crosshair; }
 .annotation-toolbar { position: absolute; top: var(--annotation-toolbar-top, 18px); left: var(--annotation-toolbar-left, 50%); z-index: 2; display: flex; width: max-content; max-width: calc(100vw - 32px); min-height: 46px; padding: 5px; align-items: center; gap: 3px; color: #27304d; background: linear-gradient(145deg, rgba(239,245,255,.97), rgba(250,245,249,.97)); border: 0; border-radius: 14px; box-shadow: none; transform: translateX(-50%); backdrop-filter: blur(18px); }
 button.annotation-tool { display: grid; width: 34px; min-width: 34px; height: 34px; min-height: 34px; padding: 0; place-items: center; color: #737d9f; background: transparent; border: 0; border-radius: 9px; box-shadow: none; }

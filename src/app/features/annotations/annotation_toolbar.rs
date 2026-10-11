@@ -4,14 +4,16 @@ use super::*;
 #[component]
 pub(super) fn AnnotationToolbar(
     tool: Signal<AnnotationTool>,
+    drawing_enabled: Signal<bool>,
+    erasing: Signal<bool>,
     color: Signal<[u8; 4]>,
     width: Signal<u16>,
     scene: Signal<AnnotationScene>,
     undo: Signal<Vec<Vec<AnnotationStroke>>>,
     redo: Signal<Vec<Vec<AnnotationStroke>>>,
     on_close: EventHandler<()>,
+    on_select_tool: EventHandler<(AnnotationTool, bool)>,
 ) -> Element {
-    let mut tool = tool;
     let mut color = color;
     let mut width = width;
     let mut scene = scene;
@@ -25,22 +27,16 @@ pub(super) fn AnnotationToolbar(
         nav {
             class: "annotation-toolbar",
             aria_label: "Screen drawing tools",
-            onpointerenter: move |_| async move {
-                set_cursor_suppressed(true).await;
-            },
-            onpointerleave: move |_| async move {
-                set_cursor_suppressed(false).await;
-            },
-            ToolButton { label: "Pen", active: tool() == AnnotationTool::Pen && width() > 0, onclick: move |_| { tool.set(AnnotationTool::Pen); width.set(6); }, Pencil { size: 18, stroke_width: 2 } }
-            ToolButton { label: "Highlighter", active: tool() == AnnotationTool::Highlighter, onclick: move |_| { if width() == 0 { width.set(6); } tool.set(AnnotationTool::Highlighter); }, Highlighter { size: 18, stroke_width: 2 } }
-            ToolButton { label: "Line", active: tool() == AnnotationTool::Line, onclick: move |_| tool.set(AnnotationTool::Line), Minus { size: 18, stroke_width: 2 } }
-            ToolButton { label: "Arrow", active: tool() == AnnotationTool::Arrow, onclick: move |_| tool.set(AnnotationTool::Arrow), ArrowUpRight { size: 18, stroke_width: 2 } }
-            ToolButton { label: "Rectangle", active: tool() == AnnotationTool::Rectangle, onclick: move |_| tool.set(AnnotationTool::Rectangle), RectangleHorizontal { size: 18, stroke_width: 2 } }
-            ToolButton { label: "Ellipse", active: tool() == AnnotationTool::Ellipse, onclick: move |_| tool.set(AnnotationTool::Ellipse), Circle { size: 18, stroke_width: 2 } }
-            ToolButton { label: "Eraser", active: tool() == AnnotationTool::Pen && width() == 0, onclick: move |_| { tool.set(AnnotationTool::Pen); width.set(0); }, BrushCleaning { size: 18, stroke_width: 2 } }
+            ToolButton { label: "Pen", active: drawing_enabled() && !erasing() && tool() == AnnotationTool::Pen, onclick: move |_| on_select_tool.call((AnnotationTool::Pen, false)), Pencil { size: 18, stroke_width: 2 } }
+            ToolButton { label: "Highlighter", active: drawing_enabled() && tool() == AnnotationTool::Highlighter, onclick: move |_| on_select_tool.call((AnnotationTool::Highlighter, false)), Highlighter { size: 18, stroke_width: 2 } }
+            ToolButton { label: "Line", active: drawing_enabled() && tool() == AnnotationTool::Line, onclick: move |_| on_select_tool.call((AnnotationTool::Line, false)), Minus { size: 18, stroke_width: 2 } }
+            ToolButton { label: "Arrow", active: drawing_enabled() && tool() == AnnotationTool::Arrow, onclick: move |_| on_select_tool.call((AnnotationTool::Arrow, false)), ArrowUpRight { size: 18, stroke_width: 2 } }
+            ToolButton { label: "Rectangle", active: drawing_enabled() && tool() == AnnotationTool::Rectangle, onclick: move |_| on_select_tool.call((AnnotationTool::Rectangle, false)), RectangleHorizontal { size: 18, stroke_width: 2 } }
+            ToolButton { label: "Ellipse", active: drawing_enabled() && tool() == AnnotationTool::Ellipse, onclick: move |_| on_select_tool.call((AnnotationTool::Ellipse, false)), Circle { size: 18, stroke_width: 2 } }
+            ToolButton { label: "Eraser", active: drawing_enabled() && erasing(), onclick: move |_| on_select_tool.call((AnnotationTool::Pen, true)), BrushCleaning { size: 18, stroke_width: 2 } }
             span { class: "annotation-divider" }
             div { class: "annotation-thickness",
-                onkeydown:move |event|{if thickness_open()&&event.key()==Key::Escape {event.stop_propagation();thickness_open.set(false);}},
+                onkeydown:move |event|{if thickness_open()&&event.key()==Key::Escape {thickness_open.set(false);}},
                 button {
                     class: if thickness_open() { "annotation-thickness-trigger open" } else { "annotation-thickness-trigger" },
                     aria_label: "Choose stroke thickness. Current: {selected_label}",
@@ -72,7 +68,7 @@ pub(super) fn AnnotationToolbar(
             span { class: "annotation-divider" }
             ToolButton { label: "Undo", active: false, disabled: undo.read().is_empty(), onclick: move |_| restore_history(scene, undo, redo), Undo2 { size: 18, stroke_width: 2 } }
             ToolButton { label: "Redo", active: false, disabled: redo.read().is_empty(), onclick: move |_| restore_history(scene, redo, undo), Redo2 { size: 18, stroke_width: 2 } }
-            ToolButton { label: "Clear", active: false, disabled: scene.read().strokes.is_empty(), onclick: move |_| {
+            ToolButton { label: "Clear all", active: false, disabled: scene.read().strokes.is_empty(), onclick: move |_| {
                 push_history(undo, scene.read().strokes.clone());
                 redo.set(Vec::new());
                 let mut next = scene.read().clone();
@@ -81,7 +77,7 @@ pub(super) fn AnnotationToolbar(
                 scene.set(next.clone());
                 publish_scene(next, true);
             }, Trash { size: 18, stroke_width: 2 } }
-            ToolButton { label: "Finish drawing", active: false, onclick: move |_| on_close.call(()), X { size: 18, stroke_width: 2 } }
+            ToolButton { label: "Close drawing controls", active: false, onclick: move |_| on_close.call(()), X { size: 18, stroke_width: 2 } }
         }
     }
 }

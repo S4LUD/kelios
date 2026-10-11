@@ -217,7 +217,7 @@ fn hide_notes(app: tauri::AppHandle, app_state: State<AppState>) -> OpResult<()>
     state.visible = false;
     state.revision = state.revision.wrapping_add(1);
     if let Some(recording) = app_state.0.lock().unwrap().as_ref() {
-        recording.set_cursor_suppressed(false);
+        set_other_recording_cursor_suppressed(recording, false);
     }
     OpResult::ok(())
 }

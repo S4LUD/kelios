@@ -238,6 +238,7 @@ pub fn run() {
             show_notes,
             hide_notes,
             close_annotation_mode,
+            set_annotation_input_mode,
             set_annotation_scene,
             begin_area_selection,
             get_area_selection_request,

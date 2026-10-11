@@ -31,3 +31,14 @@ assert(tracks.includes('owner.native_session_id() == owner_session'),'context ac
 assert(tracks.includes('super::editor_timeline::TrackSpeedPicker'),'clip speed must reuse the whole-track speed slider UI');
 assert(!tracks.includes('clip-speed-menu-option'),'do not replace the shared slider with a separate option list');
 console.log('Clip speed menu guards passed: context-menu-only action, clip-scoped mutation, protected gestures and session ownership.');
+const drawingOverlay=readFileSync(new URL('../src/app/features/annotations/annotation_overlay.rs',import.meta.url),'utf8');
+const drawingToolbar=readFileSync(new URL('../src/app/features/annotations/annotation_toolbar.rs',import.meta.url),'utf8');
+const drawingNative=readFileSync(new URL('../src-tauri/src/app/windows/annotation_window.rs',import.meta.url),'utf8');
+const closeDrawing=drawingOverlay.slice(drawingOverlay.indexOf('let close_mode'),drawingOverlay.indexOf('rsx!'));
+assert(!closeDrawing.includes('strokes.clear')&&!closeDrawing.includes('undo.set'),'closing controls must preserve drawings and history');
+assert(!drawingOverlay.includes('publish_scene(cleared'),'native toolbar closure must not erase the scene');
+assert(drawingOverlay.includes('!status.read().annotation_active || !drawing_enabled()'));
+assert(drawingToolbar.includes('on_select_tool.call((AnnotationTool::Pen, true))'),'eraser mode must not overwrite pen thickness');
+assert(drawingNative.includes('generation != self.generation || !active'),'late input updates cannot reactivate a closed/reopened overlay');
+assert(drawingNative.includes('!active || (!input.drawing && !toolbar_hit)'),'Interact mode must pass desktop clicks through while retaining toolbar access');
+console.log('Drawing interaction guards passed: no automatic tool, preserved drawings/history, explicit erase and native click-through.');
