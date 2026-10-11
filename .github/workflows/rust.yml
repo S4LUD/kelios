@@ -16,6 +16,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Prepare verified FFmpeg for native builds and tests
+        shell: pwsh
+        run: |
+          ./scripts/prepare-windows-ci-ffmpeg.ps1
+          node scripts/verify-ffmpeg-distribution.mjs --audit
+
       - name: Cache
         uses: actions/cache@v5.1.0
         with:
