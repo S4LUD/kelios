@@ -227,6 +227,14 @@ implemented. Real-provider and hardware/release acceptance is not complete;
 automatic transcription/subjective cleanup and cloud sharing are not advertised
 as available features.
 
+The assistant uses one versioned editing policy for OpenAI-compatible and Claude
+providers. It emphasizes purposeful pacing, readable captions, restrained effects
+and plain-language responses while keeping suggestions within registered tools,
+approved evidence and the user's approval setting. The policy lives in
+`src-tauri/src/app/ai/editing_instructions.rs`; it does not grant media access or
+replace native edit validation. Offline tests cover prompt delivery and permission
+boundaries, not live-model editing quality.
+
 ## Project documentation
 
 - [Active AI plan and checklist](AI_EDITING_PRODUCTION_PLAN.md)

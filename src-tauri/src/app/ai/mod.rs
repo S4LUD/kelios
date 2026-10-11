@@ -1,4 +1,5 @@
 mod adapters;
+mod editing_instructions;
 pub mod transcription;
 mod streaming;
 pub mod credentials;
