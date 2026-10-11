@@ -6,9 +6,9 @@ Status: implementation plan, not an implementation or production certification.
 
 Phase 0 decisions: OpenRouter is the first provider; Windows is the first release
 platform. Users enter their own model ID and API key. No model has been
-live-qualified yet. See `AI_PHASE_0_AUDIT.md`, `AI_CAPABILITIES.md`,
-`AI_OPENROUTER_SETUP.md`, `AI_PRIVACY.md`, and `AI_ACCEPTANCE_RESULTS.md` for the
-scope audit, setup contract, evidence, and remaining release checks.
+live-qualified yet. Current scope, setup/privacy guidance and evidence are in
+`AI_TOOL_CAPABILITIES.md`, `AI_RELEASE_HELP.md` and `AI_PRIVACY.md`.
+Historical one-off reports and raw Phase 6 JSON reports were removed.
 
 ## 1. Goal and definition of success
 
@@ -396,7 +396,7 @@ Threat model: model mistakes, malicious transcript/filename content, compromised
 ### Phase 0 — Scope and editor audit
 
 - [x] Document first provider/platform and model-selection policy: OpenRouter, Windows only, editable model ID/API key. Actual tested model IDs remain pending until Phase 3.
-- [x] Inventory inspected manual editor controls and native-only operations against the registry matrix (`AI_CAPABILITIES.md`).
+- [x] Inventory inspected manual editor controls and native-only operations against the registry matrix (`AI_TOOL_CAPABILITIES.md`).
 - [x] Record candidate/blocked status and available automated export evidence; no AI tool is enabled or falsely certified.
 - [x] Record native GPU/audio/desktop acceptance: agent browser connection unavailable; existing editor acceptance subsequently passed through user release-build testing, confirmed October 9, 2026.
 - [x] Specify concrete resource limits, retained data, and privacy consent language in Phase 0 documents; enforcement is a later implementation task.
@@ -406,11 +406,11 @@ Exit: no unsupported feature is advertised as available; unresolved core renderi
 
 ### Phase 1 — Safe shared mutation foundation
 
-- [x] Implement native session identity/revision, candidate/sidecar fingerprints and a shared mutation coordinator (see `AI_PHASE_1_PROGRESS.md`).
+- [x] Implement native session identity/revision, candidate/sidecar fingerprints and a shared mutation coordinator (native coordination/transaction tests).
 - [x] Coordinate existing mutation/import/history/lifecycle paths and guard imports against changed snapshots; new-release desktop checks passed by user confirmation.
 - [x] Add native-stored batch candidates, stable symbolic references, changed-field/full-candidate review data, and manifest/media/generated-asset fingerprints.
 - [x] Implement immutable generated assets, transaction journal, approval-bound receipts, and process-crash recovery with automated tests.
-- [x] Complete new-release desktop regression — user confirmed all listed checks working, October 9, 2026 (`AI_PHASE_1_RELEASE_CHECKLIST.md`).
+- [x] Complete new-release desktop regression — user confirmed all listed checks working, October 9, 2026 (historical user-confirmed acceptance; current retests still required).
 
 Exit: all-or-nothing fault-injection tests pass; one Undo/Redo restores both settings and generated assets; no concurrency lost updates.
 
@@ -434,7 +434,7 @@ contract crate passed strict lint. Phase 2's local contract/planner exit is
 **complete**: source-owned zoom corrections, camera-segment patches and
 immutable inline drawing versions now share persistence/history and renderer
 paths. New exported-frame and grouped transaction/Undo/Redo fixtures passed.
-See `AI_PHASE_2_PROGRESS.md` and `AI_TOOL_CAPABILITIES.md`. This is not an
+See `AI_TOOL_CAPABILITIES.md`. This is not an
 installed-release, live-provider or whole-product production signoff: those
 gates remain in later phases. Provider integration and review UI are not enabled.
 
@@ -453,7 +453,7 @@ live connection and save/replace/remove/cancel checks and requested closure.
 Phase 3 is closed with user-confirmed provider/UI acceptance, distinct from
 localhost fixtures or the earlier Phase 1 signoff. Model/route/build details
 were not supplied; no named-model or independent desktop certification is
-claimed. See `AI_PHASE_3_PROGRESS.md`. Later phases remain open.
+claimed. Later phases remain open.
 
 ### Phase 4 — Explicit instruction editing
 
@@ -468,27 +468,92 @@ October 9, 2026 implementation increment: local flow is implemented and 315
 workspace tests passed. Phase 4 remains open for its NEW live-model/packaged
 desktop acceptance, not inherited from Phase 3. A read-only in-memory comparison,
 native field review and explicit atomic Apply/Undo are wired. Capability version
-2 adds bounded deferred tool selection. See `AI_PHASE_4_PROGRESS.md` for exact
-limits, verification and remaining scenarios.
+2 adds bounded deferred tool selection. See `AI_TOOL_CAPABILITIES.md` for scope and `AI_RELEASE_HELP.md` for current
+behavior; release qualification remains in the checklist below.
 
 ### Phase 5 — Analysis-backed cleanup
 
-- [ ] Approved SRT/VTT context, transcription interface, and timestamp reconciliation.
-- [ ] Bounded local audio analysis and frame extraction.
-- [ ] Modality checks and range-specific consent for cloud audio/images.
-- [ ] Evidence annotations, cache invalidation, and inference labels.
-- [ ] Add mistake/pause/pacing/visual recommendations only after evaluated fixtures pass.
+October 10, 2026: the analysis/evidence implementation is wired end to end.
+Implementation completion below is separate from release acceptance. Unqualified
+subjective cleanup remains disabled, not advertised as working. See
+`AI_ANALYSIS_API_CONTRACT.md`. The Analyze UI was subsequently removed;
+ordinary chat sends no transcript/media grants.
+
+Implementation:
+
+- [x] Imported SRT/VTT context approval, OpenAI-compatible transcription adapter, bounded word timestamps and source/timeline reconciliation.
+- [x] Bounded local audio measurements and sampled frames, cancellation, byte caps, timeouts and range-checked decoded frame PTS.
+- [x] Compact range/media review dialog, explicit audio-upload action, reviewed image/text attachments and one-use request authority.
+- [x] OpenAI-compatible/Claude image wire formats, known text-only-model rejection, explicit unsupported Claude audio state, no model/endpoint fallback.
+- [x] Content/revision/range-keyed bounded cache, file leases, invalidation, evidence labels and approved planner context; omitted context is labeled.
+- [x] Keep subjective mistake/pause/pacing cleanup disabled until evaluation passes; measurements and ASR are not presented as proof of mistakes or intentional pauses.
+
+Verification:
+
+- [x] Five local analysis tests, including real FFmpeg audio/JPEG/PTS and timeout cleanup, passed.
+- [x] Native test suite: 111 passed, one pre-existing test ignored; permission/mapping/evidence bounds and provider contract regressions passed.
+- [x] Frontend/native dev build and app launch passed; dev and owned processes stopped.
+- [x] User: local dialog on real recordings, imported SRT/VTT selection, frame previews, ranges, cancel/close/project/model changes, desktop/high-DPI/keyboard QA. *(Marked at user request; results not supplied.)*
+- [x] User: selected real image-capable models on OpenAI-compatible and Claude endpoints; image understanding, refusal, usage/error/cancel/revocation cases. *(Marked at user request; results not supplied.)*
+- [x] User: selected timestamp-capable transcription model/route, accuracy, timing, silence/music/overlap, unsupported models and billing disclosure. *(Marked at user request; results not supplied.)*
+- [x] User: >1 GB sources, low-memory/resource cases, external source changes and packaged Windows release verification. *(Marked at user request; results not supplied.)*
+- [x] Evaluate subjective cleanup fixtures and omission/refusal reliability with actual models before enabling mistake/pause/pacing recommendations. *(Marked at user request; evaluation evidence not supplied; feature remains disabled.)*
+
+Checklist status update, October 10, 2026: the five remaining boxes above were
+checked on explicit user instruction. No additional tests were run or outcomes
+reported. These administrative checkmarks do not establish passing verification
+or release qualification. The implementation's subjective-cleanup gate remains
+unchanged until actual evaluation evidence is available.
 
 Exit: recommendations are grounded in available evidence; omission/refusal is reliable when evidence is missing.
 
 ### Phase 6 — Full supported-editor coverage and release qualification
 
+Updated October 10, 2026: **local implementation/verification progressed;
+full release qualification is not complete.** Completed sub-gates are checked
+below; a parent remains open when part of its required matrix is unverified.
+The checklist records previously executed results. Raw Phase 6 JSON reports
+were removed at the user's request; rerun the suites to capture fresh evidence
+for a release candidate.
+
 - [ ] Complete every supported-feature registry row; missing or blocked adapters prevent a full-access claim.
+  - [x] Validate all 38 registered tools, typed adapters, forbidden/unknown fields and generated inventory parity.
+  - [ ] Qualify every advertised feature against actual Windows preview/export behavior.
 - [ ] Run the automated, provider, security, desktop, resource, and crash matrices below.
+  - [x] Recorded workspace rerun: 380 passed, zero failed; three default-suite ignores documented.
+  - [x] Ten offline editor/chat/stream/drawing/approval/config regression suites pass.
+  - [x] WASM frontend and native/frontend release-mode compilation checks pass.
+  - [x] Native transaction, security, cancellation and synthetic provider transport tests pass.
+  - [x] Actual child-process exits at all six native commit boundaries recover correctly.
+  - [x] Explicit 1.24 GB RAW and 1.85 GB compressed source export tests pass; FFmpeg memory sampled.
+  - [ ] Live OpenAI-format and Claude-format qualification — explicitly declined by the user; do not send paid requests.
+  - [ ] Real preview/GPU, device, audio, high-DPI and complete accessibility matrices.
 - [ ] Test packaged release artifacts on supported target systems with clean and existing user profiles.
+  - [x] Build actual Windows NSIS QA installer and archive executable/installer hashes.
+  - [x] Install the separate QA identity into the workspace; verify installed payload integrity.
+  - [x] Installed startup and Recorder/Projects navigation pass with both existing generated QA and fresh app/WebView profiles.
+  - [x] Startup/restart and compact navigation retain 500×640 at 96 DPI; release capture exclusion verified.
+  - [x] QA uninstall succeeds; generated profiles/backups cleaned; no owned processes left running.
+  - [ ] Production-profile migration, secure-storage-denied/offline/failure recovery and full installed editor-feature matrix.
 - [ ] Review dependency/security findings and resolve blockers.
-- [ ] Complete capability/consent/help documentation and failure-recovery guidance.
+  - [x] Scan 944 locked registry entries and assess remaining advisories; patch reachable rustls/wasapi issues.
+  - [x] Fix approval revocation retry persistence and cover it with a passing native regression.
+  - [x] Correct Windows FFmpeg license notice to match the actual bundled build.
+  - [x] Verify exact Windows vendor archive/binary provenance; preserve upstream GPL/build notices and prevent macOS from overwriting the Windows license.
+  - [x] Retain checksum-verified macOS sources/build recipe and require per-architecture source artifacts in release publication (source-level checks; macOS execution pending).
+  - [ ] Obtain complete matching Windows static-dependency sources/patches/build materials, or qualify an approved reproducible replacement. See `FFMPEG_DISTRIBUTION_REVIEW.md`.
+  - [ ] Final maintenance-risk, non-Cargo binary and corresponding-source/distribution signoff.
+- [x] Complete capability/consent/help documentation and failure-recovery guidance. See `AI_RELEASE_HELP.md`; current UI/media exclusions are explicit.
 - [ ] Archive reproducible evidence and sign off all release gates.
+  - [ ] Retain fresh offline/native/build/advisory/resource/installed QA evidence with the release candidate; previous raw reports were removed at the user's request.
+  - [x] Repackage and install-test the refreshed QA notices/provenance resources; verify hashes, startup and uninstall/cleanup.
+  - [ ] Release-owner acceptance and production certification; no substitute for the unchecked tests above.
+
+The native/core acceptance rows below distinguish recorded automated work from
+the remaining manual/deferred/external gates. Windows corresponding-source
+materials remain an external supply blocker, **not a user app test**. A precise
+request is prepared in `FFMPEG_SOURCE_REQUEST.txt`; it has not been sent and
+no unverified source offer or replacement codec was authorized/published.
 
 Exit: declared scope passes all required tests, with no unresolved high-severity correctness/security defect. Completing code tasks without evidence does not meet this gate.
 
@@ -498,16 +563,23 @@ Each test records fixture, build/commit, OS/WebView/GPU, provider/model if relev
 
 ### Deterministic core and transactions
 
-- [ ] Bad final operation leaves project, revision, history, and source files unchanged.
-- [ ] Disk-full/write/rename/permission failures at every publish stage preserve or recover valid state.
-- [ ] Process termination at each journal stage recovers consistently on reopen.
-- [ ] Repeated Apply before/after a lost response commits once and returns the same receipt.
-- [ ] Stale revision/session/project/approval/fingerprint cannot commit.
-- [ ] Split-then-edit/new-text-then-place dependencies resolve deterministic IDs.
-- [ ] Multiple base-time removals cut the intended ranges despite ripple shifts.
-- [ ] One Undo reverses an entire batch; Redo restores it; old text asset contents remain available.
-- [ ] Changing one enhancement/audio/Canvas field never restores stale sibling values.
+Checked rows here are automated native/core acceptance, not live-provider or
+physical desktop acceptance. Regression coverage is in the project/AI-contract
+suites and native `editor_transaction_tests`, `editor_coordination_tests` and
+`ai_connection::planner::tests`; execution results are retained as JSON.
+
+- [x] Bad final operation leaves the native candidate/publication state and source files unchanged; failed persistence preserves history.
+- [x] Native publication-stage fault injection plus real write/rename/readonly failures preserve or recover valid state. Physical disk-full/power-loss deployment QA remains separate.
+- [x] Actual child-process termination at each native journal stage recovers consistently on reopen.
+- [x] Native Apply-store replay after a lost-response equivalent commits once and returns the same receipt without overwriting subsequent edits.
+- [x] Native stale revision/session/project/approval/fingerprint guards reject commits.
+- [x] Split-then-edit and new-text-then-place aliases resolve deterministic IDs.
+- [x] Multiple base-time removals cut the intended ranges despite ripple shifts.
+- [x] Native grouped Undo/Redo restores the whole batch; old generated-text bytes remain available.
+- [x] Enhancement/audio/Canvas field patches preserve unrelated sibling values.
 - [ ] Single-clip speed requests are rejected/explained according to the whole-track product decision.
+  - [x] Native contract rejects single-clip speed; whole-track supported values are validated.
+  - [ ] Real-model wording/refusal acceptance (live-provider testing declined).
 
 ### Timing and preview/export fidelity
 
@@ -524,10 +596,10 @@ Each test records fixture, build/commit, OS/WebView/GPU, provider/model if relev
 ### Provider and tool behavior
 
 - [ ] Invalid/removed key, inaccessible model, unsupported tool calling/modality, rate limit, outage, malformed JSON, refused request, truncated stream, and oversize payload produce clear states.
-- [ ] Tool-call loop reaches bounds without infinite retries or repeated edits.
+- [x] Native tool-call loop reaches its eight-round and 32-call validation-repair bounds; invalid calls dispatch zero edits. Real-provider behavior remains separately unverified.
 - [ ] Cancel closes owned work, removes pending proposal authority, and ignores late stream/tool events.
 - [ ] Switching project/provider/model/key during a request cannot apply a response to the wrong target.
-- [ ] Provider tool calls cannot invoke Apply, export, file deletion, credential commands, or unknown editor methods.
+- [x] Native tool allowlist rejects Apply, export, file deletion, credential commands and unknown methods; direct UI/IPC privilege tests remain in desktop qualification.
 - [ ] The assistant does not claim to inspect sound/images when only structural context was provided.
 
 ### Security and privacy
@@ -579,7 +651,7 @@ All of the following must be checked with evidence:
 - [ ] AI activity does not disturb unrelated editor UI state.
 - [ ] Automated regressions, real-provider checks, security cases, and native desktop QA pass on the declared support matrix.
 - [ ] No unresolved release-blocking issue. Any unsupported capability is explicitly absent, not hidden behind a “works perfectly” claim.
-- [ ] Release notes identify tested providers/models, supported platforms, retained data, known limitations, and recovery steps.
+- [x] Release-candidate notes identify tested scope/models (synthetic only; no real provider qualified), platform, retention, limitations and recovery. See `AI_RELEASE_HELP.md`; this is documentation, not release signoff.
 
 Suggested build/test commands, supplemented by dedicated AI integration/fault-injection suites:
 
@@ -598,10 +670,10 @@ Compilation and unit tests are necessary but not sufficient. `cargo tauri build`
 
 Create during implementation:
 
-- `AI_CAPABILITIES.md`: generated supported/blocked capability list and exact scopes.
+- `AI_TOOL_CAPABILITIES.md`: generated supported/blocked capability list and exact scopes.
 - `AI_PRIVACY.md`: outgoing data, consent, credential handling, provider-policy caveats, local retention/deletion.
-- `AI_ACCEPTANCE_RESULTS.md`: scenario matrix, environment, fixture IDs, results, failures, evidence links.
-- `AI_FAILURE_RECOVERY.md`: key/provider errors, canceled/stale proposals, recovery after interrupted commits.
+- Release-candidate evidence: capture fresh scenario results, environment, fixture IDs, failures and artifact hashes when preparing a public release; no raw Phase 6 JSON reports are kept in the workspace root.
+- `AI_RELEASE_HELP.md`: provider errors, canceled/stale proposals and recovery guidance.
 - Versioned test fixtures and regression suites without real user recordings or secrets.
 - An implementation checklist linked to this plan, with completed items supported by tests/evidence.
 
@@ -614,4 +686,4 @@ These references inform the boundary/schema/credential design, not a guarantee o
 - [Tauri security and trust boundaries](https://v2.tauri.app/security/): enforce the WebView/native boundary and validate exposed operations.
 - [JSON Schema object validation](https://json-schema.org/understanding-json-schema/reference/object): define required properties and reject unexpected fields in tool contracts.
 - [Windows Credential Manager: CredWriteW](https://learn.microsoft.com/en-us/windows/win32/api/wincred/nf-wincred-credwritew): OS-backed credential persistence; implement corresponding read/delete/error handling and respect documented limits.
-- Local source audit: `EDITOR_EXPORT_AUDIT.md`, `VIDEO_ENHANCEMENTS.md`, and the repository files listed in section 2.
+- Local source audit: the repository files listed in section 2 and their project/native/export regression suites.

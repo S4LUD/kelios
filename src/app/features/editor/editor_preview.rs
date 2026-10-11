@@ -1061,6 +1061,7 @@ pub(super) fn EditorPreview(
                     }
                     if let Some((annotation_id, annotation_source, annotation_start, annotation_end, annotation_source_start, annotation_source_duration)) = annotation_preview {
                         super::editor_annotations::EditorAnnotations {
+                            error,
                             key: "{annotation_id}",
                             source: annotation_source,
                             override_document: project.drawing_document(&annotation_id).cloned(),

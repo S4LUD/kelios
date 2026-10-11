@@ -1,4 +1,5 @@
-const MAX_EDITOR_MANIFEST_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_EDITOR_MANIFEST_BYTES: u64 = kelios_project::MAX_PROJECT_MANIFEST_BYTES as u64;
+const MAX_EDITOR_DOCUMENT_BYTES: u64 = kelios_project::MAX_PROJECT_CACHE_BYTES as u64;
 
 fn read_manifest_candidate(
     path: &std::path::Path,
@@ -10,7 +11,8 @@ fn read_manifest_candidate(
     if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_EDITOR_MANIFEST_BYTES {
         return Err(format!("{} is missing, empty, or too large", path.display()));
     }
-    let bytes = std::fs::read(path)
+    // Bound the actual read too: a file may grow after the metadata check.
+    let bytes = editor_read_bounded(path, MAX_EDITOR_MANIFEST_BYTES)
         .map_err(|error| format!("could not read {}: {error}", path.display()))?;
     decode_manifest(&bytes, legacy_project_id)
         .map_err(|error| format!("{} is invalid: {error}", path.display()))
@@ -45,6 +47,16 @@ fn publish_recovered_manifest(
     project: &ProjectManifest,
 ) -> Result<(), String> {
     let manifest = project_root.join("project.json");
+    let temporary = project_root.join(format!("project.recovery.{}.tmp", std::process::id()));
+    let bytes = kelios_project::encode_manifest(project)
+        .map_err(|error| format!("could not encode recovered project: {error}"))?;
+    let mut file = std::fs::File::create(&temporary)
+        .map_err(|error| format!("could not create recovered manifest: {error}"))?;
+    std::io::Write::write_all(&mut file, &bytes)
+        .map_err(|error| format!("could not write recovered manifest: {error}"))?;
+    file.sync_all()
+        .map_err(|error| format!("could not flush recovered manifest: {error}"))?;
+    drop(file);
     if manifest.exists() {
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -54,16 +66,6 @@ fn publish_recovered_manifest(
         std::fs::rename(&manifest, corrupt)
             .map_err(|error| format!("could not preserve corrupt manifest: {error}"))?;
     }
-    let temporary = project_root.join(format!("project.recovery.{}.tmp", std::process::id()));
-    let bytes = serde_json::to_vec_pretty(project)
-        .map_err(|error| format!("could not encode recovered project: {error}"))?;
-    let mut file = std::fs::File::create(&temporary)
-        .map_err(|error| format!("could not create recovered manifest: {error}"))?;
-    std::io::Write::write_all(&mut file, &bytes)
-        .map_err(|error| format!("could not write recovered manifest: {error}"))?;
-    file.sync_all()
-        .map_err(|error| format!("could not flush recovered manifest: {error}"))?;
-    drop(file);
     std::fs::rename(&temporary, &manifest)
         .map_err(|error| format!("could not publish recovered manifest: {error}"))?;
     let _ = std::fs::write(
@@ -85,9 +87,15 @@ fn read_or_recover_manifest(
     legacy_project_id: &str,
 ) -> Result<ProjectManifest, String> {
     let manifest = project_root.join("project.json");
-    if let Ok(project) = read_manifest_candidate(&manifest, legacy_project_id) {
-        return Ok(project);
+    // Exceeding the resource policy is not evidence of corruption. Never
+    // replace an oversized primary with an older backup merely to fit it.
+    if manifest.metadata().is_ok_and(|metadata| metadata.len() > MAX_EDITOR_MANIFEST_BYTES) {
+        return Err("project metadata exceeds the supported size limit".into());
     }
+    let primary_error = match read_manifest_candidate(&manifest, legacy_project_id) {
+        Ok(project) => return Ok(project),
+        Err(error) => error,
+    };
     let mut failures = Vec::new();
     for candidate in recovery_candidates(project_root) {
         match read_manifest_candidate(&candidate, legacy_project_id) {
@@ -100,7 +108,7 @@ fn read_or_recover_manifest(
         }
     }
     Err(if failures.is_empty() {
-        String::from("project manifest is missing or invalid and no recovery copy is available")
+        format!("{primary_error}; no valid recovery copy is available")
     } else {
         format!("project recovery failed: {}", failures.join("; "))
     })
@@ -109,6 +117,39 @@ fn read_or_recover_manifest(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_documents_above_old_limits_load_without_rewriting() {
+        let root = std::env::temp_dir().join(format!("kelios-recovery-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("project.json");
+        let project = ProjectManifest::new("long-recording", 65.0 * 60.0, 60);
+        let mut bytes = serde_json::to_vec_pretty(&project).unwrap();
+        bytes.resize(17 * 1024 * 1024, b' ');
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(read_or_recover_manifest(&root, "legacy").unwrap(), project);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(!root.join(".kelios-recovery-notice").exists());
+        std::fs::File::create(&path).unwrap().set_len(MAX_EDITOR_MANIFEST_BYTES + 1).unwrap();
+        assert!(read_manifest_candidate(&path, "legacy").unwrap_err().contains("too large"));
+        std::fs::write(root.join("project.previous.json"), kelios_project::encode_manifest(&project).unwrap()).unwrap();
+        assert!(read_or_recover_manifest(&root, "legacy").unwrap_err().contains("size limit"));
+        assert_eq!(path.metadata().unwrap().len(), MAX_EDITOR_MANIFEST_BYTES + 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires an explicitly selected existing project; read-only"]
+    fn verifies_user_selected_manifest_read_only() {
+        let path = std::path::PathBuf::from(std::env::var_os("KELIOS_TEST_EXISTING_MANIFEST").expect("select a manifest"));
+        let before = editor_read_bounded(&path, MAX_EDITOR_MANIFEST_BYTES).unwrap();
+        let project = read_manifest_candidate(&path, "legacy").unwrap();
+        let compact = kelios_project::encode_manifest(&project).unwrap();
+        assert_eq!(decode_manifest(&compact, "legacy").unwrap(), project);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        println!("Read-only validation: {:.1} seconds, {} tracks, {} events, {} original bytes, {} compact bytes",
+            project.duration_seconds(), project.tracks.len(), project.interactions.len(), before.len(), compact.len());
+    }
 
     #[test]
     fn restores_the_newest_valid_backup_and_leaves_a_notice() {

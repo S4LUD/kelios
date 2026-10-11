@@ -1,0 +1,18 @@
+Subject: Matching corresponding source/build materials for FFmpeg 8.1.1 full Windows build
+
+Prepared request only — not sent.
+
+For ffmpeg-8.1.1-full_build.7z (archive SHA-256
+5df9759304b5714cc99ff46af8a73d83217a51726524516ffb25501e754a5873),
+ffmpeg.exe SHA-256
+09948d4cdd0650da6ff5a87577469f2a218dc2615ae379f8f734d24c49de0f73:
+
+Please identify the complete matching corresponding-source package and build
+instructions, including static dependency revisions, applied patches, build
+recipes/options and license/copyright notices. We verified the executable
+matches this archive and the FFmpeg core commit is
+239f2c733de417201d7ad3b3b8b0d9b63285b2b1. The README's dependency/version list
+does not by itself establish the complete build closure, notably entries such
+as openal-soft latest. A link to an existing complete archive is welcome.
+
+No representation of a public source offer or legal certification is made.

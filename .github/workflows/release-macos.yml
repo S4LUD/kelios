@@ -112,7 +112,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
-          path: target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+          path: |
+            target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+            target/ffmpeg-source/*.tar.gz
           if-no-files-found: error
 
   publish:
@@ -130,4 +132,13 @@ jobs:
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" artifacts/*.dmg --generate-notes --verify-tag
+        run: |
+          # Missing source artifacts must stop publication, not silently emit
+          # a binary-only release. Sources share the release/download location.
+          shopt -s nullglob
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            sources=(artifacts/ffmpeg-*-$target-source.tar.gz)
+            test "${#sources[@]}" -eq 1
+            test -f "${sources[0]}"
+          done
+          gh release create "$GITHUB_REF_NAME" artifacts/*.dmg artifacts/*-source.tar.gz --generate-notes --verify-tag

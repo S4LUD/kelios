@@ -13,7 +13,7 @@ nnnoiseless = { version = "=0.5.2", default-features = false }
 tracing = "0.1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-wasapi = "0.24"
+wasapi = "0.25"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 cpal = "0.18.2"

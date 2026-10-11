@@ -620,6 +620,8 @@ pub(super) struct EditorRecordingEntry {
     pub(super) duration_s: Option<f64>,
     pub(super) track_count: usize,
     pub(super) size_bytes: u64,
+    #[serde(default)]
+    pub(super) load_error: Option<String>,
 }
 
 #[derive(Clone, PartialEq)]

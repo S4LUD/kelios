@@ -41,14 +41,10 @@ fn set_recording_delete_confirmation(
     };
     let scale = controls.scale_factor().unwrap_or(1.0).max(0.5);
     let gap = (6.0 * scale).round() as i32;
-    let mut x = position.x + controls_size.width as i32 - confirmation_size.width as i32;
-    if let Ok(Some(monitor)) = controls.current_monitor() {
-        let left = monitor.position().x;
-        let right = left + monitor.size().width as i32 - confirmation_size.width as i32;
-        x = x.clamp(left, right.max(left));
-    }
-    let y = position.y - confirmation_size.height as i32 - gap;
-    let _ = confirmation.set_position(tauri::PhysicalPosition::new(x, y));
+    let x = (i64::from(position.x) + i64::from(controls_size.width) - i64::from(confirmation_size.width))
+        .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    let area = floating_work_area(&controls).unwrap_or((i32::MIN,i32::MIN,0,0));
+    let _ = confirmation.set_position(attached_popup_position(x,position,controls_size,confirmation_size,gap,area));
     configure_floating_window(&confirmation);
     require_window_capture_excluded(&confirmation);
     if !confirmation.is_visible().unwrap_or(false) {

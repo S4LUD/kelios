@@ -37,4 +37,12 @@ jobs:
         run: cargo build --locked --verbose
 
       - name: Run tests
-        run: cargo test --locked --verbose
+        run: cargo test --workspace --locked --verbose
+
+      - name: Offline editor and AI regressions
+        run: node scripts/test-release-offline.mjs
+
+      - name: Check WebView frontend
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo check --locked -p kelios-ui --target wasm32-unknown-unknown

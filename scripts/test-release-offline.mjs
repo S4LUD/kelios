@@ -1,0 +1,57 @@
+// Reproducible, offline regression gate. No builds, servers, credentials or media uploads.
+// Run from any directory: node scripts/test-release-offline.mjs
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const checks = [
+  'test-video-adjustments.mjs', 'test-native-editor-bridge.mjs',
+  'test-editor-ai-stream.mjs', 'test-analysis-effect.mjs',
+  'test-chat-submission.mjs', 'test-ai-review-ui.mjs',
+  'test-workspace-sizing.mjs', 'test-drawing-preview-policy.mjs',
+  'test-drawing-preview-timing.mjs',
+  'test-lockfile-audit.mjs',
+  'test-single-instance.mjs',
+  'test-floating-toolbar-bounds.mjs',
+];
+const git = args => {
+  const result = spawnSync('git', args, {cwd:root, encoding:'utf8', timeout:10000});
+  return result.status === 0 ? result.stdout.trim() : null;
+};
+// Include untracked implementation files: a tracked diff alone cannot identify
+// the new modules in a dirty release candidate. Never enumerate user profiles,
+// media, environment files or credential storage. Only repo code/config paths.
+const sourcePaths = git(['ls-files','--cached','--others','--exclude-standard','-z']);
+const implementation = sourcePaths === null ? null : [...new Set(sourcePaths.split('\0'))]
+  .filter(path => /^(?:Cargo\.(?:toml|lock)|src-tauri\/tauri\.conf\.json|(?:src|src-tauri|crates|assets|scripts)\/.*\.(?:rs|js|mjs|css|html|toml))$/.test(path))
+  .sort().map(path => [path,createHash('sha256').update(readFileSync(new URL(path,new URL('../',import.meta.url)))).digest('hex')]);
+const results = checks.map(name => {
+  const path = fileURLToPath(new URL(name, import.meta.url));
+  const result = spawnSync(process.execPath, [path], {
+    cwd:root, encoding:'utf8', timeout:30000, maxBuffer:1024*1024,
+  });
+  return {
+    check:name,
+    sha256:createHash('sha256').update(readFileSync(path)).digest('hex'),
+    passed:result.status === 0 && !result.error,
+    exitCode:result.status,
+    output:(result.stdout ?? '').trim(),
+    error:result.error ? result.error.code ?? 'execution_failed' : (result.stderr ?? '').trim(),
+  };
+});
+const passed = results.every(result => result.passed);
+console.log(JSON.stringify({
+  schema:1, suite:'kelios-offline-release', timestamp:new Date().toISOString(),
+  commit:git(['rev-parse','HEAD']), dirty:git(['status','--porcelain']) !== '',
+  // Include the tracked patch digest: the commit alone does not identify a dirty tree.
+  trackedDiffSha256:createHash('sha256').update(git(['diff','HEAD']) ?? '').digest('hex'),
+  implementationSha256:implementation === null ? null : createHash('sha256').update(JSON.stringify(implementation)).digest('hex'),
+  implementationFiles:implementation?.length ?? 0,
+  node:process.version, platform:process.platform, arch:process.arch,
+  passed, results,
+  excluded:['Rust execution/compilation','live providers','packaged desktop/GPU/accessibility',
+    'crash/disk fault injection','large compressed media/resource profiling','dependency advisory scan'],
+}, null, 2));
+process.exitCode = passed ? 0 : 1;

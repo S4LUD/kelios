@@ -22,19 +22,25 @@ use tracing::{info, warn};
 
 use kelios_project::{AudioWaveform, DEFAULT_WAVEFORM_POINTS_PER_SECOND, WaveformPeak};
 
+mod editor_analysis;
+pub use editor_analysis::extract_analysis_audio_wav;
 mod editor_annotation_export;
 mod editor_caption_export;
 mod editor_export;
 mod editor_export_graph;
 mod editor_pointer_export;
+mod editor_video_adjustments;
 /// Windows creation flag that keeps the ffmpeg console window from flashing
 /// over the UI (the encoder is spawned from a windowed app).
 mod ffmpeg;
 mod finalize;
-mod editor_video_adjustments;
 mod model;
 mod pipeline;
 
+pub use editor_analysis::{
+    ANALYSIS_VERSION, AudioLevelWindow, LocalAudioEvidence, LocalFrameEvidence,
+    MAX_ANALYSIS_FRAMES, MAX_ANALYSIS_SECONDS, analyze_local_audio, extract_local_frames,
+};
 pub use editor_export::{
     EditorExportControl, EditorExportQuality, EditorExportRequest, export_editor_project,
 };
@@ -75,6 +81,6 @@ pub fn render_svg_asset(svg: &[u8], destination: &Path) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod editor_export_audit_tests;
+#[cfg(test)]
+mod tests;

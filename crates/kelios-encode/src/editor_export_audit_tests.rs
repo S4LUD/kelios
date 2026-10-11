@@ -886,3 +886,41 @@ fn streams_a_gigabyte_source_with_combined_visual_features() {
     assert!(rms(&output, 29.0, 0.5) > 0.05);
     println!("Successfully streamed {size} source bytes with combined effects");
 }
+
+#[test]
+#[ignore = "explicit resource test: generates over 1 GB of compressed H.264 noise and exports a retimed interval"]
+fn streams_a_gigabyte_compressed_source_after_retiming() {
+    let root = Fixture::new();
+    let source = root.0.join("large-compressed.mp4");
+    let started = std::time::Instant::now();
+    // Deliberately high entropy: the bytes must be actual compressed frames,
+    // not sparse files, repeated padding or inflated container metadata.
+    assert!(ffmpeg_command().args([
+        "-v", "error", "-f", "lavfi", "-i",
+        "color=gray:size=1920x1080:rate=30:duration=16",
+        "-vf", "noise=alls=100:allf=t+u:all_seed=137",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "0",
+        "-pix_fmt", "yuv420p", "-threads", "2",
+    ]).arg(&source).status().unwrap().success());
+    let size = std::fs::metadata(&source).unwrap().len();
+    assert!(size > 1_000_000_000, "compressed fixture too small: {size}");
+    let original = probe_media(&source).unwrap();
+    assert_eq!((original.width, original.height), (Some(1920), Some(1080)));
+    let mut project = ProjectManifest::new("large-compressed", 16.0, 30);
+    project.add_recording_track(TrackKind::Screen, "large-compressed.mp4");
+    project.apply_edit(EditOperation::DeleteRange {
+        start_ticks: 0, end_ticks: 12_000_000,
+    }).unwrap();
+    project.apply_edit(EditOperation::SetTrackSpeed {
+        track_id: "track-screen".into(), speed_milli: 2000,
+    }).unwrap();
+    let output = root.export(project, vec![("asset-screen".into(), source.clone())],
+        "large-compressed-retimed.mp4");
+    let exported = probe_media(&output).unwrap();
+    assert!((exported.duration_s - 2.0).abs() < 0.2);
+    assert_eq!((exported.width, exported.height), (Some(1920), Some(1080)));
+    assert_eq!(frame(&output, 1.9).len(), 1920 * 1080 * 3);
+    assert_eq!(std::fs::metadata(&source).unwrap().len(), size);
+    println!("Compressed fixture: {size} bytes; generate/probe/trim/2x/export/decode in {:.2}s",
+        started.elapsed().as_secs_f64());
+}

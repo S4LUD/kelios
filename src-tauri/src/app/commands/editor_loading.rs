@@ -235,9 +235,9 @@ fn write_combined_project_cache(
         source_modified_ms,
         project: project.clone(),
     };
-    let bytes = serde_json::to_vec_pretty(&payload)
+    let bytes = kelios_project::serialize_bounded_json(&payload, kelios_project::MAX_PROJECT_CACHE_BYTES)
         .map_err(|error| format!("could not encode editor cache: {error}"))?;
-    if bytes.len() > MAX_TRANSACTION_PAYLOAD { return Err("project exceeds the supported cache size".into()); }
+    if bytes.len() as u64 > MAX_EDITOR_DOCUMENT_BYTES { return Err("project exceeds the supported cache size".into()); }
     let temporary = cache_path.with_extension(format!("{}.tmp", std::process::id()));
     let mut file = std::fs::File::create(&temporary)
         .map_err(|error| format!("could not create editor cache: {error}"))?;
@@ -265,7 +265,7 @@ fn read_valid_combined_cache(
     app: &tauri::AppHandle,
     canonical_source: &std::path::Path,
 ) -> Option<ProjectManifest> {
-    const MAX_CACHE_BYTES: u64 = 16 * 1024 * 1024;
+    const MAX_CACHE_BYTES: u64 = MAX_EDITOR_DOCUMENT_BYTES;
     let (source_len, source_modified_ms) = source_fingerprint(canonical_source).ok()?;
     let cache_path = combined_cache_path(app, canonical_source).ok()?;
     let previous = cache_path.with_extension("previous.json");
@@ -273,7 +273,7 @@ fn read_valid_combined_cache(
     for candidate in [&cache_path, &previous] {
         let Ok(metadata) = candidate.metadata() else { continue };
         if !metadata.is_file() || metadata.len() > MAX_CACHE_BYTES { continue; }
-        let Ok(bytes) = std::fs::read(candidate) else { continue };
+        let Ok(bytes) = editor_read_bounded(&candidate, MAX_CACHE_BYTES) else { continue };
         let Ok(mut cache) = serde_json::from_slice::<CombinedProjectCache>(&bytes) else { continue };
         let Ok(project) = upgrade_combined_cache_project(&cache.project) else { continue };
         cache.project = project;
@@ -398,11 +398,12 @@ fn list_editor_recordings_blocking(app: &tauri::AppHandle) -> OpResult<Vec<Edito
             continue;
         }
         if path.is_dir() && path.join("project.json").is_file() {
-            if recover_editor_transactions(app, &path).is_err() { continue; }
-            let (project_root, project) = match read_editor_project(&path) {
+            let (project_root, project) = match recover_editor_transactions(app, &path)
+                .and_then(|_| read_editor_project(&path)) {
                 Ok(project) => project,
                 Err(error) => {
                     eprintln!("could not list editor project {}: {error}", path.display());
+                    recordings.push(unavailable_recording_entry(&path, "Project details could not be loaded. Try opening it again."));
                     continue;
                 }
             };
@@ -434,7 +435,13 @@ fn list_editor_recordings_blocking(app: &tauri::AppHandle) -> OpResult<Vec<Edito
                 track_count: project.tracks.len(),
                 size_bytes,
                 modified_ms,
+                load_error: None,
             });
+            continue;
+        }
+        if path.is_dir() && is_standalone_kelios_recording(&path)
+            && (path.join("screen.mp4").is_file() || path.join("screen.mkv").is_file()) {
+            recordings.push(unavailable_recording_entry(&path, "Recording is still saving or project details are unavailable."));
             continue;
         }
         let extension = path
@@ -473,6 +480,7 @@ fn list_editor_recordings_blocking(app: &tauri::AppHandle) -> OpResult<Vec<Edito
                 .unwrap_or(1),
             size_bytes: metadata.len(),
             modified_ms: metadata_modified_ms(&metadata),
+            load_error: None,
         });
     }
     recordings.sort_by(|left, right| {
@@ -483,6 +491,19 @@ fn list_editor_recordings_blocking(app: &tauri::AppHandle) -> OpResult<Vec<Edito
     });
     recordings.truncate(500);
     OpResult::ok(recordings)
+}
+
+fn unavailable_recording_entry(path: &std::path::Path, message: &str) -> EditorRecordingEntry {
+    EditorRecordingEntry {
+        path: path.to_string_lossy().into_owned(),
+        name: path.file_name().and_then(|name| name.to_str()).unwrap_or("Kelios recording").to_owned(),
+        thumbnail_path: None,
+        duration_s: None,
+        track_count: 0,
+        size_bytes: 0,
+        modified_ms: path.metadata().map(|metadata| metadata_modified_ms(&metadata)).unwrap_or_default(),
+        load_error: Some(message.to_owned()),
+    }
 }
 
 /// Combined recordings created by the recorder have a reserved timestamp stem.
@@ -501,6 +522,15 @@ fn is_standalone_kelios_recording(path: &std::path::Path) -> bool {
 mod standalone_recording_tests {
     use super::is_standalone_kelios_recording;
     use std::path::Path;
+
+    #[test]
+    fn unavailable_recording_remains_a_serializable_library_entry() {
+        let entry = super::unavailable_recording_entry(Path::new("kelios-1790761224562"), "Project details unavailable");
+        let value = serde_json::to_value(&entry).unwrap();
+        assert_eq!(value["name"], "kelios-1790761224562");
+        assert_eq!(value["load_error"], "Project details unavailable");
+        assert!(value["duration_s"].is_null());
+    }
 
     #[test]
     fn exported_files_are_not_projects() {

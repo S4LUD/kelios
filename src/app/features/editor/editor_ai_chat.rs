@@ -1,5 +1,6 @@
 use super::setup::{Status, call};
 use super::*;
+use lucide_dioxus::ShieldAlert;
 
 fn append_chat_message(
     mut messages: Signal<Vec<(String, String, String)>>,
@@ -23,6 +24,10 @@ fn append_chat_message(
 fn prune_unanswered_turns(messages: &mut Vec<(String, String, String)>) {
     while messages.last().is_some_and(|(role, _, _)| role == "user") {messages.pop();}
 }
+fn distinct_thinking(content: &str, thinking: &str) -> bool {
+    let thinking=thinking.trim();
+    !thinking.is_empty() && !content.contains(thinking)
+}
 fn newer_stream_update(expected:&str,last:u64,received:&str,sequence:u64) -> bool {
     !expected.is_empty() && expected==received && sequence>last
 }
@@ -35,6 +40,8 @@ struct Proposal {
 }
 #[derive(Clone, Deserialize)]
 struct Plan {
+    #[serde(default)]
+    auto_apply: bool,
     request_id: String,
     message: String,
     #[serde(default)]
@@ -58,7 +65,6 @@ struct Review {
     before_canvas: Option<(u32, u32)>,
     after_canvas: Option<(u32, u32)>,
     affected_tracks: Vec<(String, usize)>,
-    warnings: Vec<String>,
 }
 #[derive(Deserialize)]
 struct Applied {
@@ -100,9 +106,50 @@ fn ticks_seconds(value: &str, timebase: u32) -> String {
     value
         .parse::<u64>()
         .ok()
-        .map(|v| format!("{:.3}s", v as f64 / f64::from(timebase.max(1))))
+        .map(|v| format!("{:.1}s", v as f64 / f64::from(timebase.max(1))))
         .unwrap_or_else(|| "Unknown".into())
 }
+fn review_summary(review: &Review, timebase: u32) -> Vec<String> {
+    let mut lines=Vec::new();
+    if review.before_duration!=review.after_duration {
+        lines.push(format!("Length: {} → {}",ticks_seconds(&review.before_duration,timebase),ticks_seconds(&review.after_duration,timebase)));
+    }
+    if let (Some((a,b)),Some((c,d)))=(review.before_canvas,review.after_canvas) {
+        if (a,b)!=(c,d){lines.push(format!("Video size: {a} × {b} → {c} × {d}"));}
+    }
+    for change in &review.changes {
+        let line=match change.field.as_str() {
+            "speed_milli" => match(change.before.as_u64(),change.after.as_u64()) {
+                (Some(a),Some(b))=>Some(format!("Speed: {}× → {}×",speed_label(a),speed_label(b))),_=>None,
+            },
+            "gain_milli"=>match(change.before.as_u64(),change.after.as_u64()){
+                (Some(a),Some(b))=>Some(format!("Volume: {}% → {}%",a/10,b/10)),_=>None,
+            },
+            "captions_enabled"=>Some(if change.after==true{"Turn captions on"}else{"Turn captions off"}.into()),
+            "caption_style"=>Some("Update caption style".into()),
+            "muted"=>Some(if change.after==true{"Mute audio"}else{"Unmute audio"}.into()),
+            "timeline_start_ticks"=>Some("Move clips on the timeline".into()),
+            "source_start_ticks"=>Some("Trim the video".into()),
+            "duration_ticks"|"source_duration_ticks"|"schema_version"=>None,
+            "text"=>Some("Update text or captions".into()),
+            "aspect"|"padding_percent"|"background_rgb"=>Some("Update video layout or background".into()),
+            _=>if change.target.contains("/video_adjustments/"){
+                Some(format!("Adjust {}",change.field.replace('_'," ")))
+            }else if change.target.contains("/transcripts/"){Some("Update captions".into())}
+            else if change.target.contains("/visual/"){Some("Update framing or appearance".into())}
+            else if change.target.contains("/audio/"){Some("Adjust audio".into())}
+            else{None},
+        };
+        if let Some(line)=line {if !lines.contains(&line){lines.push(line);}}
+    }
+    if review.generated_assets>0{lines.push("Add new text or graphics".into());}
+    if lines.is_empty(){lines.push("Update your video".into());}
+    lines
+}
+fn speed_label(value: u64) -> String {
+    format!("{:.2}",value as f64/1000.0).trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+#[cfg(test)]
 fn compact(value: &serde_json::Value) -> String {
     let text = value.to_string();
     if text.chars().count() > 120 {
@@ -283,8 +330,11 @@ pub(super) fn AiEditorChat(
     let mut request_id = use_signal(String::new);
     let mut result = use_signal(|| None::<Plan>);
     let mut review = use_signal(|| None::<Review>);
-    let mut accepted_review = use_signal(|| false);
     let mut applied_revision = use_signal(|| None::<EditorRevisionInfo>);
+    let mut approval_mode=use_signal(||"review_first".to_owned());
+    let mut confirmed_approval_mode=use_signal(||"review_first".to_owned());
+    let mut approval_saving=use_signal(||false);
+    let mut failed_response=use_signal(||None::<(String,String)>);
     let mut active_signal = use_signal(|| active);
     use_effect(move || {
         let _count = messages.read().len();
@@ -312,7 +362,6 @@ pub(super) fn AiEditorChat(
             String::new()
         };
         comparison.set(None);
-        accepted_review.set(false);
         if *running.peek() {
             running.set(false);
             phase.set("Canceled — permissions or instruction changed".into());
@@ -332,6 +381,11 @@ pub(super) fn AiEditorChat(
         if active {
             switching_model.set(true);
             spawn(async move {
+                match call::<String>("get_ai_edit_approval",serde_json::json!({})).await {
+                    Ok(mode) if *active_signal.peek() && *connection_epoch.peek()==epoch=>{approval_mode.set(mode.clone());confirmed_approval_mode.set(mode);},
+                    Err(e) if *active_signal.peek() && *connection_epoch.peek()==epoch=>{approval_mode.set("review_first".into());confirmed_approval_mode.set("review_first".into());error.set(e);},
+                    _=>{},
+                }
                 let response = call::<Status>("get_ai_connection", serde_json::json!({})).await;
                 if *active_signal.peek() && *connection_epoch.peek() == epoch {
                     match response {
@@ -360,6 +414,7 @@ pub(super) fn AiEditorChat(
             .map(|s| s.output_path.clone())
             .unwrap_or_default();
         if project != *history_project.peek() {
+            failed_response.set(None);
             history_project.set(project);
             messages.set(Vec::new());
             history_start.set(0);
@@ -382,7 +437,6 @@ pub(super) fn AiEditorChat(
             && applied_revision.peek().is_none()
         {
             comparison.set(None);
-            accepted_review.set(false);
             phase.set("Stale proposal — regenerate for the current project".into());
         }
     });
@@ -398,7 +452,9 @@ pub(super) fn AiEditorChat(
                 || update.text.len()>16384 || update.thinking.len()>16384 {continue;}
             stream_sequence.set(sequence);
             phase.set(if update.text.is_empty() && !update.thinking.is_empty() {"Thinking…"}else{"Responding…"}.into());
-            if *streaming_text.peek()!=update.text {streaming_text.set(update.text);}
+            // An empty delta at a new tool/reasoning round is not a request
+            // to erase prose the user has already received.
+            if !update.text.is_empty() && *streaming_text.peek()!=update.text {streaming_text.set(update.text);}
             if *streaming_thinking.peek()!=update.thinking {streaming_thinking.set(update.thinking);}
         }
     });
@@ -408,10 +464,35 @@ pub(super) fn AiEditorChat(
         let id = request_id.peek().clone();
         wasm_bindgen_futures::spawn_local(discard(id));
     });
+    let apply_changes=use_callback(move |automatic:bool| {
+        if applying()||(!automatic&&running()){return;}
+        let Some(p)=result.peek().as_ref().and_then(|r|r.proposal.clone()) else{return;};
+        applying.set(true);
+        spawn(async move{
+            let _queue=editor_commands::wait_for_editor_edits().await;
+            comparison.set(None);
+            if revision(session)!=Some(p.revision.clone())||!*active_signal.peek(){
+                applying.set(false);error.set("Your video changed. Review an updated edit first.".into());return;
+            }
+            playing.set(false);
+            match call::<Applied>("apply_editor_proposal",serde_json::json!({"proposalId":p.proposal_id,"approvalToken":p.approval_token,"automatic":automatic})).await {
+                Ok(value) if session.peek().as_ref().is_some_and(|current|current.native_session_id()==value.session.native_session_id())=>{
+                    let at=session.peek().as_ref().map_or(0.0,|s|remap_time(&s.project,&value.session.project,playhead()));
+                    playhead.set(at);applied_revision.set(value.session.edit_revision.clone());session.set(Some(value.session));
+                    can_undo.set(value.can_undo);can_redo.set(value.can_redo);
+                    append_chat_message(messages,history_start,"assistant","Changes applied. You can undo them.".into());
+                    if !value.durable_receipt {error.set("Changes saved; recovery is pending. Do not apply again.".into());}
+                },
+                Ok(_)=>{},Err(e)=>error.set(e),
+            }
+            applying.set(false);
+        });
+    });
     let send = use_callback(move |()| {
         if running()
             || applying()
             || switching_model()
+            || approval_saving()
             || instruction.peek().trim().is_empty()
             || !connection.peek().as_ref().is_some_and(|s| {
                 s.has_key && !s.model.trim().is_empty() && s.active_profile.is_some()
@@ -419,8 +500,17 @@ pub(super) fn AiEditorChat(
         {
             return;
         }
+        // Transfer ownership at Send, not after a successful provider reply.
+        // A failed attempt remains one retryable bubble, never composer text
+        // or an extra turn in the successful conversation history.
+        let sent_instruction = {
+            let mut draft = instruction.write();
+            std::mem::take(&mut *draft)
+        };
         running.set(true);
-        pending_message.set(String::new());
+        failed_response.set(None);
+        pending_message.set(sent_instruction.clone());
+        error.set(String::new());
         streaming_text.set(String::new());
         streaming_thinking.set(String::new());
         stream_sequence.set(0);
@@ -468,7 +558,6 @@ pub(super) fn AiEditorChat(
             result.set(None);
             review.set(None);
             applied_revision.set(None);
-            accepted_review.set(false);
             phase.set("Preparing context…".into());
             {
                 let mut saved = messages.write();
@@ -493,10 +582,8 @@ pub(super) fn AiEditorChat(
                 history_bytes += content.len();
                 conversation.push(serde_json::json!({"role":role,"content":content}));
             }
-            let sent_instruction = instruction.peek().clone();
-            pending_message.set(sent_instruction.clone());
             let selected = selected_clip.peek().clone();
-            let begin=call::<String>("begin_ai_editor_request",serde_json::json!({"instruction":sent_instruction,"conversation":conversation,"expectedRevision":owner,"sendProjectStructure":true,"transcriptGrant":grant,"selectedClip":if selected.is_empty(){None}else{Some(selected)}})).await;
+            let begin=call::<String>("begin_ai_editor_request",serde_json::json!({"instruction":sent_instruction,"conversation":conversation,"expectedRevision":owner,"sendProjectStructure":true,"transcriptGrant":grant,"analysisGrant":null,"selectedClip":if selected.is_empty(){None}else{Some(selected)}})).await;
             drop(_queue); // Never hold the ordinary edit queue while networking.
             match begin {
                 Ok(id) => {
@@ -545,14 +632,19 @@ pub(super) fn AiEditorChat(
                                 plan.message.clone(),
                             );
                             if let Some((_,_,thinking))=messages.write().last_mut() {*thinking=plan.thinking.clone();}
-                            instruction.set(String::new());
+                            let auto_apply=plan.auto_apply&&plan.proposal.is_some()&&error.peek().is_empty()
+                                &&confirmed_approval_mode.peek().as_str()=="auto_apply"&&!approval_saving();
                             result.set(Some(plan));
+                            if auto_apply {apply_changes.call(true);}
                         }
                         Ok(_) => {
+                            pending_message.set(String::new());
                             discard(request_id.peek().clone()).await;
                             phase.set("Canceled or stale response ignored".into());
                         }
                         Err(e) => {
+                            let text=streaming_text.peek().clone();let thinking=streaming_thinking.peek().clone();
+                            if !text.is_empty()||!thinking.is_empty(){failed_response.set(Some((text,thinking)));}
                             streaming_text.set(String::new());
                             error.set(e);
                             phase.set("Failed — nothing applied".into());
@@ -565,12 +657,18 @@ pub(super) fn AiEditorChat(
                 }
             }
             if *owner_epoch.peek() == epoch {
-                pending_message.set(String::new());
                 streaming_text.set(String::new());
                 streaming_thinking.set(String::new());
                 running.set(false);
             }
         });
+    });
+    let retry = use_callback(move |()| {
+        if running() || applying() || switching_model() || !instruction.peek().is_empty() { return; }
+        let text = pending_message.peek().clone();
+        if text.trim().is_empty() { return; }
+        instruction.set(text);
+        send.call(());
     });
     let cancel = move |_| async move {
         pending_message.set(String::new());
@@ -585,7 +683,6 @@ pub(super) fn AiEditorChat(
         phase.set("Canceled — nothing applied".into());
         result.set(None);
         review.set(None);
-        accepted_review.set(false);
         discard(id).await;
     };
     let compare = move |_| async move {
@@ -622,62 +719,7 @@ pub(super) fn AiEditorChat(
             Err(e) => error.set(e),
         }
     };
-    let apply = move |_| async move {
-        if running() || applying() || !accepted_review() {
-            return;
-        }
-        let Some(p) = result.peek().as_ref().and_then(|r| r.proposal.clone()) else {
-            return;
-        };
-        applying.set(true);
-        phase.set("Applying reviewed proposal…".into());
-        let _queue = editor_commands::wait_for_editor_edits().await;
-        comparison.set(None);
-        if revision(session) != Some(p.revision.clone()) {
-            applying.set(false);
-            error.set("The project changed. Regenerate before Apply.".into());
-            return;
-        }
-        playing.set(false);
-        match call::<Applied>(
-            "apply_editor_proposal",
-            serde_json::json!({"proposalId":p.proposal_id,"approvalToken":p.approval_token}),
-        )
-        .await
-        {
-            Ok(value)
-                if session.peek().as_ref().is_some_and(|current| {
-                    current.native_session_id() == value.session.native_session_id()
-                }) =>
-            {
-                let at = session.peek().as_ref().map_or(0.0, |s| {
-                    remap_time(&s.project, &value.session.project, playhead())
-                });
-                playhead.set(at);
-                applied_revision.set(value.session.edit_revision.clone());
-                session.set(Some(value.session));
-                can_undo.set(value.can_undo);
-                can_redo.set(value.can_redo);
-                phase.set("Applied — one Undo step".into());
-                append_chat_message(messages,history_start,"assistant","You applied the reviewed proposal. The saved project now includes those validated changes.".into());
-                accepted_review.set(false);
-                if !value.durable_receipt {
-                    error.set(
-                        "Edits committed; receipt recovery is pending. Do not reapply.".into(),
-                    );
-                }
-            }
-            Ok(_) => {
-                phase
-                    .set("Applied to the previous project; current project left unchanged.".into());
-            }
-            Err(e) => {
-                error.set(e);
-                phase.set("Apply failed or stale — check the project before retrying".into());
-            }
-        }
-        applying.set(false);
-    };
+    let apply = move |_| apply_changes.call(false);
     let undo = move |_| async move {
         let Some(expected) = applied_revision.peek().clone() else {
             return;
@@ -759,6 +801,17 @@ pub(super) fn AiEditorChat(
         .read()
         .as_ref()
         .map_or(1_000_000, |s| s.project.timebase.ticks_per_second);
+    let choose_approval=use_callback(move|mode:String|{
+        if approval_saving(){return;}
+        let old=confirmed_approval_mode.peek().clone();approval_saving.set(true);
+        spawn(async move{
+            match call::<String>("set_ai_edit_approval",serde_json::json!({"mode":mode})).await{
+                Ok(saved)=>{approval_mode.set(saved.clone());confirmed_approval_mode.set(saved);},
+                Err(e)=>{if mode=="review_first"{approval_mode.set(mode.clone());confirmed_approval_mode.set(mode);}else{approval_mode.set(old);}error.set(e);},
+            }
+            approval_saving.set(false);
+        });
+    });
     let choose_model = move |_| {
         if running() || applying() || switching_model() {
             return;
@@ -782,49 +835,55 @@ pub(super) fn AiEditorChat(
         section {class:"editor-ai-chat",aria_label:"AI editing requests",
             div {class:"editor-ai-chat-thread",
             div {class:"editor-ai-messages",role:"log",aria_label:"Conversation",aria_live:"polite",
-                for (index,(role,content,thinking)) in messages.read().iter().enumerate(){article {key:"{index}",class:if role=="user"{"editor-ai-message user"}else{"editor-ai-message assistant"},aria_label:if role=="user"{"Your message"}else{"Assistant message"},if role=="assistant"{small {"Assistant"}if !thinking.is_empty(){details {class:"editor-ai-thinking",open:show_thinking(),summary {onclick:move |e|{e.prevent_default();show_thinking.set(!show_thinking());},"Thinking"}MarkdownReply {source:thinking.clone(),index:index+512}}}MarkdownReply {source:content.clone(),index}}else{p {"{content}"}}}}
-                if !pending_message.read().is_empty() {article {class:"editor-ai-message user",aria_label:"Your pending message",p {"{pending_message}"}}}
-                if !streaming_text.read().is_empty() || !streaming_thinking.read().is_empty() {article {class:"editor-ai-message assistant",aria_label:"Assistant response in progress",aria_busy:"true",small {"Assistant"}if !streaming_thinking.read().is_empty(){details {class:"editor-ai-thinking",open:show_thinking(),summary {onclick:move |e|{e.prevent_default();show_thinking.set(!show_thinking());},"Thinking"}MarkdownReply {source:streaming_thinking.read().clone(),index:384}}}MarkdownReply {source:streaming_text.read().clone(),index:128}}}
+                for (index,(role,content,thinking)) in messages.read().iter().enumerate(){article {key:"{index}",class:if role=="user"{"editor-ai-message user"}else{"editor-ai-message assistant"},aria_label:if role=="user"{"Your message"}else{"Assistant message"},if role=="assistant"{small {"Assistant"}if distinct_thinking(content,thinking){details {class:"editor-ai-thinking",open:show_thinking(),summary {onclick:move |e|{e.prevent_default();show_thinking.set(!show_thinking());},"Thinking"}MarkdownReply {source:thinking.clone(),index:index+512}}}MarkdownReply {source:content.clone(),index}}else{p {"{content}"}}}}
+                if !pending_message.read().is_empty() {article {class:"editor-ai-message user",aria_label:"Your submitted message",
+                    p {"{pending_message}"}
+                }}
+                if !streaming_text.read().is_empty() || !streaming_thinking.read().is_empty() {article {class:"editor-ai-message assistant",aria_label:"Assistant response in progress",aria_busy:running(),small {"Assistant"}if distinct_thinking(&streaming_text.read(),&streaming_thinking.read()){details {class:"editor-ai-thinking",open:show_thinking(),summary {onclick:move |e|{e.prevent_default();show_thinking.set(!show_thinking());},"Thinking"}MarkdownReply {source:streaming_thinking.read().clone(),index:384}}}MarkdownReply {source:streaming_text.read().clone(),index:128}}}
+                if let Some((text,thinking))=failed_response.read().clone(){article{class:"editor-ai-message assistant",aria_label:"Received assistant response",small{"Assistant"}
+                    if !thinking.is_empty()&&!text.contains(thinking.trim()){details{class:"editor-ai-thinking",open:show_thinking(),summary{onclick:move|e|{e.prevent_default();show_thinking.set(!show_thinking());},"Thinking"}MarkdownReply{source:thinking,index:385}}}
+                    MarkdownReply{source:text,index:129}
+                }}
             }
-            if phase()!="Ready" && phase()!="Preparing context…" {p {role:"status",class:"editor-ai-setup-status","{phase}"}}
-            if !error.read().is_empty(){p {role:"alert",class:"editor-ai-setup-error","{error}"}}
+            if !error.read().is_empty(){div {role:"alert",class:"editor-ai-request-error",title:"{error}",
+                small{"Couldn’t finish this request."}
+                if !pending_message.read().is_empty()&&!running(){button{class:"editor-panel-collapse",title:"Retry request",aria_label:"Retry request",disabled:applying()||switching_model(),onclick:move|_|retry.call(()),RotateCcw{size:14,stroke_width:2}}}
+            }}
             if plan.is_some() {
                 if let Some(r)=r {
                     div {class:"editor-ai-review",
-                        strong {"Native review — not model claims"}
-                        p {{format!("Duration: {} → {}",ticks_seconds(&r.before_duration,base_time),ticks_seconds(&r.after_duration,base_time))}}
-                        p {{format!("Canvas: {:?} → {:?} · {} generated assets",r.before_canvas,r.after_canvas,r.generated_assets)}}
-                        p {{format!("Affected tracks: {:?}",r.affected_tracks)}}
-                        for warning in r.warnings {p {class:"editor-ai-help","{warning}"}}
-                        for change in r.changes.iter() {
-                            details {class:"editor-ai-change",summary {"{change.target} · {change.field}"}p {{format!("{} → {}",compact(&change.before),compact(&change.after))}}pre {"{change.before}"}pre {"{change.after}"}}
+                        div {class:"editor-ai-review-heading",
+                            strong {if applied_revision.read().is_some(){"Changes applied"}else{"Proposed changes"}}
+                            if applied_revision.read().is_none(){button{class:"editor-panel-collapse",title:"Discard changes",aria_label:"Discard proposed changes",disabled:applying(),onclick:cancel,X{size:16}}}
                         }
-                        p {class:"editor-ai-help","{r.changes.len()} of {r.total} changed fields shown"}
-                        if r.changes.len()<r.total {button {class:"editor-ai-secondary",onclick:more,"Show more changes"}}
+                        for line in review_summary(&r,base_time){p{class:"editor-ai-review-line","{line}"}}
+                        if r.changes.iter().any(|change|change.field=="speed_milli")&&r.affected_tracks.iter().any(|(kind,_)|matches!(kind.as_str(),"system_audio"|"microphone"|"audio")){small{class:"editor-ai-help","Audio timing updates with the video."}}
+                        if r.changes.len()<r.total {button {class:"editor-ai-review-more",onclick:more,"See more changes"}}
                     }
                     if applied_revision.read().is_none() {
-                        label {class:"editor-ai-probe-consent",input {r#type:"checkbox",checked:accepted_review(),disabled:stale||applying(),onchange:move |e|accepted_review.set(e.checked())}span {"I reviewed the scope, timing and linked-track effects."}}
-                        div {class:"editor-ai-setup-actions",
-                            button {class:"editor-ai-secondary",onclick:compare,disabled:stale||applying(),if comparison.read().is_some(){"Show original"}else{"Compare preview"}}
-                            button {class:"editor-tool-import",onclick:apply,disabled:stale||applying()||!accepted_review(),"Apply"}
-                            button {class:"editor-ai-secondary",onclick:cancel,disabled:applying(),"Discard"}
+                        if stale {small{class:"editor-ai-help","Your video changed. Ask again for an updated edit."}}
+                        div {class:"editor-ai-review-actions",
+                            button {class:"editor-ai-secondary",onclick:compare,disabled:stale||applying(),Play{size:14},if comparison.read().is_some(){"Original"}else{"Preview"}}
+                            button {class:"editor-tool-import",onclick:apply,disabled:stale||applying()||running(),if applying(){"Applying…"}else{"Apply changes"}}
                         }
                         if comparison.read().is_some() {
-                            p {"Read-only proposal frame. Play or a saved edit returns to the original."}
                             if let Some(candidate)=comparison.read().as_ref() {
                                 SettingsSlider {value:comparison_time(),min:0.0,max:candidate.project.duration_seconds(),step:0.01,class:"editor-ai-compare-slider",aria_label:"Proposal preview time".to_owned(),disabled:false,oninput:move |v|comparison_time.set(v),oncommit:move |v|comparison_time.set(v)}
                             }
                         }
-                    }else {button {class:"editor-ai-secondary",onclick:undo,disabled:applying()||current_revision!=applied_revision(),"Undo this proposal"}}
+                    }else {div{class:"editor-ai-applied-actions",button {class:"editor-ai-undo-action",title:"Undo changes",onclick:undo,disabled:applying()||current_revision!=applied_revision(),Undo2{size:14,stroke_width:2},"Undo changes"}}}
                 }
             }
             }
             div {class:"editor-ai-chat-composer",
                 textarea {id:"ai-edit-instruction",aria_label:"Message the assistant",rows:"1",maxlength:"8192",placeholder:"Ask a question or describe an edit…",value:"{instruction}",disabled:running()||applying()||switching_model(),oninput:move |e| {instruction.set(e.value());invalidate_request.call(());},onkeydown:move |e|{if e.key()==Key::Enter&&!e.modifiers().shift()&&!e.is_composing(){e.prevent_default();send.call(());}}}
                 div {class:"editor-ai-composer-row",
+                    div{class:if approval_mode()=="auto_apply"{"editor-ai-approval-picker full-access"}else{"editor-ai-approval-picker"},title:if approval_mode()=="auto_apply"{"Full access to supported editor changes. Originals stay unchanged; Undo is available. Media uploads still need separate approval."}else{"Ask before applying AI edits."},
+                        SettingsSelect{aria_label:"Edit approval".to_owned(),selected:approval_mode,leading_icon:if approval_mode()=="auto_apply"{Some(rsx!{ShieldAlert{class:"editor-ai-permission-icon",size:14,stroke_width:2}})}else{None},options:vec![("review_first".into(),"Ask for approval".into()),("auto_apply".into(),"Full access".into())],disabled:approval_saving(),on_change:choose_approval}
+                    }
                     SettingsSelect {aria_label:"Chat model".to_owned(),selected:model_profile,disabled:running()||applying()||switching_model()||connection.read().as_ref().is_none_or(|s|s.profiles.is_empty()),options:connection.read().as_ref().map(|s|s.profiles.iter().map(|p|(p.id.clone(),p.name.clone())).collect::<Vec<_>>()).filter(|p|!p.is_empty()).unwrap_or_else(||vec![(String::new(),"Select model".into())]),on_change:choose_model}
                     if running(){button {class:"editor-ai-send-icon",title:"Stop response",aria_label:"Stop response",onclick:cancel,Square {size:16,fill:"currentColor",stroke_width:0}}}
-                    else {button {class:"editor-ai-send-icon",title:if ready{"Send message"}else{"Configure a model in settings"},aria_label:"Send message",onclick:move |_|send.call(()),disabled:!ready||instruction.read().trim().is_empty()||applying()||switching_model(),MoveUp {size:16,stroke_width:2}}}
+                    else {button {class:"editor-ai-send-icon",title:if ready{"Send message"}else{"Configure a model in settings"},aria_label:"Send message",onclick:move |_|send.call(()),disabled:!ready||instruction.read().trim().is_empty()||applying()||switching_model()||approval_saving(),MoveUp {size:16,stroke_width:2}}}
                 }
             }
         }

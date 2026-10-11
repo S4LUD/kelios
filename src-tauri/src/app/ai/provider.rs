@@ -391,6 +391,7 @@ pub(super) fn readable_thinking(message:&Value) -> String {
 
 #[derive(Clone)]
 struct ModelLimits {
+    image_input: Option<bool>,
     probe_reasoning: Option<Value>,
     reasoning: Option<Value>,
     context: u64,
@@ -411,6 +412,7 @@ async fn discover_limits(
     // These are explicit request ceilings, not invented model metadata/prices.
     transport.config.validate()?;
     Ok(ModelLimits {
+        image_input: None,
         probe_reasoning: None,
         reasoning: None,
         context: transport.config.context_tokens,
@@ -474,6 +476,7 @@ fn model_limits(catalog: &Value, model: &str) -> Result<ModelLimits, AiError> {
         return Err(AiError::Budget);
     }
     Ok(ModelLimits {
+        image_input: Some(data["architecture"]["input_modalities"].as_array().is_some_and(|values|values.iter().any(|value|value=="image"))),
         // Leave optional reasoning at the provider's default; do not force it off.
         probe_reasoning: (data["reasoning"]["mandatory"] == true
             && params.iter().any(|v| v == "reasoning"))
@@ -570,6 +573,7 @@ pub(super) async fn refresh_limits(
 ) -> Result<Qualification, AiError> {
     let limits = discover_limits(transport, key, model, cancel).await?;
     Ok(Qualification {
+        image_input:limits.image_input,
         routing_policy: transport.routing_policy,
         reasoning: limits.reasoning,
         model: model.into(),
@@ -675,6 +679,7 @@ async fn verify_with_transport(
         vec![provider, last_provider]
     };
     Ok(Qualification {
+        image_input:limits.image_input,
         routing_policy: transport.routing_policy,
         reasoning: limits.reasoning,
         model,

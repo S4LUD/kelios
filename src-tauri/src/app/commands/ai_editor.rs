@@ -6,6 +6,9 @@ struct AiTranscriptGrant {
     end: String,
 }
 struct AiEditRequest {
+    auto_approval_generation: Option<u64>,
+    analysis: Option<Arc<EditorAnalysisAttachment>>,
+    send_frames: bool,
     conversation: Vec<ai_connection::planner::ConversationTurn>,
     revision: EditorRevision,
     generation: u64,
@@ -25,6 +28,8 @@ struct AiEditRequest {
     stream_sequence: u64,
 }
 struct AiProposalScope {
+    auto_approval_generation: Option<u64>,
+    analyzed: bool,
     generation: u64,
     credential_fingerprint: String,
     applied_revision: Option<EditorRevision>,
@@ -37,6 +42,7 @@ struct AiEditRequestStatus {
 }
 #[derive(Serialize)]
 struct AiEditResult {
+    auto_apply: bool,
     request_id: String,
     message: String,
     thinking: String,
@@ -109,6 +115,7 @@ fn ai_editor_guard(
 }
 #[tauri::command]
 async fn begin_ai_editor_request(
+    analysis_grant: Option<EditorAnalysisGrant>,
     instruction: String,
     conversation: Option<Vec<ai_connection::planner::ConversationTurn>>,
     expected_revision: EditorRevision,
@@ -157,6 +164,12 @@ async fn begin_ai_editor_request(
         {
             return Err("Finish or cancel export before requesting AI edits.".into());
         }
+        let analysis = approved_editor_analysis(&analysis_grant, &expected_revision)?;
+        let transcript_grant=if let Some(evidence)=analysis.as_ref().filter(|a|a.evidence["evidence"]["kind"]=="stored_transcript") {
+            Some(AiTranscriptGrant {transcript:evidence.evidence["evidence"]["transcript_id"].as_str().ok_or("transcript evidence missing")?.into(),
+                start:evidence.evidence["timeline_start"].as_str().ok_or("transcript range missing")?.into(),
+                end:evidence.evidence["timeline_end"].as_str().ok_or("transcript range missing")?.into()})
+        }else{transcript_grant};
         ai_request_permission(&current.project, &transcript_grant)?;
         if selected_clip.as_ref().is_some_and(|id| {
             !current
@@ -192,10 +205,14 @@ async fn begin_ai_editor_request(
             return Err("An editing request is already active.".into());
         }
         let id = uuid::Uuid::new_v4().to_string();
-        let cancel = Arc::new(AtomicBool::new(false));
+        let send_frames = analysis_grant.as_ref().is_some_and(|g| g.send_frames);
+        let cancel = analysis.as_ref().map(|e|e.cancel.clone()).unwrap_or_else(||Arc::new(AtomicBool::new(false)));
         requests.insert(
             id.clone(),
             AiEditRequest {
+                auto_approval_generation: ai_auto_approval_snapshot(&app)?,
+                analysis,
+                send_frames,
                 revision: expected_revision.clone(),
                 generation: runtime.generation,
                 credential_fingerprint: key.fingerprint(),
@@ -524,7 +541,20 @@ async fn run_ai_editor_request(
             Err(_)=>{cancel.store(true,Ordering::Release);return Err("Project media verification exceeded 30 seconds; nothing was applied.".into());}
         };
         let initial=kelios_ai_contract::read(&engine.base,kelios_ai_contract::validate_call("get_project",serde_json::json!({}))?,&engine.permission)?;
-        let context=serde_json::json!({"project":initial,"selected_clip":selected,"omissions":"No filenames, paths, media, private notes or teleprompter. Additional metadata is paginated."});
+        let mut context=serde_json::json!({"project":initial,"selected_clip":selected,"omissions":"No filenames, paths, private notes or teleprompter. No media unless explicitly approved below. Additional metadata is paginated."});
+        let (images,auto_approval_generation) = {
+            let state:State<AppState>=app.state();
+            let jobs=state.25.lock().unwrap();
+            let job=jobs.get(&request_id).ok_or("request canceled")?;
+            if let Some(attachment)=&job.analysis {
+                if attachment.cancel.load(Ordering::Acquire) {return Err("analysis consent revoked".into());}
+                let (evidence,images)=analysis_planning_context(attachment,job.send_frames);
+                context["approved_analysis"]=evidence;
+                (images,job.auto_approval_generation)
+            } else {(vec![],job.auto_approval_generation)}
+        };
+        context["edit_approval_mode"]=serde_json::json!(if auto_approval_generation.is_some(){"auto_apply"}else{"review_first"});
+        let analyzed=context.get("approved_analysis").is_some();
         let transcript=engine.permission.transcript.is_some();let engine=Arc::new(Mutex::new(engine));
         {let state:State<AppState>=app.state();if let Some(job)=state.25.lock().unwrap().get_mut(&request_id) {job.phase="requesting";};}
         let dispatch_engine=engine.clone();let dispatch_app=app.clone();let dispatch_id=request_id.clone();let dispatch_revision=revision.clone();let dispatch_cancel=cancel.clone();
@@ -538,7 +568,7 @@ async fn run_ai_editor_request(
             if text.len()>16384 || thought_cancel.load(Ordering::Acquire) {return;}
             push_ai_stream_update(&thought_app,&thought_window,&thought_id,None,Some(text));
         });
-        let output=match tokio::time::timeout(std::time::Duration::from_secs(120),ai_connection::planner::plan(ai_connection::planner::PlanningInput {conversation,config,key,model:model.clone(),instruction,context,allow_transcript:transcript,cancel:cancel.clone(),routing_policy:policy},move |call| {
+        let output=match tokio::time::timeout(std::time::Duration::from_secs(120),ai_connection::planner::plan(ai_connection::planner::PlanningInput {conversation,images,config,key,model:model.clone(),instruction,context,allow_transcript:transcript,cancel:cancel.clone(),routing_policy:policy},move |call| {
             let engine=dispatch_engine.clone();let app=dispatch_app.clone();let id=dispatch_id.clone();let revision=dispatch_revision.clone();let cancel=dispatch_cancel.clone();
             async move {
                 match tauri::async_runtime::spawn_blocking(move || {
@@ -563,10 +593,10 @@ async fn run_ai_editor_request(
             if prepared.candidate!=expected || prepared.fingerprint!=fingerprint {prepared.cancel.store(true,Ordering::Release);return Err("Source or candidate changed; request a new proposal.".into());}
             let key=ai_connection::credentials::read(&state.24.lock().unwrap().credential_target()).map_err(|_|"credential unavailable")?.ok_or("credential removed")?;
             if key.fingerprint()!=credential_anchor {prepared.cancel.store(true,Ordering::Release);return Err("AI credential changed; request a new proposal.".into());}
-            *prepared.ai_scope.lock().unwrap()=Some(AiProposalScope {generation,credential_fingerprint:credential_anchor,applied_revision:None});
+            *prepared.ai_scope.lock().unwrap()=Some(AiProposalScope {auto_approval_generation,analyzed,generation,credential_fingerprint:credential_anchor,applied_revision:None});
             Some(preview)
         };
-        Ok::<_,String>(AiEditResult {request_id:request_id.clone(),message:output.message,thinking:output.thinking,model,providers:output.providers,usage:output.usage,proposal})
+        Ok::<_,String>(AiEditResult {auto_apply:auto_approval_generation.is_some(),request_id:request_id.clone(),message:output.message,thinking:output.thinking,model,providers:output.providers,usage:output.usage,proposal})
     }.await;
     watcher.abort();
     {
@@ -797,7 +827,8 @@ async fn get_ai_proposal_review(
         let source=p.original.recording_source_asset_id.as_ref().and_then(|id|p.original.assets.iter().find(|a|&a.id==id)).or_else(||p.original.assets.iter().find(|a|a.kind==AssetKind::Video));
         let dims=source.and_then(|s|editor_scoped_path(&p.store.assets,&s.relative_path,false).ok()).and_then(|path|kelios_encode::probe_media(&path).ok()).and_then(|p|p.width.zip(p.height));
         let affected_tracks=ai_affected_tracks(&p.original,&p.candidate);
-        Ok::<_,String>(AiReview {changes,total,offset,before_duration:p.original.duration_ticks.to_string(),after_duration:p.candidate.duration_ticks.to_string(),generated_assets:p.assets.len(),before_canvas:dims.map(|(w,h)|p.original.output_canvas.dimensions(w,h)),after_canvas:dims.map(|(w,h)|p.candidate.output_canvas.dimensions(w,h)),affected_tracks,warnings:vec!["Original media remains unchanged. Apply is one Undo step; Undo history is session-only.","Source-owned camera, mic/system audio, cursor, drawings and zoom follow primary timeline edits.","Metadata-only request: no frame/audio analysis was performed."]})
+        let evidence_warning=if p.ai_scope.lock().unwrap().as_ref().is_some_and(|scope|scope.analyzed){"Only explicitly approved range evidence was supplied; inference is not verified cleanup."}else{"Metadata-only request: no frame/audio analysis was performed."};
+        Ok::<_,String>(AiReview {changes,total,offset,before_duration:p.original.duration_ticks.to_string(),after_duration:p.candidate.duration_ticks.to_string(),generated_assets:p.assets.len(),before_canvas:dims.map(|(w,h)|p.original.output_canvas.dimensions(w,h)),after_canvas:dims.map(|(w,h)|p.candidate.output_canvas.dimensions(w,h)),affected_tracks,warnings:vec!["Original media remains unchanged. Apply is one Undo step; Undo history is session-only.","Source-owned camera, mic/system audio, cursor, drawings and zoom follow primary timeline edits.",evidence_warning]})
     }).await {Ok(Ok(v))=>OpResult::ok(v),Ok(Err(e))=>OpResult::err(e),Err(_)=>OpResult::err("Review failed")}
 }
 #[tauri::command]

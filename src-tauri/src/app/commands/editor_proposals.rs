@@ -69,6 +69,7 @@ fn editor_proposal_caller_allowed(window: &tauri::WebviewWindow) -> bool {
 }
 
 fn invalidate_editor_proposals(state: &AppState) {
+    invalidate_editor_analysis();
     for request in state.25.lock().unwrap().values() {request.cancel.store(true,Ordering::Release);}
     for request in state.22.lock().unwrap().values() {
         request.cancel.store(true, Ordering::Release);
@@ -228,15 +229,15 @@ fn editor_transaction_payload(
     if store.combined {
         let source = output.canonicalize().map_err(|e| e.to_string())?;
         let (source_len, source_modified_ms) = source_fingerprint(&source)?;
-        serde_json::to_vec_pretty(&CombinedProjectCache {
+        kelios_project::serialize_bounded_json(&CombinedProjectCache {
             source_path: source.to_string_lossy().into_owned(),
             source_len,
             source_modified_ms,
             project: project.clone(),
-        })
+        }, kelios_project::MAX_PROJECT_CACHE_BYTES)
         .map_err(|e| e.to_string())
     } else {
-        serde_json::to_vec_pretty(project).map_err(|e| e.to_string())
+        kelios_project::encode_manifest(project).map_err(|e| e.to_string())
     }
 }
 
@@ -756,6 +757,7 @@ async fn prepare_editor_proposal(
 
 #[tauri::command]
 async fn apply_editor_proposal(
+    automatic: Option<bool>,
     proposal_id: String,
     approval_token: String,
     app: tauri::AppHandle,
@@ -843,6 +845,12 @@ async fn apply_editor_proposal(
             return Err("approval invalid or expired".into());
         }
         prepared.revision.require_current(&current.edit_revision)?;
+        if automatic==Some(true) {
+            let scope=prepared.ai_scope.lock().unwrap();
+            let snapshot=scope.as_ref().ok_or("automatic approval requires an AI request")?.auto_approval_generation;
+            let mut policy=ai_edit_approval_state().lock().unwrap();load_ai_edit_approval(&app,&mut policy)?;
+            require_ai_auto_approval(snapshot,&policy)?;
+        }
         if let Some(scope)=prepared.ai_scope.lock().unwrap().as_ref() {
             if state.14.lock().unwrap().as_ref().is_some_and(|t|t.outcome.lock().unwrap().is_none()) {return Err("Finish or cancel export before applying an AI proposal.".into());}
             if scope.generation!=state.24.lock().unwrap().generation {return Err("AI configuration changed; prepare the proposal again".into());}

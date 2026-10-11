@@ -1,6 +1,37 @@
 FFmpeg notice
 =============
 
+Windows x64 distributions
+-------------------------
+
+The currently bundled Windows executable identifies itself as FFmpeg
+8.1.1-full_build-www.gyan.dev. Its build enables --enable-gpl,
+--enable-version3 and libx264/libx265. The executable reports the GNU General
+Public License, version 3 or later; it is not an LGPL-only build.
+
+Bundled binary SHA-256:
+09948d4cdd0650da6ff5a87577469f2a218dc2615ae379f8f734d24c49de0f73
+Build distributor: https://www.gyan.dev/ffmpeg/builds/
+FFmpeg project and source: https://ffmpeg.org/
+Licensing information: https://ffmpeg.org/legal.html
+
+The platform-specific FFmpeg-Windows-GPL-3.0.txt preserves the provider's GPL
+version 3 license. FFmpeg-Windows-UPSTREAM-README.txt preserves its build
+configuration, dependency versions and original notices. The verified binary
+comes from ffmpeg-8.1.1-full_build.7z, SHA-256:
+5df9759304b5714cc99ff46af8a73d83217a51726524516ffb25501e754a5873
+Exact FFmpeg source commit:
+https://github.com/FFmpeg/FFmpeg/commit/239f2c733de417201d7ad3b3b8b0d9b63285b2b1
+
+Before public redistribution, maintainers must verify and
+provide the corresponding source/build materials and notices for this exact
+binary and its compiled external libraries. A generic FFmpeg source URL alone
+is not evidence that those distribution requirements have been satisfied.
+This QA package is not a signed-off public distribution.
+
+macOS distributions
+-------------------
+
 Kelios distributions for macOS include an FFmpeg 9.0.1 executable built from
 the unmodified official source release under the GNU Lesser General Public
 License, version 2.1 or later.
@@ -10,5 +41,9 @@ SHA-256: cf38e0e28c7e5605942c4a77755349b0145804a397af37eb1fb4c77cb237f635
 Build instructions:
 https://github.com/S4LUD/kelios/blob/main/scripts/prepare-macos-ffmpeg.sh
 
-The complete license text is distributed next to this notice as
-FFmpeg-LICENSE.txt.
+The macOS build script preserves its license as FFmpeg-macOS-LGPL-2.1.txt;
+it no longer overwrites the Windows GPL license. Release CI attaches the
+checksum-verified FFmpeg source archive, exact build script, build configuration
+and license in ffmpeg-9.0.1-<target>-source.tar.gz alongside the matching DMG.
+The macOS build/release jobs must complete successfully to establish those
+artifacts; no Windows-run test is a claim that this macOS pipeline passed.

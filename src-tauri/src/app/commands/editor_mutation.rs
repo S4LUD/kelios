@@ -280,7 +280,7 @@ fn write_editor_project_manifest(
     project: &ProjectManifest,
 ) -> Result<(), String> {
     let manifest_path = project_root.join("project.json");
-    let bytes = serde_json::to_vec_pretty(project)
+    let bytes = kelios_project::encode_manifest(project)
         .map_err(|error| format!("could not encode editor project: {error}"))?;
     if bytes.len() as u64 > MAX_EDITOR_MANIFEST_BYTES { return Err("project exceeds the supported manifest size".into()); }
     let temporary = project_root.join(format!("project.{}.tmp", std::process::id()));

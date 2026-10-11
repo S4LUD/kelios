@@ -6,6 +6,7 @@ pub(super) fn SettingsSelect(
     options: Vec<(String, String)>,
     selected: Signal<String>,
     disabled: bool,
+    #[props(default)] leading_icon: Option<Element>,
     #[props(default)] on_change: Option<EventHandler<String>>,
 ) -> Element {
     let mut open = use_signal(|| false);
@@ -28,6 +29,7 @@ pub(super) fn SettingsSelect(
                 aria_expanded: open(),
                 disabled,
                 onclick: move |_| open.toggle(),
+                if let Some(icon)=leading_icon {{icon}}
                 span { title: "{selected_label}", "{selected_label}" }
                 ChevronDown { size: 15, stroke_width: 2 }
             }

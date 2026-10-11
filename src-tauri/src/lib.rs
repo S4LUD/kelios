@@ -61,8 +61,10 @@ include!("app/commands/editor_coordination.rs");
 include!("app/commands/editor_transaction_store.rs");
 include!("app/commands/editor_proposals.rs");
 include!("app/commands/editor_ai_tools.rs");
+include!("app/commands/editor_ai_analysis.rs");
 include!("app/commands/ai_connection.rs");
 include!("app/commands/ai_editor.rs");
+include!("app/commands/ai_edit_approval.rs");
 include!("app/commands/ai_markdown.rs");
 include!("app/commands/editor_transaction_tests.rs");
 include!("app/commands/recording.rs");
@@ -79,6 +81,7 @@ include!("app/windows/window_chrome.rs");
 include!("app/windows/project_picker.rs");
 include!("app/windows/controls_menu.rs");
 include!("app/windows/controls.rs");
+include!("app/windows/floating_bounds.rs");
 include!("app/windows/annotation_window.rs");
 include!("app/windows/area_picker.rs");
 include!("app/windows/bubble_layout.rs");
@@ -102,7 +105,25 @@ include!("app/support/dev_recording_visibility.rs");
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Must be registered first: duplicate launches exit before other plugins,
+    // app setup, tray registration or recording/device initialization.
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        // Relaunch arguments are not editor instructions or trusted file paths.
+        // Marshal restoration to the UI thread, without changing workspace,
+        // dimensions, current project or recording state.
+        let existing = app.clone();
+        if app.run_on_main_thread(move || {
+            if !application_exit_requested() {
+                restore_primary_window(&existing);
+            }
+        }).is_err() {
+            eprintln!("Could not schedule existing Kelios window restoration");
+        }
+    }));
+
+    builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .manage(AppState::default())
@@ -133,6 +154,13 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if recording_toolbar_window(window.label())
+                && matches!(event, tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_)
+                | tauri::WindowEvent::ScaleFactorChanged { .. } | tauri::WindowEvent::Focused(_)) {
+                if let Some(toolbar) = window.app_handle().get_webview_window(window.label()) {
+                    keep_recording_toolbar_visible(&toolbar);
+                }
+            }
             if window.label() == "cam-bubble" {
                 if let tauri::WindowEvent::Moved(position) = event {
                     record_camera_bubble_moved(window, *position);
@@ -243,6 +271,8 @@ pub fn run() {
             cancel_ai_connection_test,
             clear_ai_connection_diagnostics,
             begin_ai_editor_request,
+            get_ai_edit_approval,
+            set_ai_edit_approval,
             run_ai_editor_request,
             open_ai_markdown_link,
             load_ai_markdown_image,
@@ -253,6 +283,9 @@ pub fn run() {
             undo_ai_editor_proposal,
             read_editor_ai_context,
             prepare_editor_ai_tools,
+            begin_editor_local_analysis,
+            run_editor_local_analysis,
+            cancel_editor_local_analysis,
             set_editor_ai_transcript_consent,
             begin_editor_proposal_preparation,
             prepare_editor_proposal,

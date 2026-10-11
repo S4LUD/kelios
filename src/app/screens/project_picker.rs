@@ -79,7 +79,9 @@ pub(super) fn ProjectPicker() -> Element {
                                     }
                                     span { class: "project-picker-copy",
                                         b { "{recording.name}" }
-                                        small {
+                                        if let Some(message) = recording.load_error.as_ref() {
+                                            small { class: "project-picker-error", "{message}" }
+                                        } else { small {
                                             {format!(
                                                 "{} · {} track{}{}",
                                                 fmt_file_size(recording.size_bytes),
@@ -89,7 +91,7 @@ pub(super) fn ProjectPicker() -> Element {
                                                     .map(|duration| format!(" · {}", fmt_media_duration(duration)))
                                                     .unwrap_or_default()
                                             )}
-                                        }
+                                        } }
                                     }
                                 }
                                 button {

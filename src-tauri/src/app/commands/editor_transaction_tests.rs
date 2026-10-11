@@ -3,6 +3,24 @@ mod editor_transaction_tests {
     use super::*;
 
     #[test]
+    fn legacy_manifest_larger_than_asset_budget_can_be_edited_and_recovered() {
+        let fixture = Fixture::new();
+        let mut legacy = serde_json::to_vec_pretty(&fixture.original).unwrap();
+        legacy.resize(17 * 1024 * 1024, b' ');
+        std::fs::write(&fixture.store.manifest, &legacy).unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let (candidate, assets) = fixture.candidate(&id);
+        let base = fixture.store.fingerprint(&fixture.original, &AtomicBool::new(false), false).unwrap().0;
+        fixture.store.commit(&id, &fixture.original, &candidate, &base, "approval",
+            kelios_project::encode_manifest(&candidate).unwrap(), &assets,
+            &AtomicBool::new(false), |_| Ok(())).unwrap();
+        fixture.store.recover().unwrap();
+        assert_eq!(fixture.read(), candidate);
+        assert_eq!(std::fs::read(fixture.store.assets.join("screen.mp4")).unwrap(), b"immutable source data");
+        assert_eq!(MAX_TRANSACTION_PAYLOAD, 16 * 1024 * 1024);
+    }
+
+    #[test]
     fn generated_namespace_uses_canonical_roots_for_directory_and_file_projects() {
         let f = Fixture::new();
         // Fixture::root is a normal path; store.assets is canonical (verbatim
@@ -506,6 +524,44 @@ mod editor_transaction_tests {
             std::fs::read(fixture.store.assets.join(&updated_assets[0].relative_path)).unwrap(),
             b"different generated content"
         );
+    }
+
+    #[test]
+    fn generated_text_alias_can_be_placed_deterministically_before_atomic_commit() {
+        let fixture = Fixture::new();
+        let manifest_before = std::fs::read(&fixture.store.manifest).unwrap();
+        let source_before = std::fs::read(fixture.root.join("assets/screen.mp4")).unwrap();
+        let steps = vec![
+            EditorBatchStep::Text { text: "Title".into(), timeline_ticks: 0,
+                alias: "title".into(), replace_clip: None },
+            EditorBatchStep::Edit { operation: EditOperation::PatchElementVisual {
+                clip_id: "@title".into(), patch: kelios_project::ElementVisualPatch {
+                    position_x_milli: Some(250), position_y_milli: Some(300),
+                    scale_milli: Some(1500), ..Default::default()
+                },
+            } },
+        ];
+        let compile = |steps: &[EditorBatchStep]| compile_editor_steps(
+            &fixture.original, steps, "deterministic-text", "generated",
+            |_| Ok(b"staged generated title".to_vec()), &AtomicBool::new(false));
+        let (candidate, assets) = compile(&steps).unwrap();
+        assert_eq!(candidate, compile(&steps).unwrap().0);
+        assert_eq!(assets.len(), 1);
+        let clip = &candidate.tracks.iter().find(|track| track.kind == TrackKind::Stickers).unwrap().clips[0];
+        assert_eq!(clip.visual.position_x_milli, 250);
+        assert_eq!(clip.visual.position_y_milli, 300);
+        assert_eq!(clip.visual.scale_milli, 1500);
+        assert!(!clip.id.starts_with('@'));
+        candidate.validate().unwrap();
+        let mut invalid = steps;
+        invalid.push(EditorBatchStep::Edit { operation: EditOperation::DeleteClip {
+            clip_id: "@missing-final-operation".into(),
+        } });
+        assert!(compile(&invalid).is_err());
+        assert_eq!(fixture.read(), fixture.original);
+        assert_eq!(std::fs::read(&fixture.store.manifest).unwrap(), manifest_before);
+        assert_eq!(std::fs::read(fixture.root.join("assets/screen.mp4")).unwrap(), source_before);
+        assert!(!fixture.store.assets.join("generated").exists());
     }
 
     #[test]

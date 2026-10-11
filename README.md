@@ -12,6 +12,8 @@ media to a hosted service.
 
 ### Recording
 
+- Single application instance per app identity; launching again restores the
+  existing window from minimized/tray state without resetting the workspace
 - Visual capture-target picker for displays and application windows
 - Native Windows and macOS capture with cursor rendering and click feedback
 - Automatic display refresh rate, 24, 30, and 60 FPS modes
@@ -20,6 +22,8 @@ media to a hosted service.
 - Synchronized pause and resume
 - Draggable floating recording controls with stop, pause/resume, and live
   microphone mute/unmute
+- Taskbar-aware recording-toolbar and popup placement within the monitor's
+  usable area, including after dragging, resizing and DPI changes
 - Capture-excluded screen drawing palette with pen, highlighter, shapes,
   colors, erasing, undo, redo, and clear controls
 - Microphone activity feedback directly on the floating mic icon
@@ -217,8 +221,19 @@ media remains unchanged.
 
 ## Project Status
 
-Kelios is under active development. Recording and the multi-track editor
-foundation are functional. Deterministic edited-video export, transcript-based
-editing, captions and translation, teleprompter tools, cloud sharing, and the
-AI editing assistant remain planned work. See [FEATURE_GAPS.md](FEATURE_GAPS.md)
-for the current roadmap.
+Kelios is under active development. Recording, non-destructive editing/export,
+subtitle import, captions, teleprompter tools and the AI assistant are
+implemented. Real-provider and hardware/release acceptance is not complete;
+automatic transcription/subjective cleanup and cloud sharing are not advertised
+as available features.
+
+## Project documentation
+
+- [Active AI plan and checklist](AI_EDITING_PRODUCTION_PLAN.md)
+- [Assistant usage and recovery](AI_RELEASE_HELP.md)
+- [Registered tools and exclusions](AI_TOOL_CAPABILITIES.md)
+- [AI privacy and retention](AI_PRIVACY.md)
+- [Native preview architecture](NATIVE_GPU_SOURCE_PREVIEWS.md)
+- [Camera-only recording plan](CAMERA_ONLY_RECORDING_PLAN.md)
+- [Native analysis-service contract](AI_ANALYSIS_API_CONTRACT.md) — not exposed in chat
+- [FFmpeg distribution review](FFMPEG_DISTRIBUTION_REVIEW.md) — deferred, not approved

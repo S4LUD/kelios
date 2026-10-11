@@ -19,6 +19,15 @@ pub struct StreamReply {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    #[test]
+    fn repeated_complete_tool_name_does_not_corrupt_arguments_stream() {
+        let mut stream=StreamReply::new(Protocol::Compatible);
+        stream.feed(frame(chunk(json!({"tool_calls":[{"index":0,"id":"speed","type":"function","function":{"name":"set_track_speed","arguments":"{"}}]}),Value::Null)).as_bytes(),&|_|{}).unwrap();
+        stream.feed(frame(chunk(json!({"tool_calls":[{"index":0,"function":{"name":"set_track_speed","arguments":"\"track\":\"track-screen\",\"speed_milli\":3000}"}}]}),json!("stop"))).as_bytes(),&|_|{}).unwrap();
+        stream.feed(b"data: [DONE]\n\n",&|_|{}).unwrap();
+        let result=stream.finish().unwrap();
+        assert_eq!(result["choices"][0]["message"]["tool_calls"][0]["function"]["name"],"set_track_speed");
+    }
 
     fn frame(value: Value) -> String {
         format!("data: {value}\r\n\r\n")
@@ -375,6 +384,10 @@ impl StreamReply {
                     fixed(&mut target[key], &call[key])?;
                 }
                 for key in ["name", "arguments"] {
+                    // Compatible providers may repeat the full function name
+                    // on argument-only chunks. Do not manufacture a doubled
+                    // name; genuinely fragmented names still concatenate.
+                    if key=="name" && target["function"][key]==call["function"][key] {continue;}
                     append(&mut target["function"][key], &call["function"][key])?;
                 }
             }

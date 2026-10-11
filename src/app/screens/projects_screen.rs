@@ -55,7 +55,11 @@ pub(super) fn ProjectsScreen(
                                     }
                                     span { class: "project-picker-copy",
                                         b { "{recording.name}" }
-                                        small { {project_summary(recording)} }
+                                        if let Some(message) = recording.load_error.as_ref() {
+                                            small { class: "project-picker-error", "{message}" }
+                                        } else {
+                                            small { {project_summary(recording)} }
+                                        }
                                     }
                                 }
                                 button {

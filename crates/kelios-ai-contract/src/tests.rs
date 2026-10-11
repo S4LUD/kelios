@@ -1,5 +1,19 @@
 use super::*;
 
+#[test]
+fn published_registry_matches_executable_allowlist() {
+    let published = include_str!("../../../AI_TOOL_CAPABILITIES.md").replace("\r\n", "\n");
+    assert_eq!(published, markdown_inventory(), "Update the generated inventory when changing the registry");
+    let mut names = std::collections::HashSet::new();
+    for capability in capabilities() {
+        assert!(names.insert(capability.name), "Duplicate tool name");
+        assert!(!BLOCKED.iter().any(|(name, _)| *name == capability.name));
+    }
+    for forbidden in ["apply_editor_proposal", "export", "delete_file", "set_api_key"] {
+        assert!(validate_call(forbidden, json!({})).is_err());
+    }
+}
+
 fn samples() -> Vec<(&'static str, Value)> {
     vec![
         ("get_project", json!({})),

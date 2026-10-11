@@ -1,4 +1,5 @@
 mod adapters;
+pub mod transcription;
 mod streaming;
 pub mod credentials;
 pub mod diagnostics;
@@ -31,6 +32,9 @@ pub enum AiError {
     Canceled,
     Busy,
     Malformed,
+    ToolArguments,
+    ToolUnavailable,
+    ToolLimit,
     TooLarge,
     Budget,
     Refused,
@@ -52,6 +56,9 @@ impl AiError {
             Self::Canceled => "canceled",
             Self::Busy => "busy",
             Self::Malformed => "malformed",
+            Self::ToolArguments => "tool_arguments",
+            Self::ToolUnavailable => "tool_unavailable",
+            Self::ToolLimit => "tool_limit",
             Self::TooLarge => "too_large",
             Self::Budget => "budget",
             Self::Refused => "refused",
@@ -91,8 +98,11 @@ impl AiError {
             Self::Canceled => "Connection test canceled. Already sent requests cannot be recalled.",
             Self::Busy => "An AI request is already running.",
             Self::Malformed => {
-                "The provider response did not satisfy the required tool-call contract."
+                "The provider returned an incomplete or invalid response."
             }
+            Self::ToolArguments => "The model supplied invalid editor-tool arguments. No changes were applied.",
+            Self::ToolUnavailable => "The model called an unavailable editor tool. No changes were applied.",
+            Self::ToolLimit => "The model could not produce a valid edit within this request’s tool limits.",
             Self::TooLarge => "The provider response exceeded the native size limit.",
             Self::Budget => {
                 "The model's context, token or pricing limits could not be verified safely."
@@ -130,6 +140,7 @@ pub struct ConnectionPreferences {
 }
 #[derive(Clone, Serialize)]
 pub struct Qualification {
+    pub image_input: Option<bool>,
     pub reasoning: Option<serde_json::Value>,
     pub routing_policy: RoutingPolicy,
     pub model: String,
@@ -224,6 +235,7 @@ mod tests {
     #[test]
     fn stale_qualification_never_claims_a_ready_connection_and_preferences_reject_secrets() {
         let q = Qualification {
+            image_input:None,
             routing_policy: RoutingPolicy::Strict,
             reasoning: None,
             model: "vendor/model".into(),

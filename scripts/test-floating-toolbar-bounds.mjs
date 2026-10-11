@@ -1,0 +1,20 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
+const bounds=read('src-tauri/src/app/windows/floating_bounds.rs');
+assert(bounds.includes('monitor.work_area()'),'taskbar-reserved edges must be excluded');
+assert(bounds.includes('monitor_from_point')&&bounds.includes('GetCapture'),'captured dragging must allow crossing monitors');
+assert(bounds.includes('if clamped != position'),'move corrections must settle without a feedback loop');
+assert(bounds.includes('window.outer_size()'),'transparent host margins must stay on-screen');
+assert(bounds.includes('window.is_minimized()'),'minimized windows must not be repositioned');
+const native=read('src-tauri/src/lib.rs');
+for(const event of ['Moved(_)','Resized(_)','ScaleFactorChanged','Focused(_)']) assert(native.includes(event));
+assert(native.includes('keep_recording_toolbar_visible(&toolbar)'));
+for(const path of ['src-tauri/src/app/windows/controls.rs','src-tauri/src/app/windows/controls_menu.rs'])
+  assert(read(path).includes('attached_popup_position('),'attached popups must share edge-aware placement');
+assert(read('src-tauri/src/app/commands/workspace.rs').includes('keep_recording_toolbar_visible(&window)'));
+const menus=read('src-tauri/src/app/windows/controls_menu.rs');
+assert(menus.split('attached_popup_position(').length>=3,'opening and resizing must both recalculate popup placement');
+assert(!menus.includes('position.y + old_height - size.height'),'bottom-only anchoring breaks below-toolbar popups');
+assert(!bounds.includes('set_size')&&!bounds.includes('set_window_capture_excluded')&&!bounds.includes('set_focus'));
+console.log('Toolbar integration guards passed: work-area clamp, movement/resize/DPI events, bounded popup placement and unchanged size/privacy/focus. Desktop drag remains a runtime check.');

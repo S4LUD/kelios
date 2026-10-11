@@ -30,7 +30,9 @@ function fixture({ unsupported = false } = {}) {
   };
   const media = { id: 'slot-a', videoWidth: 1920, videoHeight: 1080,
     readyState: 4, currentTime: 0, currentSrc: 'recording.mp4', style: { cssText: 'transform:scale(1)' } };
-  const document = { getElementById: () => canvas, querySelector: () => media };
+  const classes = new Set();
+  const document = { documentElement: {classList: {contains: name => classes.has(name)}},
+    getElementById: () => canvas, querySelector: () => media };
   const dioxus = { send: message => messages.push(message), recv: () => {
     if (queue.length) return Promise.resolve(queue.shift());
     return new Promise(resolve => { waiter = resolve; });
@@ -38,7 +40,7 @@ function fixture({ unsupported = false } = {}) {
   const task = new AsyncFunction('document', 'dioxus', 'requestAnimationFrame', 'cancelAnimationFrame', source)(
     document, dioxus, callback => { frames.set(++id, callback); return id; }, frame => frames.delete(frame));
   return {
-    canvas, media, messages, task,
+    canvas, media, messages, task, classes,
     get draws() { return draws; }, get uploads() { return uploads; }, get contexts() { return contexts; }, get deleted() { return deleted; },
     async send(config) {
       if (waiter) { const resolve = waiter; waiter = undefined; resolve(config); } else queue.push(config);

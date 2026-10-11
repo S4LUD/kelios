@@ -7,6 +7,36 @@ pub const MAX_ANNOTATION_POINTS: usize = 4_096;
 /// for the minimum supported capture region.
 pub const MAX_ANNOTATION_WIDTH_MILLI: u16 = 1_000;
 
+/// Half-open timeline range to immutable drawing source clock, including
+/// trims/moves/retiming. Invalid or overflowing ranges produce no snapshot.
+pub fn annotation_source_ticks(timeline: u64, start: u64, end: u64, source_start: u64, source_duration: u64) -> Option<u64> {
+    if start>=end||source_duration==0||timeline<start||timeline>=end{return None;}
+    let offset=(u128::from(timeline-start)*u128::from(source_duration))/u128::from(end-start);
+    source_start.checked_add(u64::try_from(offset).ok()?)
+}
+
+#[cfg(test)]
+mod annotation_retiming_tests {
+    use super::*;
+    #[test]
+    fn drawings_use_the_same_source_snapshot_at_all_supported_speeds() {
+        for speed in [250u64,3000,500,2000,1000] {
+            let duration=6_000_000*1000/speed;
+            let timeline=3_000_000*1000/speed;
+            assert_eq!(annotation_source_ticks(timeline,0,duration,0,6_000_000),Some(3_000_000));
+            assert_eq!(annotation_source_ticks(10_000_000+timeline,10_000_000,10_000_000+duration,1_000_000,6_000_000),Some(4_000_000));
+        }
+    }
+    #[test]
+    fn drawings_stop_at_current_clip_boundaries_not_old_one_x_boundaries() {
+        assert_eq!(annotation_source_ticks(8_000_000,0,12_000_000,0,6_000_000),Some(4_000_000));
+        assert_eq!(annotation_source_ticks(2_000_000,0,2_000_000,0,6_000_000),None);
+        assert_eq!(annotation_source_ticks(12_000_000,0,12_000_000,0,6_000_000),None);
+        assert_eq!(annotation_source_ticks(0,1,3,0,6),None);
+        assert_eq!(annotation_source_ticks(1,0,3,u64::MAX,6),None);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnnotationPoint {
     pub x: u16,

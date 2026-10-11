@@ -7,7 +7,10 @@ use std::{
 };
 
 const MAX_TRANSACTION_PAYLOAD: usize = 16 * 1024 * 1024;
-const MAX_TRANSACTION_RECORD: u64 = 128 * 1024 * 1024;
+// Journal JSON includes the document's bytes as a numeric array (up to 4x),
+// plus the project itself and bounded staging metadata. Keep writer and reader
+// budgets aligned, while the generated-asset budget stays at 16 MiB.
+const MAX_TRANSACTION_RECORD: u64 = MAX_EDITOR_DOCUMENT_BYTES * 5 + 2 * 1024 * 1024;
 
 fn editor_digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -305,7 +308,7 @@ impl EditorTransactionStore {
             Err(e) => Err(e.to_string()),
             Ok(_) => Ok(Some(editor_digest(&editor_read_bounded(
                 &self.manifest,
-                MAX_TRANSACTION_PAYLOAD as u64,
+                MAX_EDITOR_DOCUMENT_BYTES,
             )?))),
         }
     }
@@ -371,7 +374,7 @@ impl EditorTransactionStore {
 
     fn validate_journal(&self, journal: &EditorTransactionJournal) -> Result<(), String> {
         if journal.version != 1
-            || journal.manifest_bytes.len() > MAX_TRANSACTION_PAYLOAD
+            || journal.manifest_bytes.len() as u64 > MAX_EDITOR_DOCUMENT_BYTES
             || journal.assets.len() > 100
             || editor_digest(&journal.manifest_bytes) != journal.manifest_hash
         {
@@ -618,7 +621,7 @@ impl EditorTransactionStore {
         }
         candidate.validate().map_err(|e| e.to_string())?;
         if assets.len() > 100
-            || manifest_bytes.len() > MAX_TRANSACTION_PAYLOAD
+            || manifest_bytes.len() as u64 > MAX_EDITOR_DOCUMENT_BYTES
             || serde_json::to_vec(candidate)
                 .map_err(|e| e.to_string())?
                 .len()
@@ -685,7 +688,7 @@ impl EditorTransactionStore {
         }
         editor_atomic_write(
             &self.id_path("pending", id)?,
-            &serde_json::to_vec(&journal).map_err(|e| e.to_string())?,
+            &kelios_project::serialize_bounded_json(&journal, MAX_TRANSACTION_RECORD as usize).map_err(|e| e.to_string())?,
         )?;
         boundary(EditorCommitBoundary::Journaled)?;
         for asset in &journal.assets {

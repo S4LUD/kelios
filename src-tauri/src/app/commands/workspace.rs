@@ -16,11 +16,21 @@ async fn set_main_workspace(
     })
 }
 
+const COMPACT_WORKSPACE_WIDTH: f64 = 500.0;
+const COMPACT_WORKSPACE_HEIGHT: f64 = 640.0;
+fn compact_workspace_size(scale: f64) -> tauri::PhysicalSize<u32> {
+    let scale=if scale.is_finite()&&scale>0.0{scale}else{1.0};
+    tauri::LogicalSize::new(COMPACT_WORKSPACE_WIDTH,COMPACT_WORKSPACE_HEIGHT).to_physical(scale)
+}
+
 fn configure_main_workspace(
     app: &tauri::AppHandle,
     editor: bool,
     animate: bool,
 ) -> Result<(), String> {
+    // Startup/hot reload reconciliation and navigation must not interleave.
+    static TRANSITION: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+    let _transition=TRANSITION.get_or_init(||Mutex::new(())).lock().unwrap();
     let window = app
         .get_webview_window("main")
         .ok_or_else(|| String::from("main window is unavailable"))?;
@@ -29,33 +39,23 @@ fn configure_main_workspace(
         .map_err(|error| format!("could not read window state: {error}"))?;
     let state: State<AppState> = app.state();
     if !editor { invalidate_editor_proposals(&state); }
-    let (was_editor, compact_size, compact_position) = {
+    let (was_editor, compact_position) = {
         let workspace = state.18.lock().unwrap();
         (
             workspace.editor_active,
-            workspace.recorder_size,
             workspace.recorder_position,
         )
     };
-    if editor == was_editor {
-        // Switching among Recorder, Projects, and utilities changes content
-        // only. No resize, recenter, or bounds updates are needed.
-        if editor && !maximized {
+    if editor && was_editor {
+        // The editor already owns the native bounds; do not learn compact
+        // dimensions from this rectangle.
+        if !maximized {
             window
                 .maximize()
                 .map_err(|error| format!("could not maximize the editor: {error}"))?;
         }
         return Ok(());
     }
-    let saved_size = if editor {
-        Some(
-            window
-                .inner_size()
-                .map_err(|error| format!("could not save the compact window size: {error}"))?,
-        )
-    } else {
-        compact_size
-    };
     let saved_position = if editor {
         Some(
             window
@@ -66,6 +66,10 @@ fn configure_main_workspace(
         compact_position
     };
     if editor {
+        window.set_max_size(None::<tauri::LogicalSize<f64>>)
+            .map_err(|error|format!("could not release compact size limit: {error}"))?;
+        window.set_min_size(None::<tauri::LogicalSize<f64>>)
+            .map_err(|error|format!("could not release compact minimum size: {error}"))?;
         window
             .set_maximizable(true)
             .map_err(|error| format!("could not enable maximizing: {error}"))?;
@@ -91,11 +95,17 @@ fn configure_main_workspace(
         window
             .set_min_size(None::<tauri::LogicalSize<f64>>)
             .map_err(|error| format!("could not clear the editor minimum size: {error}"))?;
-        if let Some(size) = saved_size {
-            let position =
-                saved_position.unwrap_or_else(|| centered_window_position(&window, size));
+        let size=compact_workspace_size(window.scale_factor().map_err(|error|format!("could not read workspace scale: {error}"))?);
+        // Never learn recorder dimensions from the current window: it may
+        // still contain editor bounds after a frontend hot reload.
+        if was_editor || window.inner_size().map_err(|e|e.to_string())?!=size {
+            let position=if was_editor{saved_position.unwrap_or_else(||centered_window_position(&window,size))}
+                else{window.outer_position().unwrap_or_else(|_|centered_window_position(&window,size))};
             transition_window_bounds(&window, size, position, animate)?;
         }
+        let fixed=tauri::LogicalSize::new(COMPACT_WORKSPACE_WIDTH,COMPACT_WORKSPACE_HEIGHT);
+        window.set_min_size(Some(fixed)).map_err(|e|format!("could not lock compact minimum size: {e}"))?;
+        window.set_max_size(Some(fixed)).map_err(|e|format!("could not lock compact maximum size: {e}"))?;
         window
             .set_resizable(false)
             .map_err(|error| format!("could not restore compact sizing: {error}"))?;
@@ -107,7 +117,6 @@ fn configure_main_workspace(
     let mut workspace = state.18.lock().unwrap();
     workspace.editor_active = editor;
     if !editor {state.24.lock().unwrap().invalidate();}
-    workspace.recorder_size = if editor { saved_size } else { None };
     workspace.recorder_position = if editor { saved_position } else { None };
     Ok(())
 }
@@ -165,6 +174,13 @@ fn editor_bounds_for_work_area(
 #[cfg(test)]
 mod editor_window_sizing_tests {
     use super::*;
+    #[test]
+    fn compact_dimensions_are_fixed_logical_pixels_at_every_dpi() {
+        for (scale,width,height) in [(1.0,500,640),(1.25,625,800),(1.5,750,960),(2.0,1000,1280)] {
+            assert_eq!(compact_workspace_size(scale),tauri::PhysicalSize::new(width,height));
+        }
+        assert_eq!(compact_workspace_size(f64::NAN),tauri::PhysicalSize::new(500,640));
+    }
 
     #[test]
     fn restored_editor_uses_75_percent_and_centers_inside_work_area() {
@@ -406,6 +422,7 @@ fn show_recording_controls(app: &tauri::AppHandle) {
     set_window_capture_excluded(&window, true);
     let _ = window.show();
     let _ = window.set_always_on_top(true);
+    keep_recording_toolbar_visible(&window);
 }
 
 /// Places the live recording monitor on a different physical display when

@@ -159,18 +159,21 @@ fn resize_recording_controls_menu(
     };
     let height = height.clamp(32.0, maximum);
     let old_position = window.outer_position().ok();
-    let old_height = window.outer_size().ok().map(|size| size.height as i32);
     if let Err(error) = window.set_size(tauri::LogicalSize::new(216.0, height)) {
         return OpResult::err(format!("could not resize recording controls menu: {error}"));
     }
     if window.is_visible().unwrap_or(false) {
-        if let (Some(position), Some(old_height), Ok(size)) =
-            (old_position, old_height, window.outer_size())
-        {
-            let y = position.y + old_height - size.height as i32;
-            let _ = window.set_position(tauri::PhysicalPosition::new(position.x, y));
+        if let Some(controls) = window.app_handle().get_webview_window("recording-controls") {
+            if let (Some(position), Ok(parent), Ok(parent_size), Ok(size)) =
+                (old_position, controls.outer_position(), controls.outer_size(), window.outer_size()) {
+                let gap = (6.0 * controls.scale_factor().unwrap_or(1.0).max(0.5)).round() as i32;
+                let area = floating_work_area(&controls).unwrap_or((i32::MIN,i32::MIN,0,0));
+                let _ = window.set_position(attached_popup_position(
+                    position.x,parent,parent_size,size,gap,area));
+            }
         }
     }
+    keep_recording_toolbar_visible(&window);
     OpResult::ok(())
 }
 
@@ -192,12 +195,10 @@ fn position_controls_menu(
         .filter(|value| value.is_finite())
         .map(|value| (value * scale).round() as i32)
         .unwrap_or(controls_size.width as i32 / 2);
-    let mut x = position.x + anchor - menu_size.width as i32 / 2;
-    if let Ok(Some(monitor)) = controls.current_monitor() {
-        let left = monitor.position().x;
-        let right = left + monitor.size().width as i32 - menu_size.width as i32;
-        x = x.clamp(left, right.max(left));
-    }
-    let y = position.y - menu_size.height as i32 - gap;
-    let _ = menu.set_position(tauri::PhysicalPosition::new(x, y));
+    let x = (i64::from(position.x) + i64::from(anchor) - i64::from(menu_size.width) / 2)
+        .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    // If monitor lookup fails, leave the preferred position unconstrained,
+    // rather than moving a popup into a made-up primary-screen rectangle.
+    let area = floating_work_area(controls).unwrap_or((i32::MIN,i32::MIN,0,0));
+    let _ = menu.set_position(attached_popup_position(x,position,controls_size,menu_size,gap,area));
 }

@@ -45,6 +45,25 @@ pub fn App() -> Element {
     let mut status = use_signal(StatusInfo::default);
     let mut done = use_signal(|| None::<RecordingDone>);
     let mut error = use_signal(String::new);
+    // Reconcile native bounds on initial mount/hot reload as well as routes.
+    // Auxiliary windows returned above never use this main-window policy.
+    use_effect(move || {
+        let mut editor=workspace.read().starts_with("editor");
+        spawn(async move {
+            loop {
+            let args=serde_json::json!({"editor":editor,"reducedMotion":true});
+            let raw=invoke("set_main_workspace",serde_wasm_bindgen::to_value(&args).unwrap()).await;
+            let latest=workspace.peek().starts_with("editor");
+            if latest!=editor {editor=latest;continue;}
+            match serde_wasm_bindgen::from_value::<Ack>(raw) {
+                Ok(ack) if ack.ok=>{},
+                Ok(ack)=>error.set(ack.error.unwrap_or_else(||"Could not restore workspace dimensions.".into())),
+                Err(_)=>error.set("Could not restore workspace dimensions.".into()),
+            }
+            break;
+            }
+        });
+    });
     let busy = use_signal(|| false);
     let format = use_signal(|| String::from("mp4"));
     let fps = use_signal(|| String::from("auto"));

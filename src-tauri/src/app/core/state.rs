@@ -58,7 +58,6 @@ struct ProjectPickerState {
 #[derive(Default)]
 struct WorkspaceWindowState {
     editor_active: bool,
-    recorder_size: Option<tauri::PhysicalSize<u32>>,
     recorder_position: Option<tauri::PhysicalPosition<i32>>,
 }
 
@@ -464,6 +463,8 @@ struct EditorRecordingEntry {
     track_count: usize,
     size_bytes: u64,
     modified_ms: u128,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    load_error: Option<String>,
 }
 
 #[derive(Serialize, Clone)]

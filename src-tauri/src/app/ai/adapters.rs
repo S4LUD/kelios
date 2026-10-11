@@ -2,6 +2,34 @@
 use super::{AiError, profiles::Protocol};
 use serde_json::{Value, json};
 
+fn claude_user_content(content: &Value) -> Result<Value, AiError> {
+    if let Some(text) = content.as_str() {
+        return Ok(json!([{"type":"text","text":text}]));
+    }
+    let parts = content.as_array().ok_or(AiError::Malformed)?;
+    if parts.len() > 9 {
+        return Err(AiError::TooLarge);
+    }
+    let mut blocks = Vec::new();
+    for part in parts {
+        match part["type"].as_str() {
+            Some("text") => blocks.push(
+                json!({"type":"text","text":part["text"].as_str().ok_or(AiError::Malformed)?}),
+            ),
+            Some("image_url") => {
+                let data = part["image_url"]["url"]
+                    .as_str()
+                    .and_then(|url| url.strip_prefix("data:image/jpeg;base64,"))
+                    .filter(|data| !data.is_empty() && data.len() <= 1_400_000)
+                    .ok_or(AiError::Malformed)?;
+                blocks.push(json!({"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":data}}));
+            }
+            _ => return Err(AiError::Malformed),
+        }
+    }
+    Ok(json!(blocks))
+}
+
 pub fn request(protocol: Protocol, body: &Value) -> Result<Value, AiError> {
     let mut body = body.clone();
     if protocol == Protocol::OpenRouter {
@@ -43,7 +71,7 @@ pub fn request(protocol: Protocol, body: &Value) -> Result<Value, AiError> {
                 system.push(message["content"].clone());
                 continue;
             }
-            Some("user") => ("user", json!([{"type":"text","text":message["content"]}])),
+            Some("user") => ("user", claude_user_content(&message["content"])?),
             Some("tool") => (
                 "user",
                 json!([{"type":"tool_result","tool_use_id":message["tool_call_id"],"content":message["content"]}]),
@@ -170,6 +198,14 @@ pub fn response(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn approved_image_wire_formats_preserve_data_without_remote_fetches() {
+        let parts=serde_json::json!([{"type":"text","text":"approved frame"},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,/9j/2Q=="}}]);
+        let value=super::claude_user_content(&parts).unwrap();
+        assert_eq!(value[1]["source"]["media_type"],"image/jpeg");
+        assert_eq!(value[1]["source"]["data"],"/9j/2Q==");
+        assert!(super::claude_user_content(&serde_json::json!([{"type":"image_url","image_url":{"url":"https://example.com/private.jpg"}}])).is_err());
+    }
     use super::*;
     #[test]
     fn standard_openrouter_omits_routing_overrides_but_keeps_tools() {

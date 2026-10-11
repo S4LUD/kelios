@@ -78,7 +78,7 @@ if [[ -e "$destination" ]]; then
 fi
 cp "$install_dir/bin/ffmpeg" "$destination"
 chmod 755 "$destination"
-cp COPYING.LGPLv2.1 "$repo_root/src-tauri/resources/licenses/FFmpeg-LICENSE.txt"
+cp COPYING.LGPLv2.1 "$repo_root/src-tauri/resources/licenses/FFmpeg-macOS-LGPL-2.1.txt"
 
 file "$destination" | grep -q "Mach-O 64-bit executable $expected_arch"
 non_system_dependencies="$(
@@ -95,6 +95,28 @@ fi
 "$destination" -hide_banner -filters > "$work_dir/filters.txt" 2>/dev/null
 grep -q h264_videotoolbox "$work_dir/encoders.txt"
 grep -q ' color ' "$work_dir/filters.txt"
+
+# Keep corresponding source and the exact recipe rather than deleting the
+# only verified source download with the temporary build directory. Release
+# CI publishes this archive alongside the matching DMG.
+"$destination" -hide_banner -L > "$work_dir/ffmpeg-license.txt" 2>&1
+grep -q 'GNU Lesser General Public License' "$work_dir/ffmpeg-license.txt"
+"$destination" -hide_banner -buildconf > "$work_dir/ffmpeg-buildconf.txt" 2>&1
+source_bundle_dir="$work_dir/corresponding-source"
+mkdir -p "$source_bundle_dir" "$repo_root/target/ffmpeg-source"
+cp "$archive" "$source_bundle_dir/ffmpeg-$FFMPEG_VERSION.tar.xz"
+cp "$repo_root/scripts/prepare-macos-ffmpeg.sh" "$source_bundle_dir/prepare-macos-ffmpeg.sh"
+cp COPYING.LGPLv2.1 "$source_bundle_dir/FFmpeg-macOS-LGPL-2.1.txt"
+cp "$work_dir/ffmpeg-license.txt" "$work_dir/ffmpeg-buildconf.txt" "$source_bundle_dir/"
+shasum -a 256 "$destination" | awk '{print $1}' > "$source_bundle_dir/FFmpeg-unsigned-binary-SHA256.txt"
+(
+  cd "$source_bundle_dir"
+  shasum -a 256 "ffmpeg-$FFMPEG_VERSION.tar.xz" prepare-macos-ffmpeg.sh \
+    FFmpeg-macOS-LGPL-2.1.txt ffmpeg-license.txt ffmpeg-buildconf.txt \
+    FFmpeg-unsigned-binary-SHA256.txt > SHA256SUMS.txt
+)
+tar -czf "$repo_root/target/ffmpeg-source/ffmpeg-$FFMPEG_VERSION-$TARGET-source.tar.gz" \
+  -C "$source_bundle_dir" .
 
 # Exercise the same raw-frame encode, MKV input, AAC audio mux, and MP4
 # fast-start paths used by kelios. Listing a codec is not enough to prove that

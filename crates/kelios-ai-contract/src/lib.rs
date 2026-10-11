@@ -355,7 +355,7 @@ pub const BLOCKED: &[(&str, &str)] = &[
     ),
     (
         "automatic_transcription",
-        "Requires a separately approved analysis implementation.",
+        "Model-initiated transcription stays blocked. The reviewed-range native analysis service has no current chat UI; see AI_ANALYSIS_API_CONTRACT.md.",
     ),
     (
         "primary_crop_transform",
@@ -682,7 +682,9 @@ pub fn read(
                 .flat_map(|s| s.words.iter().map(move |w| (s, w)))
                 .filter(|(_, w)| w.start_ticks >= start && w.end_ticks <= end);
             let total = words.clone().count();
-            json!({"total":total,"offset":a.offset,"source_track_id":transcript.source_track_id,"items":words.skip(a.offset).take(a.limit).map(|(s,w)|json!({"id":w.id,"segment_id":s.id,"linked_media":s.linked_media,"text":w.text,"start_ticks":w.start_ticks.to_string(),"end_ticks":w.end_ticks.to_string()})).collect::<Vec<_>>()})
+            json!({"total":total,"offset":a.offset,"source_track_id":transcript.source_track_id,
+                "evidence":{"kind":"stored_transcript","clock":"candidate_timeline","audio_alignment":"unverified","limitations":"Imported subtitle word times may be estimated. Text and stored timing are not proof of audible speech, silence, mistakes or intentional pauses."},
+                "items":words.skip(a.offset).take(a.limit).map(|(s,w)|json!({"id":w.id,"segment_id":s.id,"linked_media":s.linked_media,"text":w.text,"start_ticks":w.start_ticks.to_string(),"end_ticks":w.end_ticks.to_string()})).collect::<Vec<_>>()})
         }
         _ => return Err("mutation tool cannot run as a read".into()),
     };

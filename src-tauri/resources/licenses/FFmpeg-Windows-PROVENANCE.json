@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "platform": "windows-x64",
+  "version": "8.1.1-full_build-www.gyan.dev",
+  "license": "GPL-3.0-or-later",
+  "textHashEncoding": "UTF-8; CRLF normalized to LF",
+  "binary": "src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe",
+  "binarySha256": "09948d4cdd0650da6ff5a87577469f2a218dc2615ae379f8f734d24c49de0f73",
+  "providerRelease": "https://github.com/GyanD/codexffmpeg/releases/tag/8.1.1",
+  "providerArchive": "https://github.com/GyanD/codexffmpeg/releases/download/8.1.1/ffmpeg-8.1.1-full_build.7z",
+  "providerArchiveSha256": "5df9759304b5714cc99ff46af8a73d83217a51726524516ffb25501e754a5873",
+  "providerArchiveExtractedBinaryMatches": true,
+  "ffmpegSourceCommit": "239f2c733de417201d7ad3b3b8b0d9b63285b2b1",
+  "licenseFile": "src-tauri/resources/licenses/FFmpeg-Windows-GPL-3.0.txt",
+  "licenseSha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+  "upstreamReadme": "src-tauri/resources/licenses/FFmpeg-Windows-UPSTREAM-README.txt",
+  "upstreamReadmeSha256": "480792149b6800c246b89d150450db8e58b74c909b3edd2b671503810e30afe2",
+  "correspondingSource": {
+    "status": "unverified",
+    "reason": "The provider archive has binaries/docs/license, not a verified complete source/build bundle for all statically linked components. The upstream README even labels openal-soft as latest; exact versions alone do not prove build closure.",
+    "publicationReady": false
+  }
+}

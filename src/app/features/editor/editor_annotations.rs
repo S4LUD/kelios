@@ -13,6 +13,7 @@ pub(super) fn EditorAnnotations(
     playhead_seconds: Signal<f64>,
     visual_style: String,
     override_document: Option<AnnotationDocument>,
+    mut error: Signal<String>,
 ) -> Element {
     let mut document = use_signal(|| None::<AnnotationDocument>);
     let mut visible_strokes = use_signal(Vec::<AnnotationStroke>::new);
@@ -20,6 +21,12 @@ pub(super) fn EditorAnnotations(
     let mut visible_view_box = use_signal(kelios_project::AnnotationViewBox::default);
     let mut viewport_short_side = use_signal(|| 1.0f64);
     let mut edited_document=use_signal(||override_document.clone());
+    // use_future owns a long-lived loop. Keep mutable clip timing in a signal
+    // rather than letting that loop retain the mount-time (often 1×) values.
+    let mut timing=use_signal(||(timeline_start_ticks,timeline_end_ticks,source_start_ticks,source_duration_ticks,ticks_per_second));
+    use_effect(use_reactive!(|(timeline_start_ticks,timeline_end_ticks,source_start_ticks,source_duration_ticks,ticks_per_second,)| {
+        timing.set((timeline_start_ticks,timeline_end_ticks,source_start_ticks,source_duration_ticks,ticks_per_second));
+    }));
     use_effect(use_reactive!(|(override_document,)| {
         edited_document.set(override_document);
         visible_snapshot.set(None);
@@ -33,22 +40,28 @@ pub(super) fn EditorAnnotations(
                 return;
             };
             let Ok(response) = JsFuture::from(window.fetch_with_str(&source)).await else {
+                error.set("Could not load drawings for the preview. Reopen the project; the original drawing file is unchanged.".into());
                 return;
             };
             let Ok(response) = response.dyn_into::<web_sys::Response>() else {
                 return;
             };
             if !response.ok() {
+                error.set("The preview drawing file is missing or inaccessible. The original recording is unchanged.".into());
                 return;
             }
             let Ok(promise) = response.json() else {
+                error.set("The preview drawing file could not be read.".into());
                 return;
             };
             let Ok(value) = JsFuture::from(promise).await else {
+                error.set("The preview drawing file contains invalid data.".into());
                 return;
             };
             if let Ok(loaded) = serde_wasm_bindgen::from_value::<AnnotationDocument>(value) {
                 document.set(Some(loaded));
+            } else {
+                error.set("The preview drawing file uses an unsupported format.".into());
             }
         }
     });
@@ -66,15 +79,10 @@ pub(super) fn EditorAnnotations(
                 sleep_ms(32).await;
                 playhead_seconds()
             };
+            let (start,end,source_start,source_duration,timebase)=*timing.peek();
             let timeline_ticks =
-                (timeline_seconds.max(0.0) * f64::from(ticks_per_second.max(1))).round() as u64;
-            let active_ticks = (timeline_ticks >= timeline_start_ticks
-                && timeline_ticks < timeline_end_ticks)
-                .then(|| source_start_ticks.saturating_add(
-                    ((u128::from(timeline_ticks - timeline_start_ticks)
-                        * u128::from(source_duration_ticks))
-                        / u128::from(timeline_end_ticks.saturating_sub(timeline_start_ticks).max(1))) as u64
-                ));
+                (timeline_seconds.max(0.0) * f64::from(timebase.max(1))).round() as u64;
+            let active_ticks = kelios_project::annotation_source_ticks(timeline_ticks,start,end,source_start,source_duration);
             let next = active_ticks.and_then(|ticks| {
                 let edited=edited_document.read();
                 let original=document.read();

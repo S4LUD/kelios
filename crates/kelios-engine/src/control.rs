@@ -575,7 +575,7 @@ impl EngineHandle {
             .context("generated project is invalid")?;
         let manifest_path = project_dir.join("project.json");
         let temporary = project_dir.join(format!("project.json.{}.tmp", std::process::id()));
-        let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
+        let manifest_bytes = kelios_project::encode_manifest(&manifest)?;
         let mut manifest_file = std::fs::File::create(&temporary)
             .with_context(|| format!("create {}", temporary.display()))?;
         std::io::Write::write_all(&mut manifest_file, &manifest_bytes)?;

@@ -48,5 +48,5 @@ Capability version: 2. Mutations propose edits only; no Apply/export/filesystem/
 - `audio_polish`: Deterministic loudness/ducking operations are not implemented.
 - `transitions`: Explicitly unavailable in the native editor.
 - `single_clip_speed`: Excluded by the whole-track-only product decision.
-- `automatic_transcription`: Requires a separately approved analysis implementation.
+- `automatic_transcription`: Model-initiated transcription stays blocked. The reviewed-range native analysis service has no current chat UI; see AI_ANALYSIS_API_CONTRACT.md.
 - `primary_crop_transform`: Native-only operations lack verified current manual UI scope.

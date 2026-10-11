@@ -993,6 +993,8 @@ pub fn default_camera_composition(mask: VisualMask, source_aspect: f64) -> Compo
     CompositionRect { x_milli: 980 - width_milli, y_milli: 980 - height_milli, width_milli, height_milli }
 }
 mod decode;
+mod encoding;
+pub use encoding::*;
 mod edits;
 mod validation;
 mod waveform;
