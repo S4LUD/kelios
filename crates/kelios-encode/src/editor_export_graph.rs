@@ -537,11 +537,7 @@ fn auto_zoom_state_expressions_in_window(
             r"if(lt({time}\,{enter_until:.9})\,{enter_eased}\,if(gt({time}\,{hold:.9})\,{exit_eased}\,1))"
         );
         let target = f64::from(segment.scale_milli) / 1_000.0;
-        zoom = format!(
-            r"if(between({time}\,{start:.9}\,{end:.9})\,1+{:.6}*({eased})\,{zoom})",
-            target - 1.0
-        );
-        let segment_x = auto_zoom_focus_expression(
+        let mut segment_x = auto_zoom_focus_expression(
             &segment.focus,
             time,
             true,
@@ -550,7 +546,7 @@ fn auto_zoom_state_expressions_in_window(
                 .focus_glide_ticks
                 .unwrap_or_else(|| plan.settings.motion.focus_glide_ticks()),
         );
-        let segment_y = auto_zoom_focus_expression(
+        let mut segment_y = auto_zoom_focus_expression(
             &segment.focus,
             time,
             false,
@@ -559,6 +555,13 @@ fn auto_zoom_state_expressions_in_window(
                 .focus_glide_ticks
                 .unwrap_or_else(|| plan.settings.motion.focus_glide_ticks()),
         );
+        if segment.framing.is_empty() {
+            zoom = format!(r"if(between({time}\,{start:.9}\,{end:.9})\,1+{:.6}*({eased})\,{zoom})", target - 1.0);
+        } else {
+            let (scale, x, y) = auto_zoom_framing_expressions(&segment.framing, time, plan.settings.motion);
+            segment_x = x; segment_y = y;
+            zoom = format!(r"if(between({time}\,{start:.9}\,{end:.9})\,1+(({scale})-1)*({eased})\,{zoom})");
+        }
         focus_x = format!(r"if(between({time}\,{start:.9}\,{end:.9})\,{segment_x}\,{focus_x})");
         focus_y = format!(r"if(between({time}\,{start:.9}\,{end:.9})\,{segment_y}\,{focus_y})");
     }
@@ -892,6 +895,37 @@ fn auto_zoom_focus_expression(
     expression
 }
 
+fn auto_zoom_framing_expressions(points: &[kelios_project::AutoZoomFramingPoint], time: &str,
+    motion: kelios_project::AutoZoomMotion) -> (String, String, String) {
+    let mut values = [Vec::new(), Vec::new(), Vec::new()];
+    let mut transitions = kelios_project::auto_zoom_framing_transitions(points, motion).peekable();
+    let mut first = true;
+    while let Some(transition) = transitions.next() {
+        let start = ticks_seconds(transition.start_ticks);
+        let end = ticks_seconds(transition.start_ticks.saturating_add(transition.duration_ticks));
+        let progress = motion_easing_expression(&normalized_expression(time, start, end), motion);
+        let condition = match transitions.peek() {
+            Some(next) if first => format!(r"lt({time}\,{:.9})", ticks_seconds(next.start_ticks)),
+            Some(next) => format!(r"gte({time}\,{start:.9})*lt({time}\,{:.9})", ticks_seconds(next.start_ticks)),
+            None if first => "1".into(),
+            None => format!(r"gte({time}\,{start:.9})"),
+        };
+        let from = [transition.from.scale, transition.from.focus_x, transition.from.focus_y];
+        let to = [transition.to.scale, transition.to.focus_x, transition.to.focus_y];
+        for axis in 0..3 {
+            values[axis].push(format!(r"if({condition}\,{:.12}+{:.12}*({progress})\,0)", from[axis], to[axis] - from[axis]));
+        }
+        first = false;
+    }
+    // Balanced sums avoid deeply nested conditional expressions on long drags.
+    fn balanced_sum(terms: &[String]) -> String {
+        match terms.len() { 0 => "0".into(), 1 => terms[0].clone(), count => {
+            let mid = count / 2; format!("({})+({})", balanced_sum(&terms[..mid]), balanced_sum(&terms[mid..]))
+        }}
+    }
+    (balanced_sum(&values[0]), balanced_sum(&values[1]), balanced_sum(&values[2]))
+}
+
 fn ticks_seconds(ticks: u64) -> f64 {
     ticks as f64 / f64::from(kelios_project::TIMELINE_TICKS_PER_SECOND)
 }
@@ -931,6 +965,66 @@ mod tests {
         );
     }
     use super::*;
+
+    #[test]
+    fn long_drag_expression_uses_script_and_balanced_terms_without_parser_depth_failure() {
+        use kelios_project::*;
+        use std::io::Write;
+        let points: Vec<_> = (0..600u64).map(|index| AutoZoomFramingPoint {
+            at_ticks: index * 10_000, x: (1000 + index * 10) as u16,
+            y: 5000, scale_milli: (1600 - index / 2) as u16, glide_ticks: 120_000,
+        }).collect();
+        let (scale, x, _) = auto_zoom_framing_expressions(&points, "T", AutoZoomMotion::Smooth);
+        let mut script = tempfile::NamedTempFile::new().unwrap();
+        write!(script, "[0:v]setpts=PTS+2/TB,format=gray,geq=lum='255*if(eq(X\\,0)\\,({scale})/4\\,{x})'[out]").unwrap();
+        let output = ffmpeg_command().args(["-v", "error", "-f", "lavfi", "-i", "color=s=2x2:r=10:d=0.1", "-filter_complex_script"])
+            .arg(script.path()).args(["-map", "[out]", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"])
+            .output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout.len(), 4);
+        let expected = auto_zoom_framing_transitions(&points, AutoZoomMotion::Smooth)
+            .take_while(|t| t.start_ticks <= 2_000_000).last().unwrap().transform_at(2_000_000, AutoZoomMotion::Smooth);
+        assert!((f64::from(output.stdout[0]) - expected.scale / 4.0 * 255.0).abs() <= 1.1);
+        assert!((f64::from(output.stdout[1]) - expected.focus_x * 255.0).abs() <= 1.1);
+    }
+
+    #[test]
+    fn ffmpeg_drag_scale_and_focus_match_preview_after_speed_changes() {
+        use kelios_project::*;
+        for motion in [AutoZoomMotion::Smooth, AutoZoomMotion::Responsive] {
+            let mut source = ProjectManifest::new("drag-parity", 3.0, 60);
+            source.add_recording_track(TrackKind::Screen, "screen.mp4");
+            source.interactions = [(100_000, InteractionKind::PointerDown, 1000, 1000),
+                (100_000, InteractionKind::Click, 1000, 1000),
+                (400_000, InteractionKind::CursorMove, 5000, 6000),
+                (500_000, InteractionKind::CursorMove, 8500, 9500),
+                (600_000, InteractionKind::PointerUp, 8500, 9500),
+                (1_000_000, InteractionKind::CursorMove, 1000, 1000),
+                (1_200_000, InteractionKind::Click, 4000, 4000)].into_iter()
+                .map(|(at_ticks, kind, x, y)| InteractionEvent { at_ticks, kind, x, y, cursor: CursorAppearance::Arrow }).collect();
+            source.auto_zoom = AutoZoomPlan::generate(AutoZoomSettings { motion, ..Default::default() }, &source.interactions, source.duration_ticks);
+            for speed in [250u16, 500, 1000, 2000, 3000] {
+                let mut project = source.clone();
+                project.apply_edit(EditOperation::SetTrackSpeed { track_id: "track-screen".into(), speed_milli: speed }).unwrap();
+                let plan = project.timeline_auto_zoom().unwrap();
+                let (scale, x, y) = auto_zoom_state_expressions(&plan, "T");
+                let filter = format!("format=gray,geq=lum='255*if(eq(Y\\,0)\\,if(eq(X\\,0)\\,({scale})/4\\,{x})\\,{y})'");
+                let count = (project.duration_seconds() * 100.0).ceil() as usize;
+                let output = ffmpeg_command().args(["-v", "error", "-f", "lavfi", "-i", "color=s=2x2:r=100:d=13",
+                    "-vf", &filter, "-frames:v", &count.to_string(), "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"])
+                    .output().expect("FFmpeg required for drag parity qualification");
+                assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+                assert_eq!(output.stdout.len(), count * 4);
+                for (frame, pixels) in output.stdout.chunks_exact(4).enumerate() {
+                    let expected = plan.transform_at(frame as u64 * 10_000);
+                    for (axis, value) in [expected.scale / 4.0, expected.focus_x, expected.focus_y].into_iter().enumerate() {
+                        assert!((f64::from(pixels[axis]) - value * 255.0).abs() <= 1.1,
+                            "axis={axis} frame={frame} motion={motion:?} speed={speed}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn ffmpeg_burst_focus_matches_preview_at_all_supported_speeds() {

@@ -72,7 +72,9 @@ pub(super) fn spawn_cursor_thread(
             // only rewritten when the position actually changes. Shape
             // changes update `kind` alone and preserve the movement clock.
             let mut last_pos: Option<(i32, i32)> = None;
-            let (mut prev_lb, mut prev_rb) = (false, false);
+            let mut prev_lb = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
+            let mut prev_rb = unsafe { GetAsyncKeyState(VK_RBUTTON.0 as i32) } < 0;
+            let mut primary_eligible = false;
             let mut dragging = false;
             let mut previous_keys = [false; 256];
             let mut last_keyboard_poll = Instant::now() - Duration::from_millis(20);
@@ -127,6 +129,12 @@ pub(super) fn spawn_cursor_thread(
                             _ => target.bounds(),
                         };
                         let mut sample = cursor.lock().unwrap();
+                        let inside = i64::from(point.x) >= i64::from(bounds.x)
+                            && i64::from(point.y) >= i64::from(bounds.y)
+                            && i64::from(point.x) < i64::from(bounds.x) + i64::from(bounds.width)
+                            && i64::from(point.y) < i64::from(bounds.y) + i64::from(bounds.height);
+                        sample.primary_down = update_drag_eligibility(&mut primary_eligible, lb, prev_lb,
+                            inside && !matches!(kind, CursorKind::Hidden | CursorKind::Pencil));
                         if last_pos != Some((point.x, point.y)) {
                             sample.x = (point.x - bounds.x).clamp(0, bounds.width as i32) as f32;
                             sample.y = (point.y - bounds.y).clamp(0, bounds.height as i32) as f32;
@@ -155,6 +163,11 @@ pub(super) fn spawn_cursor_thread(
                                 right: rb && !prev_rb,
                             });
                         }
+                    } else {
+                        // Losing pointer state must end a held gesture, not
+                        // leave Smart Zoom stuck in dragging mode.
+                        cursor.lock().unwrap().primary_down = false;
+                        primary_eligible = false;
                     }
                 }
                 prev_lb = lb;
@@ -163,6 +176,30 @@ pub(super) fn spawn_cursor_thread(
             }
         })
         .expect("failed to spawn cursor thread");
+}
+
+fn update_drag_eligibility(eligible: &mut bool, down: bool, was_down: bool, allowed: bool) -> bool {
+    if !down || !allowed { *eligible = false; }
+    else if !was_down { *eligible = true; }
+    down && *eligible
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::update_drag_eligibility;
+    #[test]
+    fn drag_requires_a_real_press_in_capture_and_cannot_restart_after_lost_state() {
+        let mut eligible = false;
+        assert!(!update_drag_eligibility(&mut eligible, true, true, true));
+        assert!(!update_drag_eligibility(&mut eligible, false, true, true));
+        assert!(update_drag_eligibility(&mut eligible, true, false, true));
+        assert!(update_drag_eligibility(&mut eligible, true, true, true));
+        assert!(!update_drag_eligibility(&mut eligible, true, true, false));
+        assert!(!update_drag_eligibility(&mut eligible, true, true, true));
+        assert!(!update_drag_eligibility(&mut eligible, false, true, true));
+        assert!(!update_drag_eligibility(&mut eligible, true, false, false));
+        assert!(!update_drag_eligibility(&mut eligible, true, true, true));
+    }
 }
 
 /// Detects only that a text-producing/editing key had a rising edge. The

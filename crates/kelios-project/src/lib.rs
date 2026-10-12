@@ -11,7 +11,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 17;
+pub const CURRENT_SCHEMA_VERSION: u32 = 18;
 pub const MIN_CURSOR_SIZE_PERCENT: u16 = 50;
 pub const MAX_CURSOR_SIZE_PERCENT: u16 = 200;
 pub const fn default_cursor_size_percent() -> u16 {

@@ -61,6 +61,15 @@ fn delete_editor_recording_blocking(
         Err(error) => return Ok(OpResult::err(format!("recording is unavailable: {error}"))),
     };
     if let Err(error) = protect_active_recording_path(&selected) { return Ok(OpResult::err(error)); }
+    if let Some(task) = state.14.lock().unwrap().as_ref() {
+        if task.outcome.lock().unwrap().is_none() {
+            match deletion_overlaps_running_export(&selected, &task.source_path, &task.destination) {
+                Ok(false) => {}
+                Ok(true) => return Ok(OpResult::err("Wait for the export to finish before deleting its project or output.")),
+                Err(error) => return Ok(OpResult::err(error)),
+            }
+        }
+    }
     let is_project = selected.is_dir() && read_editor_project(&selected).is_ok();
     let is_recording = selected.is_file()
         && selected
@@ -140,6 +149,40 @@ fn delete_editor_recording_blocking(
         *state.9.lock().unwrap() = None;
     }
     Ok(OpResult::ok(()))
+}
+
+fn deletion_overlaps_running_export(selected: &std::path::Path, source: &str, destination: &str) -> Result<bool, String> {
+    let source = normalize_recording_path(std::path::Path::new(source))
+        .map_err(|_| "Could not verify the project used by the running export.".to_owned())?;
+    let destination = normalize_recording_path(std::path::Path::new(destination))
+        .map_err(|_| "Could not verify the output used by the running export.".to_owned())?;
+    Ok(storage_paths_overlap(&source, source.is_dir(), selected) || storage_paths_overlap(&destination, false, selected))
+}
+
+#[cfg(test)]
+mod project_deletion_export_tests {
+    use super::*;
+    #[test]
+    fn protects_export_source_and_future_destination_but_not_unrelated_projects() {
+        let fixture = std::env::temp_dir().join(format!("kelios-delete-export-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&fixture).unwrap();
+        let fixture = fixture.canonicalize().unwrap();
+        let source = fixture.join("source");
+        let unrelated = fixture.join("unrelated");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::create_dir(&unrelated).unwrap();
+        let destination = fixture.join("output.mp4");
+        let check = |selected: &std::path::Path| deletion_overlaps_running_export(selected,
+            &source.to_string_lossy(), &destination.to_string_lossy()).unwrap();
+        assert!(check(&source));
+        assert!(check(&destination));
+        assert!(check(&fixture));
+        assert!(!check(&unrelated));
+        assert!(deletion_overlaps_running_export(&unrelated, "missing-parent/unknown", "missing-parent/output").is_err());
+        std::fs::remove_dir(unrelated).unwrap();
+        std::fs::remove_dir(source).unwrap();
+        std::fs::remove_dir(fixture).unwrap();
+    }
 }
 
 fn validated_editor_name(name: &str) -> Result<String, String> {

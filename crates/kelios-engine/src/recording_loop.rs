@@ -145,9 +145,18 @@ pub(super) fn run_transform(
         }
     }
     let mut last_keyboard_activity_ms = keyboard_activity_ms.load(Ordering::Acquire);
+    let mut drag_buttons = RecordingDragButtons::default();
 
     loop {
         if paused.load(Ordering::Acquire) {
+            if let Some(kind) = drag_buttons.update(cursor.lock().unwrap().primary_down, true) {
+                let position = last_interaction_position.unwrap_or((5000, 5000));
+                push_interaction(&interactions, kelios_project::InteractionEvent {
+                    at_ticks: clock.elapsed().as_micros() as u64,
+                    kind,
+                    x: position.0, y: position.1, cursor: kelios_project::CursorAppearance::Arrow,
+                });
+            }
             match frame_rx.recv_timeout(Duration::from_millis(25)) {
                 Ok(frame) => last_frame = Some(frame),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -193,6 +202,17 @@ pub(super) fn run_transform(
         // step's dt is emit-to-emit time — deriving it from cursor-sample
         // timestamps caused freeze-while-idle then snap-on-move stutter.
         let sample = *cursor.lock().unwrap();
+        if let Some(kind) = drag_buttons.update(sample.primary_down, false) {
+            let press = (kind == kelios_project::InteractionKind::PointerDown)
+                .then(|| clicks.lock().unwrap().iter().rev().find(|click| !click.right).copied()).flatten();
+            let position = press.map_or_else(|| normalized_interaction_position(sample.x, sample.y, source),
+                |click| normalized_interaction_position(click.x, click.y, source));
+            push_interaction(&interactions, kelios_project::InteractionEvent {
+                at_ticks: now.saturating_mul(1_000),
+                kind,
+                x: position.0, y: position.1, cursor: recorded_cursor(sample.kind),
+            });
+        }
         if sample.updated_ms > 0 {
             let position = normalized_interaction_position(sample.x, sample.y, source);
             let appearance = recorded_cursor(sample.kind);
@@ -493,6 +513,19 @@ pub(super) fn run_transform(
 
 const MAX_INTERACTION_EVENTS: usize = 1_000_000;
 
+#[derive(Default)]
+struct RecordingDragButtons { down: bool, await_release: bool }
+impl RecordingDragButtons {
+    fn update(&mut self, held: bool, paused: bool) -> Option<kelios_project::InteractionKind> {
+        if !held { self.await_release = false; }
+        if paused { self.await_release = held; }
+        let next = held && !paused && !self.await_release;
+        if next == self.down { return None; }
+        self.down = next;
+        Some(if next { kelios_project::InteractionKind::PointerDown } else { kelios_project::InteractionKind::PointerUp })
+    }
+}
+
 fn normalized_interaction_position(x: f32, y: f32, source: (u32, u32)) -> (u16, u16) {
     let normalized = |value: f32, extent: u32| {
         if extent <= 1 || !value.is_finite() {
@@ -582,6 +615,19 @@ fn make_native_recording_preview(bgra:&[u8],width:u32,height:u32,sequence:u64) -
 #[cfg(test)]
 mod pacing_tests {
     use super::*;
+
+    #[test]
+    fn pause_and_lost_button_state_end_drag_without_resume_phantom_press() {
+        use kelios_project::InteractionKind::{PointerDown, PointerUp};
+        let mut buttons = RecordingDragButtons::default();
+        assert_eq!(buttons.update(true, false), Some(PointerDown));
+        assert_eq!(buttons.update(true, false), None);
+        assert_eq!(buttons.update(true, true), Some(PointerUp));
+        assert_eq!(buttons.update(true, false), None);
+        assert_eq!(buttons.update(false, false), None);
+        assert_eq!(buttons.update(true, false), Some(PointerDown));
+        assert_eq!(buttons.update(false, false), Some(PointerUp));
+    }
 
     #[test]
     fn frame_count_tracks_wall_clock_without_millisecond_rounding() {

@@ -1,4 +1,5 @@
 use super::*;
+use super::project_selection::*;
 
 #[component]
 pub(super) fn ProjectsScreen(
@@ -14,10 +15,17 @@ pub(super) fn ProjectsScreen(
     let loading = use_signal(|| true);
     let busy = use_signal(|| false);
     let mut pending_delete = use_signal(|| None::<PendingRecordingDeletion>);
+    let mut selecting = use_signal(|| false);
+    let mut selected = use_signal(std::collections::BTreeSet::<String>::new);
     use_future(move || refresh_projects(recordings, loading, error));
 
     rsx! {
-        main { class: "project-picker-window projects-workspace",
+        main { class: "project-picker-window projects-workspace", onkeydown: move |event| {
+            if event.key() == Key::Escape && !busy() {
+                if pending_delete.peek().is_some() { pending_delete.set(None); }
+                else if selecting() { selecting.set(false); selected.set(Default::default()); }
+            }
+        },
             header { class: "projects-workspace-header",
                 if recording {
                     button { r#type: "button", class: "app-back-button", title: "Back to developer controls", aria_label: "Back to developer controls",
@@ -26,6 +34,7 @@ pub(super) fn ProjectsScreen(
                     }
                 }
                 h1 { "Projects" }
+                ProjectSelectionControls { recordings, selected, selecting, busy, loading, error, disabled: recording_active }
                 button {
                     aria_label: "Refresh projects", title: "Refresh projects",
                     disabled: busy() || loading(),
@@ -47,13 +56,19 @@ pub(super) fn ProjectsScreen(
                 } else {
                     div { class: "project-picker-grid",
                         for recording in recordings.read().iter() {
-                            article { class: "project-picker-card", key: "{recording.path}",
+                            article { class: if selected.read().contains(&recording.path) { "project-picker-card selected" } else { "project-picker-card" }, key: "{recording.path}",
+                                if selecting() {
+                                    ProjectSelectionCheckbox { selected, path: recording.path.clone(), name: recording.name.clone(), disabled: busy() || recording_active }
+                                }
                                 button {
                                     class: "project-picker-open", disabled: busy() || recording_active,
-                                    aria_label: format!("Open {}", recording.name),
+                                    aria_label: format!("{} {}", if selecting() { "Select" } else { "Open" }, recording.name),
                                     onclick: {
                                         let path = recording.path.clone();
-                                        move |_| open_project(path.clone(), workspace, error, busy, transition, initial_editor_session)
+                                        move |_| {
+                                            if selecting() { toggle_project_selection(selected, path.clone()); }
+                                            else { open_project(path.clone(), workspace, error, busy, transition, initial_editor_session); }
+                                        }
                                     },
                                     span { class: "project-picker-thumbnail",
                                         if let Some(path) = recording.thumbnail_path.as_ref() {
@@ -71,7 +86,7 @@ pub(super) fn ProjectsScreen(
                                         }
                                     }
                                 }
-                                button {
+                                if !selecting() { button {
                                     class: "project-picker-delete", disabled: busy() || recording_active,
                                     title: format!("Delete {}", recording.name),
                                     aria_label: format!("Delete {}", recording.name),
@@ -82,7 +97,7 @@ pub(super) fn ProjectsScreen(
                                         move |_| pending_delete.set(Some(pending.clone()))
                                     },
                                     Trash { size: 17, stroke_width: 2 }
-                                }
+                                } }
                             }
                         }
                     }

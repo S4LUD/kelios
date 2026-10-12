@@ -127,7 +127,19 @@ async fn start_editor_export(
         source_path: session.output_path.clone(),
         destination: destination.to_string_lossy().into_owned(),
     };
-    *state.14.lock().unwrap() = Some(task.clone());
+    {
+        // Reserve under the same lock as deletion so a batch cannot remove
+        // assets between its export check and this job's startup.
+        let _mutation = state.20.lock().unwrap();
+        if state.14.lock().unwrap().as_ref().is_some_and(|task| task.outcome.lock().unwrap().is_none()) {
+            return Ok(OpResult::err("an editor export is already running"));
+        }
+        if !std::path::Path::new(&session.output_path).exists()
+            || session.asset_paths.iter().any(|asset| !std::path::Path::new(&asset.path).is_file()) {
+            return Ok(OpResult::err("The export source is no longer available. Refresh Projects and try again."));
+        }
+        *state.14.lock().unwrap() = Some(task.clone());
+    }
     let worker_outcome = outcome.clone();
     if let Err(error) = std::thread::Builder::new()
         .name("kelios-editor-export".into())

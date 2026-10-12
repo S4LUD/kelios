@@ -8,6 +8,31 @@ use std::{
 struct Fixture(PathBuf);
 
 #[test]
+fn exported_drag_selection_keeps_both_endpoints_visible_without_changing_source() {
+    let fixture = Fixture::new();
+    let source = fixture.0.join("drag-source.mp4");
+    assert!(ffmpeg_command().args(["-v", "error", "-f", "lavfi", "-i", "color=blue:size=320x180:rate=30:duration=3",
+        "-vf", "drawbox=x=24:y=12:w=16:h=16:color=yellow:t=fill,drawbox=x=280:y=154:w=16:h=16:color=red:t=fill",
+        "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p"]).arg(&source).status().unwrap().success());
+    let original = std::fs::read(&source).unwrap();
+    let mut project = ProjectManifest::new("drag-export", 3.0, 30);
+    project.add_recording_track(TrackKind::Screen, "drag-source.mp4");
+    project.interactions = [(100_000, InteractionKind::PointerDown, 1000, 1000),
+        (500_000, InteractionKind::CursorMove, 5000, 5000),
+        (900_000, InteractionKind::CursorMove, 9000, 9000),
+        (2_000_000, InteractionKind::PointerUp, 9000, 9000)].into_iter()
+        .map(|(at_ticks, kind, x, y)| InteractionEvent { at_ticks, kind, x, y, cursor: CursorAppearance::Arrow }).collect();
+    project.auto_zoom = AutoZoomPlan::generate(Default::default(), &project.interactions, project.duration_ticks);
+    let output = fixture.export(project, vec![("asset-screen".into(), source.clone())], "drag-output.mp4");
+    let pixels = frame(&output, 1.5);
+    let yellow = pixels.chunks_exact(3).filter(|p| p[0] > 180 && p[1] > 150 && p[2] < 80).count();
+    let red = pixels.chunks_exact(3).filter(|p| p[0] > 180 && p[1] < 80 && p[2] < 80).count();
+    assert!(yellow > 100 && red > 100, "selection endpoints were cropped: yellow={yellow}, red={red}");
+    assert!((probe_media(&output).unwrap().duration_s - 3.0).abs() < 0.05);
+    assert_eq!(std::fs::read(source).unwrap(), original);
+}
+
+#[test]
 #[ignore = "explicit read-only recording qualification; requires KELIOS_TEST_ZOOM_MANIFEST and KELIOS_TEST_ZOOM_EXPORT"]
 fn exports_existing_zoom_recording_without_changing_sources() {
     let manifest = PathBuf::from(std::env::var_os("KELIOS_TEST_ZOOM_MANIFEST").expect("manifest path"));

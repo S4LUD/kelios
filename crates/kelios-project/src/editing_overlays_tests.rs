@@ -279,6 +279,42 @@ fn overlay_updates_roundtrip_and_invalid_versions_roll_back_atomically() {
         CURRENT_SCHEMA_VERSION
     );
 }
+
+#[test]
+fn recorded_drag_survives_trim_speed_roundtrip_and_stops_at_clip_boundaries() {
+    let mut source = ProjectManifest::new("drag-source", 4.0, 60);
+    source.add_recording_track(TrackKind::Screen, "screen.mp4");
+    source.interactions = [(400_000, InteractionKind::PointerDown, 1000, 1000),
+        (700_000, InteractionKind::CursorMove, 5000, 6000),
+        (900_000, InteractionKind::CursorMove, 9000, 9000),
+        (1_200_000, InteractionKind::PointerUp, 9000, 9000),
+        (2_500_000, InteractionKind::Click, 5000, 5000)].into_iter()
+        .map(|(at_ticks, kind, x, y)| InteractionEvent { at_ticks, kind, x, y, cursor: CursorAppearance::Arrow }).collect();
+    source.auto_zoom = AutoZoomPlan::generate(Default::default(), &source.interactions, source.duration_ticks);
+    source.validate().unwrap();
+    let decoded = decode_manifest(&serde_json::to_vec(&source).unwrap(), "unused").unwrap();
+    assert_eq!(decoded, source);
+    for speed in [250, 500, 1000, 2000, 3000] {
+        let mut edited = source.clone();
+        edited.apply_edit(EditOperation::TrimStart { clip_id: "clip-screen".into(), delta_ticks: 100_000 }).unwrap();
+        edited.apply_edit(EditOperation::SetTrackSpeed { track_id: "track-screen".into(), speed_milli: speed }).unwrap();
+        let plan = edited.timeline_auto_zoom().unwrap();
+        assert!(!plan.segments[0].framing.is_empty());
+        assert!(plan.segments.iter().all(|s| s.end_ticks <= edited.duration_ticks));
+        assert_eq!(edited.interactions, source.interactions);
+        assert_eq!(edited.assets, source.assets);
+    }
+    let mut split = source.clone();
+    split.apply_edit(EditOperation::Split { clip_id: "clip-screen".into(), timeline_ticks: 800_000 }).unwrap();
+    let second = split.tracks[0].clips[1].id.clone();
+    split.apply_edit(EditOperation::SetClipSpeed { clip_id: second, speed_milli: 2000 }).unwrap();
+    let plan = split.timeline_auto_zoom().unwrap();
+    assert!(plan.segments.iter().all(|s| s.end_ticks <= 800_000 || s.start_ticks >= 800_000));
+    assert!(plan.segments.iter().filter(|s| s.start_ticks >= 800_000).all(|s| s.framing.is_empty()));
+    let mut no_origin = source.clone();
+    no_origin.apply_edit(EditOperation::TrimStart { clip_id: "clip-screen".into(), delta_ticks: 500_000 }).unwrap();
+    assert!(no_origin.timeline_auto_zoom().unwrap().segments.iter().all(|s| s.framing.is_empty()));
+}
 #[test]
 fn camera_patch_changes_one_segment_only_and_survives_primary_timing_edits() {
     let mut p = project();

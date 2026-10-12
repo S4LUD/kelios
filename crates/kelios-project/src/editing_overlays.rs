@@ -179,6 +179,7 @@ impl ProjectManifest {
                         for point in &mut segment.focus {
                             point.at_ticks = point.at_ticks.saturating_add(start);
                         }
+                        for point in &mut segment.framing { point.at_ticks = point.at_ticks.saturating_add(start); }
                         plan.segments.push(segment);
                     }
                 }
@@ -225,6 +226,7 @@ impl ProjectManifest {
                     hold_until_ticks: map((zoom.end_ticks - zoom.exit_ticks).clamp(start, end)),
                     scale_milli: zoom.scale_milli,
                     focus_glide_ticks: None,
+                    framing: Vec::new(),
                     focus: vec![AutoZoomFocusPoint {
                         at_ticks: start_t,
                         x: zoom.focus_x,

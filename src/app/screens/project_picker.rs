@@ -1,4 +1,5 @@
 use super::*;
+use super::project_selection::*;
 
 #[component]
 pub(super) fn ProjectPicker() -> Element {
@@ -7,6 +8,8 @@ pub(super) fn ProjectPicker() -> Element {
     let busy = use_signal(|| false);
     let error = use_signal(String::new);
     let mut pending_delete = use_signal(|| None::<PendingRecordingDeletion>);
+    let mut selecting = use_signal(|| false);
+    let mut selected = use_signal(std::collections::BTreeSet::<String>::new);
 
     use_future(move || async move {
         refresh_projects(recordings, loading, error).await;
@@ -27,20 +30,24 @@ pub(super) fn ProjectPicker() -> Element {
             autofocus: true,
             onkeydown: move |event| {
                 if event.key() == Key::Escape {
+                    if busy() { event.prevent_default(); return; }
                     if pending_delete.read().is_some() {
                         pending_delete.set(None);
+                    } else if selecting() {
+                        selecting.set(false); selected.set(Default::default());
                     } else {
                         finish_project_picker(None, error, busy);
                     }
                 }
             },
-            header { class: "project-picker-header", "data-tauri-drag-region": true,
+            header { class: "project-picker-header",
                 div { class: "project-picker-title", "data-tauri-drag-region": true,
                     KeliosLogo {}
                     div {
                         h1 { "Projects" }
                     }
                 }
+                ProjectSelectionControls { recordings, selected, selecting, busy, loading, error }
                 button {
                     aria_label: "Close project library",
                     title: "Close",
@@ -61,14 +68,20 @@ pub(super) fn ProjectPicker() -> Element {
                 } else {
                     div { class: "project-picker-grid",
                         for recording in recordings.read().iter() {
-                            article { class: "project-picker-card", key: "{recording.path}",
+                            article { class: if selected.read().contains(&recording.path) { "project-picker-card selected" } else { "project-picker-card" }, key: "{recording.path}",
+                                if selecting() {
+                                    ProjectSelectionCheckbox { selected, path: recording.path.clone(), name: recording.name.clone(), disabled: busy() }
+                                }
                                 button {
                                     class: "project-picker-open",
                                     disabled: busy(),
-                                    aria_label: format!("Open {}", recording.name),
+                                    aria_label: format!("{} {}", if selecting() { "Select" } else { "Open" }, recording.name),
                                     onclick: {
                                         let path = recording.path.clone();
-                                        move |_| open_project(path.clone(), error, busy)
+                                        move |_| {
+                                            if selecting() { toggle_project_selection(selected, path.clone()); }
+                                            else { open_project(path.clone(), error, busy); }
+                                        }
                                     },
                                     span { class: "project-picker-thumbnail",
                                         if let Some(path) = recording.thumbnail_path.as_ref() {
@@ -94,7 +107,7 @@ pub(super) fn ProjectPicker() -> Element {
                                         } }
                                     }
                                 }
-                                button {
+                                if !selecting() { button {
                                     class: "project-picker-delete",
                                     title: format!("Delete {}", recording.name),
                                     aria_label: format!("Delete {}", recording.name),
@@ -107,7 +120,7 @@ pub(super) fn ProjectPicker() -> Element {
                                         move |_| pending_delete.set(Some(pending.clone()))
                                     },
                                     Trash { size: 17, stroke_width: 2 }
-                                }
+                                } }
                             }
                         }
                     }

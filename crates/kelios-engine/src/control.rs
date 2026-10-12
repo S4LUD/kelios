@@ -4,8 +4,11 @@ use crate::camera_timeline::CameraLayoutTimeline;
 fn attach_auto_zoom(
     project: &mut ProjectManifest,
     settings: kelios_project::AutoZoomSettings,
-    interactions: Vec<kelios_project::InteractionEvent>,
+    mut interactions: Vec<kelios_project::InteractionEvent>,
 ) {
+    // Keep metadata bounded to the actual saved duration, not shutdown time.
+    for event in &mut interactions { event.at_ticks = event.at_ticks.min(project.duration_ticks); }
+    interactions.sort_by_key(|event| event.at_ticks);
     project.pointer_overlay = settings.enabled;
     project.auto_zoom =
         kelios_project::AutoZoomPlan::generate(settings, &interactions, project.duration_ticks);

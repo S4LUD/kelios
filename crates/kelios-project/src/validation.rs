@@ -62,6 +62,11 @@ impl ProjectManifest {
                         || !(1_000..=4_000).contains(&segment.scale_milli)
                         || segment.focus_glide_ticks.is_some_and(|ticks| !(1..=2_400_000).contains(&ticks))
                         || segment.focus.is_empty()
+                        || segment.framing.len() > 1_000_000
+                        || segment.framing.windows(2).any(|pair| pair[0].at_ticks >= pair[1].at_ticks)
+                        || segment.framing.iter().any(|point| point.at_ticks < segment.start_ticks
+                            || point.at_ticks > segment.end_ticks || point.x > 10_000 || point.y > 10_000
+                            || !(1000..=4000).contains(&point.scale_milli) || !(1..=2_400_000).contains(&point.glide_ticks))
                         || segment
                             .focus
                             .windows(2)

@@ -53,6 +53,7 @@ pub struct CursorSample {
     pub pixel_scale: f32,
     pub updated_ms: u64,
     pub kind: CursorKind,
+    pub primary_down: bool,
 }
 
 impl Default for CursorSample {
@@ -63,6 +64,7 @@ impl Default for CursorSample {
             pixel_scale: 1.0,
             updated_ms: 0,
             kind: CursorKind::default(),
+            primary_down: false,
         }
     }
 }

@@ -81,6 +81,8 @@ mod overlays;
 mod project_picker;
 #[path = "screens/projects_screen.rs"]
 mod projects_screen;
+#[path = "components/project_selection.rs"]
+mod project_selection;
 #[path = "screens/recorder_screen.rs"]
 mod recorder_screen;
 #[path = "screens/settings_screen.rs"]

@@ -42,3 +42,14 @@ assert(drawingToolbar.includes('on_select_tool.call((AnnotationTool::Pen, true))
 assert(drawingNative.includes('generation != self.generation || !active'),'late input updates cannot reactivate a closed/reopened overlay');
 assert(drawingNative.includes('!active || (!input.drawing && !toolbar_hit)'),'Interact mode must pass desktop clicks through while retaining toolbar access');
 console.log('Drawing interaction guards passed: no automatic tool, preserved drawings/history, explicit erase and native click-through.');
+const dragModel=readFileSync(new URL('../crates/kelios-project/src/auto_zoom.rs',import.meta.url),'utf8');
+const dragCapture=readFileSync(new URL('../crates/kelios-capture/src/windows/cursor.rs',import.meta.url),'utf8');
+const dragRecording=readFileSync(new URL('../crates/kelios-engine/src/recording_loop.rs',import.meta.url),'utf8');
+const dragExport=readFileSync(new URL('../crates/kelios-encode/src/editor_export_graph.rs',import.meta.url),'utf8');
+const dragRetime=readFileSync(new URL('../crates/kelios-project/src/editing_overlays.rs',import.meta.url),'utf8');
+assert(dragModel.includes('drag_aware_activity(interactions, settings, duration_ticks)'));
+assert(dragCapture.includes('update_drag_eligibility(&mut primary_eligible'),'do not infer a held gesture merely from a grabbing cursor');
+assert(dragRecording.includes('drag_buttons.update(cursor.lock().unwrap().primary_down, true)'),'pause must close the drag');
+assert(dragExport.includes('kelios_project::auto_zoom_framing_transitions(points, motion)'),'export must share continuous scale/focus transitions with preview');
+assert(dragRetime.includes('for point in &mut segment.framing'),'retime drag framing into each edited clip run');
+console.log('Drag zoom guards passed: explicit held-button tracking, gesture framing, pause cleanup and shared export/retiming.');

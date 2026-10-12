@@ -175,6 +175,7 @@ pub(super) fn spawn_cursor_thread(
                     }
                     last_position = Some(position);
                     *cursor.lock().unwrap_or_else(|value| value.into_inner()) = CursorSample {
+                        primary_down: false,
                         x,
                         y,
                         pixel_scale: cursor_pixel_scale,
