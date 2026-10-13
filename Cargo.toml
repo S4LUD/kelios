@@ -64,6 +64,48 @@ opt-level = 3
 [profile.dev.package.realfft]
 opt-level = 3
 
+# Camera segmentation uses the newer Tract graph/runtime, independently of
+# DeepFilterNet. Keep dev/test camera inference and compositing optimized too;
+# this does not change model size, recording resolution or capture frame rate.
+[profile.dev.package.kelios-cam]
+opt-level = 3
+
+[profile.dev.package."tract-core:0.23.7"]
+opt-level = 3
+
+[profile.dev.package."tract-linalg:0.23.7"]
+opt-level = 3
+
+[profile.dev.package."tract-data:0.23.7"]
+opt-level = 3
+
+[profile.dev.package."tract-onnx:0.23.7"]
+opt-level = 3
+
+[profile.dev.package."tract-hir:0.23.7"]
+opt-level = 3
+
+[profile.dev.package."tract-nnef:0.23.7"]
+opt-level = 3
+
+[profile.dev.package."tract-onnx-opl:0.23.7"]
+opt-level = 3
+
+[profile.dev.package."tract-transformers:0.23.7"]
+opt-level = 3
+
+[profile.dev.package."tract-extra:0.23.7"]
+opt-level = 3
+
+[profile.dev.package."tract-pulse:0.23.7"]
+opt-level = 3
+
+[profile.dev.package."tract-pulse-opl:0.23.7"]
+opt-level = 3
+
+[profile.dev.package."ndarray:0.17.2"]
+opt-level = 3
+
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
 codegen-units = 1

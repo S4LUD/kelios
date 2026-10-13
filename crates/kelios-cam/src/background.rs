@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use image::ImageReader;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use tract_onnx::prelude::*;
 
 use crate::{CamFrame, CamSlot};
@@ -49,7 +49,7 @@ pub type BackgroundSettings = Arc<RwLock<CameraEffects>>;
 
 #[derive(Clone)]
 struct PersonMask {
-    alpha: Arc<[u8]>,
+    alpha: Arc<Vec<u8>>,
     // Keep the actual source, not just its sequence. When inference falls
     // behind we can present a matched frame/mask instead of exposing raw video
     // or applying an old silhouette to a newer camera pose.
@@ -144,7 +144,7 @@ fn run_inference(
     // worker as soon as the camera starts. Selecting Blur/Color/Image later
     // can then take effect on the next frame instead of paying a cold-start
     // compilation delay after the user's click.
-    let model = match shared_model() {
+    let mut runtime = match shared_model().and_then(|model| model.spawn()) {
         Ok(loaded) => {
             info!("camera background segmentation model ready");
             Some(loaded)
@@ -156,15 +156,21 @@ fn run_inference(
     };
     let mut last_sequence = 0u64;
     let mut previous = Vec::<f32>::new();
+    let mut input = vec![0.0; 3 * MODEL_WIDTH * MODEL_HEIGHT];
+    let mut resizer = MaskResizer::default();
+    let mut recycle = Vec::<Arc<Vec<u8>>>::with_capacity(2);
+    let mut smoothed_at = None::<Instant>;
+    let mut last_report = Instant::now();
     while !stop.load(Ordering::Acquire) {
         if matches!(settings.read().unwrap().background, BackgroundEffect::None) {
             masks.lock().unwrap().take();
             previous.clear();
+            smoothed_at = None;
             last_sequence = 0;
             std::thread::sleep(Duration::from_millis(40));
             continue;
         }
-        let Some(model) = model.as_ref() else {
+        let Some(runtime) = runtime.as_mut() else {
             std::thread::sleep(Duration::from_millis(100));
             continue;
         };
@@ -174,7 +180,12 @@ fn run_inference(
             continue;
         };
         last_sequence = frame.sequence;
-        let input = preprocess(&frame);
+        let started = Instant::now();
+        if !preprocess_into(&frame, &mut input) {
+            warn!("camera mask input has invalid dimensions or pixels");
+            continue;
+        }
+        let prepared = Instant::now();
         let tensor = match Tensor::from_shape(&[1, 3, MODEL_HEIGHT, MODEL_WIDTH], &input) {
             Ok(tensor) => tensor,
             Err(err) => {
@@ -182,7 +193,10 @@ fn run_inference(
                 return;
             }
         };
-        let result = model.run(tvec!(tensor.into()));
+        // Each camera owns one execution state. Reuse its operator/scratch
+        // storage instead of spawning a fresh Tract state for every frame.
+        let result = runtime.run(tvec!(tensor.into()));
+        let inferred = Instant::now();
         let Ok(outputs) = result else {
             warn!(
                 "camera background inference failed: {:#}",
@@ -198,19 +212,47 @@ fn run_inference(
             warn!("camera background model returned an invalid mask size or value");
             continue;
         }
-        let current = view.iter().copied();
-        if previous.len() != MODEL_WIDTH * MODEL_HEIGHT {
-            previous = current.map(clean_alpha).collect();
-        } else {
-            for (old, new) in previous.iter_mut().zip(current) {
-                *old = *old * 0.35 + clean_alpha(new) * 0.65;
+        if resizer.dimensions != (frame.width, frame.height) {
+            previous.clear();
+            smoothed_at = None;
+        }
+        let now = Instant::now();
+        smooth_mask(
+            &mut previous,
+            view.iter().copied(),
+            smoothed_at.map_or(Duration::ZERO, |at| now.saturating_duration_since(at)),
+        );
+        smoothed_at = Some(now);
+        // Reclaim only buffers no consumer still references. Old published
+        // masks remain immutable; at most two spare buffers are retained.
+        let reusable = recycle
+            .iter()
+            .position(|alpha| Arc::strong_count(alpha) == 1);
+        let mut alpha = reusable
+            .and_then(|index| Arc::try_unwrap(recycle.swap_remove(index)).ok())
+            .unwrap_or_default();
+        resizer.resize_into(&previous, frame.width, frame.height, &mut alpha);
+        let finished = Instant::now();
+        let old = masks.lock().unwrap().replace(PersonMask {
+            alpha: Arc::new(alpha),
+            frame,
+            updated_at: finished,
+        });
+        if let Some(old) = old {
+            if recycle.len() < 2 {
+                recycle.push(old.alpha);
             }
         }
-        *masks.lock().unwrap() = Some(PersonMask {
-            alpha: resize_mask(&previous, frame.width, frame.height).into(),
-            frame,
-            updated_at: Instant::now(),
-        });
+        if finished.duration_since(last_report) >= Duration::from_secs(5) {
+            debug!(
+                preprocess_ms = prepared.duration_since(started).as_secs_f64() * 1000.,
+                inference_ms = inferred.duration_since(prepared).as_secs_f64() * 1000.,
+                mask_ms = finished.duration_since(inferred).as_secs_f64() * 1000.,
+                total_ms = finished.duration_since(started).as_secs_f64() * 1000.,
+                "camera segmentation timing"
+            );
+            last_report = finished;
+        }
     }
 }
 
@@ -219,40 +261,86 @@ fn clean_alpha(value: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
 }
 
+/// Preserve small stationary fluctuations, but follow changing outlines on the
+/// next result. Elapsed-time decay avoids retaining an old pose on slow CPUs.
+fn smooth_mask(
+    previous: &mut Vec<f32>,
+    current: impl ExactSizeIterator<Item = f32>,
+    elapsed: Duration,
+) {
+    if previous.len() != current.len() {
+        previous.clear();
+        previous.extend(current.map(clean_alpha));
+        return;
+    }
+    let stable_weight = (-elapsed.as_secs_f32() / 0.055).exp().min(0.35);
+    for (old, new) in previous.iter_mut().zip(current) {
+        let new = clean_alpha(new);
+        let motion = ((new - *old).abs() / 0.2).clamp(0.0, 1.0);
+        let old_weight = stable_weight * (1.0 - 0.9 * motion);
+        *old = *old * old_weight + new * (1.0 - old_weight);
+    }
+}
+
 /// Upscale a segmentation result once per inference result. The compositor
 /// can then blend every camera frame with cheap integer arithmetic instead of
 /// repeating bilinear mask sampling for every output pixel and video frame.
-fn resize_mask(mask: &[f32], width: u32, height: u32) -> Vec<u8> {
-    let (width, height) = (width as usize, height as usize);
-    let mut output = vec![0u8; width.saturating_mul(height)];
-    if width == 0 || height == 0 || mask.len() != MODEL_WIDTH * MODEL_HEIGHT {
-        return output;
-    }
-    for y in 0..height {
-        let gy = (y as f32 + 0.5) * MODEL_HEIGHT as f32 / height as f32 - 0.5;
-        let y0 = gy.floor().max(0.0) as usize;
-        let y1 = (y0 + 1).min(MODEL_HEIGHT - 1);
-        let fy = (gy - y0 as f32).clamp(0.0, 1.0);
-        for x in 0..width {
-            let gx = (x as f32 + 0.5) * MODEL_WIDTH as f32 / width as f32 - 0.5;
-            let x0 = gx.floor().max(0.0) as usize;
-            let x1 = (x0 + 1).min(MODEL_WIDTH - 1);
-            let fx = (gx - x0 as f32).clamp(0.0, 1.0);
-            let top = mask[y0 * MODEL_WIDTH + x0] * (1.0 - fx) + mask[y0 * MODEL_WIDTH + x1] * fx;
-            let bottom =
-                mask[y1 * MODEL_WIDTH + x0] * (1.0 - fx) + mask[y1 * MODEL_WIDTH + x1] * fx;
-            output[y * width + x] = ((top * (1.0 - fy) + bottom * fy) * 255.0)
-                .round()
-                .clamp(0.0, 255.0) as u8;
+#[derive(Default)]
+struct MaskResizer {
+    dimensions: (u32, u32),
+    x: Vec<(usize, usize, f32)>,
+    y: Vec<(usize, usize, f32)>,
+}
+impl MaskResizer {
+    fn resize_into(&mut self, mask: &[f32], width: u32, height: u32, output: &mut Vec<u8>) {
+        output.resize(width as usize * height as usize, 0);
+        if width == 0 || height == 0 || mask.len() != MODEL_WIDTH * MODEL_HEIGHT {
+            output.fill(0);
+            return;
+        }
+        if self.dimensions != (width, height) {
+            let axis = |length: u32, model: usize| {
+                (0..length)
+                    .map(|position| {
+                        let at = (position as f32 + 0.5) * model as f32 / length as f32 - 0.5;
+                        let lo = at.floor().max(0.0) as usize;
+                        (
+                            lo,
+                            (lo + 1).min(model - 1),
+                            (at - lo as f32).clamp(0.0, 1.0),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            };
+            self.x = axis(width, MODEL_WIDTH);
+            self.y = axis(height, MODEL_HEIGHT);
+            self.dimensions = (width, height);
+        }
+        for (row, &(y0, y1, fy)) in self.y.iter().enumerate() {
+            let top_row = &mask[y0 * MODEL_WIDTH..(y0 + 1) * MODEL_WIDTH];
+            let bottom_row = &mask[y1 * MODEL_WIDTH..(y1 + 1) * MODEL_WIDTH];
+            let target = &mut output[row * width as usize..(row + 1) * width as usize];
+            for (pixel, &(x0, x1, fx)) in target.iter_mut().zip(&self.x) {
+                let top = top_row[x0] * (1.0 - fx) + top_row[x1] * fx;
+                let bottom = bottom_row[x0] * (1.0 - fx) + bottom_row[x1] * fx;
+                *pixel = ((top * (1.0 - fy) + bottom * fy) * 255.0)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+            }
         }
     }
-    output
 }
 
-fn preprocess(frame: &CamFrame) -> Vec<f32> {
-    let mut input = vec![0.0; 3 * MODEL_WIDTH * MODEL_HEIGHT];
+fn preprocess_into(frame: &CamFrame, input: &mut [f32]) -> bool {
     let sw = frame.width as usize;
     let sh = frame.height as usize;
+    if sw == 0
+        || sh == 0
+        || sw.checked_mul(sh).and_then(|size| size.checked_mul(4)) != Some(frame.data.len())
+        || input.len() != 3 * MODEL_WIDTH * MODEL_HEIGHT
+    {
+        return false;
+    }
     for y in 0..MODEL_HEIGHT {
         let sy = (y * sh / MODEL_HEIGHT).min(sh - 1);
         for x in 0..MODEL_WIDTH {
@@ -264,7 +352,7 @@ fn preprocess(frame: &CamFrame) -> Vec<f32> {
             input[2 * MODEL_WIDTH * MODEL_HEIGHT + target] = frame.data[source] as f32 / 255.0;
         }
     }
-    input
+    true
 }
 
 fn run_compositor(
@@ -604,6 +692,80 @@ fn scale_cover(image: &BackgroundImage, dst_w: u32, dst_h: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "Explicit synthetic timing probe; no camera capture or app launch"]
+    fn camera_background_timing() {
+        let frame = CamFrame {
+            data: [40, 80, 120, 255].repeat(1280 * 720).into(),
+            width: 1280,
+            height: 720,
+            sequence: 1,
+        };
+        let mut runtime = shared_model().unwrap().spawn().unwrap();
+        let mut input = vec![0.0; 3 * MODEL_WIDTH * MODEL_HEIGHT];
+        assert!(preprocess_into(&frame, &mut input));
+        runtime
+            .run(tvec!(
+                Tensor::from_shape(&[1, 3, MODEL_HEIGHT, MODEL_WIDTH], &input)
+                    .unwrap()
+                    .into()
+            ))
+            .unwrap();
+        let mut previous = Vec::new();
+        let mut resizer = MaskResizer::default();
+        let mut mask = Vec::new();
+        let mut timings = Vec::new();
+        for _ in 0..8 {
+            let started = Instant::now();
+            assert!(preprocess_into(&frame, &mut input));
+            let prepared = Instant::now();
+            let result = runtime
+                .run(tvec!(
+                    Tensor::from_shape(&[1, 3, MODEL_HEIGHT, MODEL_WIDTH], &input)
+                        .unwrap()
+                        .into()
+                ))
+                .unwrap();
+            let inferred = Instant::now();
+            smooth_mask(
+                &mut previous,
+                result[0]
+                    .to_plain_array_view::<f32>()
+                    .unwrap()
+                    .iter()
+                    .copied(),
+                Duration::from_millis(16),
+            );
+            resizer.resize_into(&previous, frame.width, frame.height, &mut mask);
+            let resized = Instant::now();
+            let _ = composite_color(&frame, [1, 2, 3], &mask);
+            let colored = Instant::now();
+            let _ = composite(
+                &frame,
+                &box_blur(&frame.data, frame.width, frame.height, 9),
+                &mask,
+            );
+            let blurred = Instant::now();
+            timings.push([
+                prepared.duration_since(started).as_secs_f64() * 1000.,
+                inferred.duration_since(prepared).as_secs_f64() * 1000.,
+                resized.duration_since(inferred).as_secs_f64() * 1000.,
+                colored.duration_since(resized).as_secs_f64() * 1000.,
+                blurred.duration_since(colored).as_secs_f64() * 1000.,
+            ]);
+        }
+        for (index, label) in ["preprocess", "inference", "mask_resize", "color", "blur"]
+            .iter()
+            .enumerate()
+        {
+            let mut values = timings.iter().map(|r| r[index]).collect::<Vec<_>>();
+            values.sort_by(f64::total_cmp);
+            println!(
+                "CAMERA_TIMING {label}: median_ms={:.3} max_ms={:.3}",
+                values[4], values[7]
+            );
+        }
+    }
     fn source(sequence: u64, bright: u8) -> CamFrame {
         CamFrame {
             data: vec![bright, 20, 30, 255, 40, 50, bright, 255].into(),
@@ -847,6 +1009,82 @@ mod tests {
         assert_eq!(clean_alpha(-1.0), 0.0);
         assert_eq!(clean_alpha(2.0), 1.0);
         assert!((clean_alpha(0.5) - 0.5).abs() < 0.001);
+    }
+    #[test]
+    fn adaptive_smoothing_follows_motion_without_amplifying_small_changes() {
+        let mut previous = vec![0.0, 1.0, 0.5];
+        smooth_mask(
+            &mut previous,
+            [1.0, 0.0, 0.51].into_iter(),
+            Duration::from_millis(16),
+        );
+        assert!(previous[0] > 0.95 && previous[1] < 0.05);
+        assert!(previous[2] > 0.5 && previous[2] < clean_alpha(0.51));
+        let mut slow = vec![0.0];
+        smooth_mask(&mut slow, [1.0].into_iter(), Duration::from_millis(200));
+        assert!(slow[0] > 0.99);
+        smooth_mask(&mut slow, [0.0, 1.0].into_iter(), Duration::ZERO);
+        assert_eq!(slow, [0.0, 1.0]);
+    }
+    #[test]
+    fn cached_bilinear_mask_resize_preserves_quality_and_reuses_storage() {
+        let mask = (0..MODEL_WIDTH * MODEL_HEIGHT)
+            .map(|i| (i % 137) as f32 / 136.0)
+            .collect::<Vec<_>>();
+        let mut resizer = MaskResizer::default();
+        let mut out = Vec::new();
+        resizer.resize_into(&mask, 320, 180, &mut out);
+        let pointer = out.as_ptr();
+        let x = resizer.x.as_ptr();
+        let y = resizer.y.as_ptr();
+        for row in 0..180 {
+            for col in 0..320 {
+                let gy = (row as f32 + 0.5) * MODEL_HEIGHT as f32 / 180.0 - 0.5;
+                let y0 = gy.floor().max(0.0) as usize;
+                let y1 = (y0 + 1).min(MODEL_HEIGHT - 1);
+                let fy = (gy - y0 as f32).clamp(0.0, 1.0);
+                let gx = (col as f32 + 0.5) * MODEL_WIDTH as f32 / 320.0 - 0.5;
+                let x0 = gx.floor().max(0.0) as usize;
+                let x1 = (x0 + 1).min(MODEL_WIDTH - 1);
+                let fx = (gx - x0 as f32).clamp(0.0, 1.0);
+                let top =
+                    mask[y0 * MODEL_WIDTH + x0] * (1.0 - fx) + mask[y0 * MODEL_WIDTH + x1] * fx;
+                let bottom =
+                    mask[y1 * MODEL_WIDTH + x0] * (1.0 - fx) + mask[y1 * MODEL_WIDTH + x1] * fx;
+                let reference = ((top * (1.0 - fy) + bottom * fy) * 255.0)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                assert!(out[row * 320 + col].abs_diff(reference) <= 1);
+            }
+        }
+        resizer.resize_into(&mask, 320, 180, &mut out);
+        assert_eq!(out.as_ptr(), pointer);
+        assert_eq!(resizer.x.as_ptr(), x);
+        assert_eq!(resizer.y.as_ptr(), y);
+        resizer.resize_into(&mask, 180, 320, &mut out);
+        assert_eq!(resizer.dimensions, (180, 320));
+        assert_eq!(out.len(), 180 * 320);
+        resizer.resize_into(&[], 180, 320, &mut out);
+        assert!(out.iter().all(|v| *v == 0));
+    }
+    #[test]
+    fn reusable_preprocessor_rejects_bad_frames_and_preserves_rgb_layout() {
+        let mut input = vec![0.0; 3 * MODEL_WIDTH * MODEL_HEIGHT];
+        let pointer = input.as_ptr();
+        let frame = CamFrame {
+            data: vec![10, 20, 30, 255].into(),
+            width: 1,
+            height: 1,
+            sequence: 1,
+        };
+        assert!(preprocess_into(&frame, &mut input));
+        assert_eq!(input[0], 30.0 / 255.0);
+        assert_eq!(input[MODEL_WIDTH * MODEL_HEIGHT], 20.0 / 255.0);
+        assert_eq!(input[2 * MODEL_WIDTH * MODEL_HEIGHT], 10.0 / 255.0);
+        assert_eq!(input.as_ptr(), pointer);
+        let mut invalid = frame;
+        invalid.width = 0;
+        assert!(!preprocess_into(&invalid, &mut input));
     }
 
     #[test]
