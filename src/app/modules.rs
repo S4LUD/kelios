@@ -15,6 +15,10 @@ mod markdown_reply;
 mod settings_slider;
 #[path = "components/dev_recording_settings.rs"]
 mod dev_recording_settings;
+#[path = "components/license_settings.rs"]
+mod license_settings;
+#[path = "components/feedback_settings.rs"]
+mod feedback_settings;
 #[path = "components/invisible_notes.rs"]
 mod invisible_notes;
 #[path = "components/window_chrome.rs"]

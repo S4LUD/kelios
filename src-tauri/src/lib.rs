@@ -54,9 +54,13 @@ include!("app/support/platform.rs");
 include!("app/core/state.rs");
 #[path = "app/ai/mod.rs"]
 mod ai_connection;
+#[path = "app/licensing/mod.rs"]
+mod licensing;
 
 // Commands exposed to the Dioxus frontend.
 include!("app/commands/settings.rs");
+include!("app/commands/licensing.rs");
+include!("app/commands/feedback.rs");
 include!("app/commands/editor_coordination.rs");
 include!("app/commands/editor_transaction_store.rs");
 include!("app/commands/editor_proposals.rs");
@@ -128,6 +132,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .manage(AppState::default())
+        .manage(licensing::Service::default())
+        .manage(FeedbackService::default())
         .on_page_load(|webview, _| {
             // Suppress WebView's browser menu without stopping contextmenu events;
             // components can still handle right-clicks with their own menus.
@@ -139,6 +145,16 @@ pub fn run() {
             install_dev_page_reloader(app.handle().clone());
             install_system_tray(app)?;
             install_startup_fallback(app.handle().clone());
+            let licensing_app = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                if let Ok(target) = license_credential_target(&licensing_app) {
+                    loop {
+                        let service = licensing_app.state::<licensing::Service>();
+                        let _ = service.run(target.clone(), "status", None, String::new()).await;
+                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    }
+                }
+            });
             #[cfg(target_os = "windows")]
             if let Err(err) = register_windows_notification_identity() {
                 eprintln!("could not register Kelios notification identity: {err}");
@@ -213,6 +229,9 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            get_license_status,
+            send_feedback,
+            update_license,
             start_recording,
             stop_recording,
             delete_recording,

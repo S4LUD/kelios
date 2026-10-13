@@ -235,6 +235,25 @@ approved evidence and the user's approval setting. The policy lives in
 replace native edit validation. Offline tests cover prompt delivery and permission
 boundaries, not live-model editing quality.
 
+## Feedback
+
+Settings → Feedback lets users send a message, bug report, or idea to the Kelios
+team. It works without a license and never automatically attaches recordings,
+screenshots, logs, or credentials. Messages are relayed through a Supabase Edge
+Function; the Discord webhook is stored only in Supabase Vault, not in the app.
+
+The relay verifies installation signatures, rate-limits submissions, disables
+Discord mention pings/link previews, and deduplicates confirmed requests.
+Uncertain delivery is not automatically retried. Postgres stores delivery
+metadata and hashes rather than message text; Discord receives the submitted
+message. See [the feedback API contract](docs/feedback.openapi.yaml).
+
+Qualification: 16 backend test groups passed; 143 native tests passed (three
+explicit/manual cases skipped). WASM and native release compilation passed.
+One labelled live Discord integration message was confirmed; replay returned
+success with the same delivery record, without posting again. Installed-app UI
+acceptance remains a user test. No app/dev session was launched for these checks.
+
 ## Project documentation
 
 - [Active AI plan and checklist](AI_EDITING_PRODUCTION_PLAN.md)

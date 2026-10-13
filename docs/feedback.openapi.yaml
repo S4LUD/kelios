@@ -1,0 +1,58 @@
+openapi: 3.1.0
+info:
+  title: Kelios feedback relay
+  version: 1.0.0
+  description: >-
+    Explicit message-only submissions from the Windows main window. No license
+    or customer account required. Backend verifies installation Ed25519 proof,
+    enforces global/per-installation rate limits, and sends to a fixed Discord
+    destination stored in Supabase Vault. Never expose the webhook to clients.
+    Only hashes, pseudonymous device public key, status, request ID and delivery
+    message ID are stored in Postgres, not the feedback text. Deduplication lasts
+    30 days; a timeout/crash after Discord delivery cannot guarantee exactly-once
+    delivery across app restarts. Uncertain requests are not automatically resent.
+servers:
+  - url: https://wrsnaeuzbjbqbajpesrk.supabase.co/functions/v1
+paths:
+  /kelios-feedback/v1/messages:
+    post:
+      operationId: sendFeedback
+      summary: Send user-written feedback to the Kelios team
+      description: >-
+        Ed25519 signs UTF-8 JSON array ["kelios-feedback-v1",request_id,
+        device_public_key,category,message,timestamp]. Timestamp is UTC Unix
+        seconds within 5 minutes of the server clock. Retry with the same ID,
+        device, category and message, signing a fresh timestamp if needed.
+        Already-sent requests return success without posting again. In-progress
+        or uncertain delivery returns 202 and sent=false. Discord wait=true
+        confirms delivery; allowed_mentions.parse=[] prevents mention pings and
+        SUPPRESS_EMBEDS prevents link previews. No automatic delivery retry.
+        Sources: https://docs.discord.com/developers/resources/webhook
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [protocol_version, request_id, device_public_key, category, message, timestamp, signature]
+              properties:
+                protocol_version: { const: 1 }
+                request_id: { type: string, format: uuid }
+                device_public_key: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' }
+                category: { type: string, enum: [general, bug, idea] }
+                message: { type: string, minLength: 1, maxLength: 1600, description: Trimmed text; length bounded by UTF-16 units; newlines and tabs allowed }
+                timestamp: { type: integer, minimum: 1 }
+                signature: { type: string, pattern: '^[A-Za-z0-9_-]{86}$' }
+      responses:
+        '200':
+          description: Confirmed delivered or previously delivered same request
+          content:
+            application/json:
+              schema: { type: object, properties: { sent: { const: true } }, required: [sent] }
+        '202': { description: Delivery pending or uncertain; sent is false; do not automatically resend }
+        '400': { description: Invalid body or computer clock }
+        '401': { description: Invalid installation proof }
+        '409': { description: Request ID was used for another payload or installation }
+        '429': { description: Feedback limit exceeded; Retry-After 60 }
+        '503': { description: Destination unavailable or dependency failure; no secret/raw error disclosed }

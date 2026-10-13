@@ -1,3 +1,11 @@
 /dist/
 /target/
+/local-admin/
 .DS_Store
+/.agents/
+/skills-lock.json
+/.mcp.json
+**/.env
+**/.env.*
+!**/.env.example
+**/node_modules/

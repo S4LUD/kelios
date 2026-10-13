@@ -1,0 +1,12 @@
+{
+  "name": "kelios-licensing-backend",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.5.9",
+    "@apidevtools/swagger-parser": "12.1.0"
+  }
+}

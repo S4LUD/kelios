@@ -1,0 +1,187 @@
+openapi: 3.1.0
+info:
+  title: Kelios licensing
+  version: 1.0.0
+  description: >-
+    Device-proof licensing, independent of billing. Monthly/yearly are public offers;
+    lifetime is issued privately by an administrator. Public clients cannot set
+    plans, expiry, device limits or entitlements. No application gates are enabled yet.
+servers:
+  - url: https://wrsnaeuzbjbqbajpesrk.supabase.co/functions/v1
+paths:
+  /kelios-license/v1/keys:
+    get:
+      operationId: licenseVerificationKeys
+      description: Public verification keys. Release clients must pin trusted keys rather than blindly trusting a downloaded replacement.
+      responses:
+        '200':
+          description: Public Ed25519 key set
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [keys]
+                properties:
+                  keys:
+                    type: array
+                    items:
+                      type: object
+                      required: [kid, kty, crv, x]
+                      properties:
+                        kid: { type: string }
+                        kty: { const: OKP }
+                        crv: { const: Ed25519 }
+                        x: { $ref: '#/components/schemas/PublicKey' }
+        default: { $ref: '#/components/responses/Error' }
+  /kelios-license/v1/challenges:
+    post:
+      operationId: licenseChallenge
+      description: >-
+        Issue a two-minute single-use challenge bound to operation, device key,
+        request ID and payload hash. No license existence is revealed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChallengeRequest' }
+      responses:
+        '201':
+          description: Challenge created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Challenge' }
+        default: { $ref: '#/components/responses/Error' }
+  /kelios-license/v1/activate:
+    post:
+      operationId: licenseActivate
+      description: >-
+        Atomically allocate/reuse one of two device seats. Retries use the same
+        request ID and payload; a fresh challenge is required after challenge expiry.
+        Cached retries never extend a receipt lease. License keys are never logged.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ActivationRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/Receipt' }
+        default: { $ref: '#/components/responses/Error' }
+  /kelios-license/v1/refresh:
+    post:
+      operationId: licenseRefresh
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DeviceRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/Receipt' }
+        default: { $ref: '#/components/responses/Error' }
+  /kelios-license/v1/deactivate:
+    post:
+      operationId: licenseDeactivate
+      description: Release only this device's seat. Retries are idempotent and cannot evict another device.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DeviceRequest' }
+      responses:
+        '200':
+          description: Seat released
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deactivated]
+                properties: { deactivated: { const: true } }
+        default: { $ref: '#/components/responses/Error' }
+components:
+  schemas:
+    PublicKey: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' }
+    Digest: { type: string, pattern: '^[a-f0-9]{64}$' }
+    RequestId: { type: string, format: uuid }
+    ChallengeRequest:
+      type: object
+      additionalProperties: false
+      required: [protocol_version, operation, device_public_key, request_id, payload_hash]
+      properties:
+        protocol_version: { const: 1 }
+        operation: { enum: [activate, refresh, deactivate] }
+        device_public_key: { $ref: '#/components/schemas/PublicKey' }
+        request_id: { $ref: '#/components/schemas/RequestId' }
+        payload_hash: { $ref: '#/components/schemas/Digest' }
+    Challenge:
+      type: object
+      additionalProperties: false
+      required: [challenge_id, nonce, expires_at]
+      properties:
+        challenge_id: { type: string, format: uuid }
+        nonce: { type: string, pattern: '^[A-Za-z0-9_-]{43}$' }
+        expires_at: { type: string, format: date-time }
+    ActivationRequest:
+      type: object
+      additionalProperties: false
+      required: [protocol_version, request_id, challenge_id, signature, device_public_key, license_key, device_name]
+      properties:
+        protocol_version: { const: 1 }
+        request_id: { $ref: '#/components/schemas/RequestId' }
+        challenge_id: { type: string, format: uuid }
+        signature: { type: string, pattern: '^[A-Za-z0-9_-]{86}$' }
+        device_public_key: { $ref: '#/components/schemas/PublicKey' }
+        license_key: { type: string, pattern: '^KEL-[A-Fa-f0-9]{48}$' }
+        device_name: { type: string, minLength: 1, maxLength: 80 }
+    DeviceRequest:
+      type: object
+      additionalProperties: false
+      required: [protocol_version, request_id, challenge_id, signature, device_public_key, activation_id]
+      properties:
+        protocol_version: { const: 1 }
+        request_id: { $ref: '#/components/schemas/RequestId' }
+        challenge_id: { type: string, format: uuid }
+        signature: { type: string, pattern: '^[A-Za-z0-9_-]{86}$' }
+        device_public_key: { $ref: '#/components/schemas/PublicKey' }
+        activation_id: { type: string, format: uuid }
+    LicenseClaims:
+      type: object
+      additionalProperties: false
+      required: [iss, aud, version, license_id, activation_id, device_public_key, kind, plan_version, entitlements, entitlement_revision, iat, refresh_after, exp, license_expires_at]
+      properties:
+        iss: { type: string, format: uri }
+        aud: { const: kelios-windows }
+        version: { const: 1 }
+        license_id: { type: string, format: uuid }
+        activation_id: { type: string, format: uuid }
+        device_public_key: { $ref: '#/components/schemas/PublicKey' }
+        kind: { enum: [daily, monthly, yearly, lifetime] }
+        plan_version: { type: integer, minimum: 1 }
+        entitlements: { type: array, uniqueItems: true, items: { type: string } }
+        entitlement_revision: { type: integer, minimum: 1 }
+        iat: { type: integer, minimum: 0 }
+        refresh_after: { type: integer, minimum: 0 }
+        exp: { type: integer, minimum: 0 }
+        license_expires_at: { type: [integer, 'null'], minimum: 0 }
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message, request_id]
+      properties:
+        code:
+          enum: [invalid_request, invalid_license, license_expired, license_revoked, device_limit_reached, activation_revoked, proof_invalid, challenge_expired, rate_limited, service_unavailable, unsupported_client, idempotency_conflict, not_found]
+        message: { type: string }
+        request_id: { type: string, format: uuid }
+  responses:
+    Receipt:
+      description: EdDSA compact JWS; claims use server time. Maximum lease 72h; refresh due after 24h, capped at commercial expiry.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [receipt]
+            properties: { receipt: { type: string, maxLength: 8192 } }
+    Error:
+      description: Structured error. Responses are no-store and include X-Request-ID. Rate limiting uses HTTP 429 and Retry-After; malformed requests 400, invalid proofs 401, invalid licenses 403, seat/idempotency conflicts 409, unavailable dependencies 503.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
