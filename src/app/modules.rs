@@ -11,6 +11,8 @@ mod brand_logo;
 mod camera_settings;
 #[path = "components/recording_toast.rs"]
 mod recording_toast;
+#[path = "components/toast.rs"]
+mod toast;
 #[path = "components/settings_select.rs"]
 mod settings_select;
 #[path = "components/markdown_reply.rs"]
@@ -156,6 +158,7 @@ use recorder_screen::RecorderScreen;
 use recording_controls::{CameraControlsMenu, MicrophoneControlsMenu, RecordingControls, RecordingDeleteConfirmation};
 use recording_settings::RecordingSettings;
 use recording_toast::RecordingToast;
+use toast::{AppToast, ErrorToast};
 use runtime::{
     Stylesheets, ack_command, apply_theme_preference, complete_startup, next_animation_frame,
     prefers_reduced_motion, set_cursor_suppressed, sleep_ms, stored_theme_preference,

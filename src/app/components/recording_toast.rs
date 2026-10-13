@@ -107,17 +107,9 @@ pub(super) fn RecordingToast(
     };
 
     rsx! {
-        div {
-            class: "toast",
-            role: "status",
-            button {
-                class: "toast-close",
-                title: "Dismiss",
-                aria_label: "Dismiss recording saved notification",
-                onclick: move |_| done.set(None),
-                X { class: "toast-close-icon", size: 15, stroke_width: 3 }
-            }
-            b { if info.separate_media { "Recording project saved" } else { "Recording saved" } }
+        AppToast {
+            title: if info.separate_media { "Recording project saved" } else { "Recording saved" },
+            on_close: move |_| done.set(None),
             div {
                 class: "toast-file",
                 title: "{info.output_path}",

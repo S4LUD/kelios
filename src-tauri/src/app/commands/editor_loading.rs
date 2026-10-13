@@ -445,7 +445,7 @@ fn list_editor_recordings_blocking(app: &tauri::AppHandle) -> OpResult<Vec<Edito
         }
         if path.is_dir() && is_standalone_kelios_recording(&path)
             && (path.join("screen.mp4").is_file() || path.join("screen.mkv").is_file()) {
-            recordings.push(unavailable_recording_entry(&path, "Recording is still saving or project details are unavailable."));
+            recordings.push(unavailable_recording_entry(&path, "Interrupted recording — not finalized"));
             continue;
         }
         let extension = path
@@ -522,10 +522,45 @@ fn is_standalone_kelios_recording(path: &std::path::Path) -> bool {
     (13..=20).contains(&timestamp.len()) && timestamp.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+/// Only recognize recorder-owned raw folders, never arbitrary directories.
+/// Active-session and canonical-root protection must be checked by the caller.
+fn is_interrupted_recording_directory(path: &std::path::Path) -> bool {
+    if !path.is_dir() || path.extension().is_some() || !is_standalone_kelios_recording(path)
+        || path.join("project.json").exists()
+        || !(path.join("screen.mkv").is_file() || path.join("screen.mp4").is_file()) {
+        return false;
+    }
+    let Ok(mut entries) = std::fs::read_dir(path) else { return false; };
+    entries.all(|entry| {
+        let Ok(entry) = entry else { return false; };
+        let Ok(kind) = entry.file_type() else { return false; };
+        kind.is_file() && matches!(entry.file_name().to_str(),
+            Some("screen.mkv" | "screen.mp4" | "camera.mkv" | "camera.mp4"
+                | "microphone.wav" | "system-audio.wav"))
+    })
+}
+
 #[cfg(test)]
 mod standalone_recording_tests {
     use super::is_standalone_kelios_recording;
     use std::path::Path;
+
+    #[test]
+    fn interrupted_folder_requires_recorder_media_and_rejects_unrelated_contents() {
+        let root = std::env::temp_dir().join(format!("kelios-interrupted-test-{}", uuid::Uuid::new_v4()));
+        let folder = root.join("kelios-1791905768364");
+        std::fs::create_dir_all(&folder).unwrap();
+        assert!(!super::is_interrupted_recording_directory(&folder));
+        std::fs::write(folder.join("screen.mkv"), []).unwrap();
+        std::fs::write(folder.join("microphone.wav"), []).unwrap();
+        assert!(super::is_interrupted_recording_directory(&folder));
+        std::fs::write(folder.join("project.json"), []).unwrap();
+        assert!(!super::is_interrupted_recording_directory(&folder));
+        std::fs::remove_file(folder.join("project.json")).unwrap();
+        std::fs::write(folder.join("unrelated.txt"), []).unwrap();
+        assert!(!super::is_interrupted_recording_directory(&folder));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn unavailable_recording_remains_a_serializable_library_entry() {

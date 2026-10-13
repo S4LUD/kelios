@@ -81,7 +81,10 @@ fn get_recording_preview_frame(after: Option<u64>, state: State<AppState>) -> ta
 }
 
 #[tauri::command]
-fn get_status(state: State<AppState>) -> StatusInfo {
+async fn get_status(app: tauri::AppHandle) -> StatusInfo {
+    // Tauri dispatches async commands away from the native event-loop thread.
+    // Status reads must never block the UI while an engine/device lock is busy.
+    let state=app.state::<AppState>();
     // Clone both values under one preference lock. Lock guards created inside
     // a struct literal live until the literal is complete, so locking the same
     // mutex once per field would deadlock the idle startup status request.

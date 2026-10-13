@@ -55,7 +55,7 @@ mod panel_tests {
         let dismiss = use_callback(move |()| error.set(String::new()));
         *state.dismiss.borrow_mut() = Some(dismiss);
         *state.error.borrow_mut() = Some(error);
-        rsx! { if !error().is_empty() { EditorErrorToast { message: error(), on_close: dismiss } } }
+        rsx! { if !error().is_empty() { ErrorToast { message: error(), on_close: dismiss } } }
     }
 
     #[test]
@@ -142,22 +142,6 @@ pub(super) fn AlertModal(title: String, message: String, on_close: EventHandler<
                     }
                 }
             }
-        }
-    }
-}
-
-#[component]
-fn EditorErrorToast(message: String, on_close: EventHandler<()>) -> Element {
-    rsx! {
-        aside { class: "toast editor-error-toast", role: "alert", aria_atomic: "true",
-            button {
-                class: "toast-close", r#type: "button",
-                title: "Dismiss", aria_label: "Dismiss editor error",
-                onclick: move |_| on_close.call(()),
-                X { class: "toast-close-icon", size: 15, stroke_width: 3 }
-            }
-            b { "Couldn’t complete that action" }
-            p { class: "editor-error-toast-message", "{message}" }
         }
     }
 }
@@ -546,7 +530,7 @@ pub(super) fn EditorWindow(
                     }
                 }
                 if !error.read().is_empty() {
-                    EditorErrorToast { message: error(), on_close: move |_| error.set(String::new()) }
+                    ErrorToast { message: error(), on_close: move |_| error.set(String::new()) }
                 }
             }
         }

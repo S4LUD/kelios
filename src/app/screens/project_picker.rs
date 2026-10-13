@@ -6,7 +6,7 @@ pub(super) fn ProjectPicker() -> Element {
     let recordings = use_signal(Vec::<EditorRecordingEntry>::new);
     let loading = use_signal(|| true);
     let busy = use_signal(|| false);
-    let error = use_signal(String::new);
+    let mut error = use_signal(String::new);
     let mut pending_delete = use_signal(|| None::<PendingRecordingDeletion>);
     let mut selecting = use_signal(|| false);
     let mut selected = use_signal(std::collections::BTreeSet::<String>::new);
@@ -127,7 +127,7 @@ pub(super) fn ProjectPicker() -> Element {
                 }
             }
             if !error.read().is_empty() {
-                p { class: "project-picker-error", role: "alert", "{error}" }
+                ErrorToast { message: error(), on_close: move |_| error.set(String::new()) }
             }
             if let Some(pending) = pending_delete.read().as_ref() {
                 div { class: "project-picker-modal-layer",

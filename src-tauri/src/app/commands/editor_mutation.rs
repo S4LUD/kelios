@@ -71,6 +71,7 @@ fn delete_editor_recording_blocking(
         }
     }
     let is_project = selected.is_dir() && read_editor_project(&selected).is_ok();
+    let is_interrupted = is_interrupted_recording_directory(&selected);
     let is_recording = selected.is_file()
         && selected
             .extension()
@@ -78,7 +79,7 @@ fn delete_editor_recording_blocking(
             .is_some_and(|extension| {
                 matches!(extension.to_ascii_lowercase().as_str(), "mp4" | "mkv")
             });
-    if !is_project && !is_recording {
+    if !is_project && !is_recording && !is_interrupted {
         return Ok(OpResult::err(
             "selected item is not a Kelios recording or project",
         ));

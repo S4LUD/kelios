@@ -20,6 +20,7 @@ pub(super) fn RecorderScreen(
     on_open_source_picker: EventHandler<String>,
     dev_recording_access: bool,
 ) -> Element {
+    let mut error = error;
     let actions = RecorderActionState {
         busy,
         error,
@@ -85,7 +86,7 @@ pub(super) fn RecorderScreen(
                 zoom_active: current.zoom_active,
             }
             RecordingSettings { recording: current.recording, dev_recording_access, busy, error, actions, capture_targets, capture_target, capture_region, workspace, on_open_source_picker: target_picker }
-            if !error.read().is_empty() { p { class: "recorder-error", role: "alert", "{error}" } }
+            if !error.read().is_empty() { ErrorToast { message: error(), on_close: move |_| error.set(String::new()) } }
             if let Some(info) = done.read().as_ref() {
                 RecordingToast { info: info.clone(), done, saved_path, workspace, transition, initial_editor_session, error }
             }

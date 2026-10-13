@@ -20,6 +20,7 @@ struct SocialPreview {
     format: String,
     image: String,
 }
+fn show_batch_action(selected_count:usize,has_queue:bool)->bool {selected_count>0 || has_queue}
 #[component]
 pub(super) fn BatchExport(paths: Vec<String>, disabled: bool) -> Element {
     let mut open = use_signal(|| false);
@@ -80,8 +81,14 @@ pub(super) fn BatchExport(paths: Vec<String>, disabled: bool) -> Element {
     let needs_crop = wide() || square() || portrait();
     let count = paths.len();
     rsx! {
-        button {class:"editor-secondary-action",disabled:disabled||(!running && count==0),onclick:move |_|{if !pro_ui().access().ai_editing && !running {request_pro("Batch export and social versions require Pro.");return;}error.set(String::new());open.set(true);},if running {"Export queue"}else{"Batch export · Pro"}}
-        dialog {id:"batch-export-dialog",class:"creator-dialog",oncancel:move|e|{e.prevent_default();open.set(false);},
+        if show_batch_action(count,status().is_some()) {
+            button {class:"project-batch-export",r#type:"button",title:if running || count==0{"View export queue"}else{"Batch export selected projects (Pro)"},disabled,
+                onclick:move |_|{if !pro_ui().access().ai_editing && !running {request_pro("Batch export and social versions require Pro.");return;}error.set(String::new());open.set(true);},
+                ArrowUpRight {size:16,stroke_width:2}
+                if running {"Queue"}else if count==0 {"Results"}else{"Export"}
+            }
+        }
+        dialog {id:"batch-export-dialog",class:"creator-dialog",onkeydown:move|event|event.stop_propagation(),oncancel:move|e|{e.prevent_default();open.set(false);},
             header {h2 {"Batch export"}button {class:"creator-dialog-close",aria_label:"Close",onclick:move |_|open.set(false),"×"}}
             div {class:"creator-dialog-body",
                 if !running {
@@ -134,5 +141,14 @@ pub(super) fn BatchExport(paths: Vec<String>, disabled: bool) -> Element {
                 }
             }
         }
+    }
+}
+#[cfg(test)]
+mod batch_action_tests {
+    use super::*;
+    #[test]
+    fn irrelevant_export_action_is_hidden_but_existing_queue_stays_accessible() {
+        assert!(!show_batch_action(0,false));assert!(show_batch_action(2,false));
+        assert!(show_batch_action(0,true));assert!(show_batch_action(2,true));
     }
 }

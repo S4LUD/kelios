@@ -4,7 +4,7 @@ use super::project_selection::*;
 #[component]
 pub(super) fn ProjectsScreen(
     workspace: Signal<String>,
-    error: Signal<String>,
+    mut error: Signal<String>,
     transition: Signal<WorkspaceTransition>,
     initial_editor_session: Signal<Option<EditorSessionInfo>>,
     recording: bool,
@@ -26,7 +26,7 @@ pub(super) fn ProjectsScreen(
                 else if selecting() { selecting.set(false); selected.set(Default::default()); }
             }
         },
-            header { class: "projects-workspace-header",
+            header { class: if selecting(){"projects-workspace-header has-selection"}else{"projects-workspace-header"},
                 if recording {
                     button { r#type: "button", class: "app-back-button", title: "Back to developer controls", aria_label: "Back to developer controls",
                         onclick: move |_| workspace.set("dev-controls".into()),
@@ -34,8 +34,10 @@ pub(super) fn ProjectsScreen(
                     }
                 }
                 h1 { "Projects" }
-                ProjectSelectionControls { recordings, selected, selecting, busy, loading, error, disabled: recording_active }
-                batch_export::BatchExport {paths:selected.read().iter().cloned().collect::<Vec<_>>(),disabled:recording_active}
+                div {class:"projects-workspace-actions",
+                    ProjectSelectionControls { recordings, selected, selecting, busy, loading, error, disabled: recording_active }
+                    batch_export::BatchExport {paths:selected.read().iter().cloned().collect::<Vec<_>>(),disabled:recording_active}
+                }
                 button {
                     aria_label: "Refresh projects", title: "Refresh projects",
                     disabled: busy() || loading(),
@@ -105,7 +107,7 @@ pub(super) fn ProjectsScreen(
                 }
             }
             if !error.read().is_empty() {
-                p { class: "project-picker-error", role: "alert", "{error}" }
+                ErrorToast { message: error(), on_close: move |_| error.set(String::new()) }
             }
             if let Some(pending) = pending_delete.read().as_ref() {
                 div { class: "project-picker-modal-layer",

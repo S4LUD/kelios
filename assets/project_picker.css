@@ -63,6 +63,7 @@ button.project-picker-delete:hover { background: #cf5264; filter: none; transfor
 .project-picker-empty h2 { color: var(--project-text); font-size: 18px; }
 .project-picker-empty p { font-size: 12px; }
 .project-picker-error { position: absolute; right: 24px; bottom: 22px; left: 24px; z-index: 20; padding: 10px 12px; color: #963747; background: rgba(255,238,241,.96); border-radius: 10px; box-shadow: 0 8px 24px rgba(22,28,48,.14); }
+.project-picker-copy small.project-picker-error { position: static; padding: 0; color: var(--project-soft); background: transparent; border-radius: 0; box-shadow: none; white-space: normal; overflow-wrap: anywhere; }
 .project-picker-modal-layer { position: absolute; z-index: 100; inset: 0; display: grid; padding: 24px; place-items: center; }
 button.project-picker-modal-backdrop { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; padding: 0; background: rgba(31,39,66,.22); border: 0; border-radius: 22px; box-shadow: none; backdrop-filter: blur(5px); }
 button.project-picker-modal-backdrop:hover { background: rgba(31,39,66,.22); filter: none; transform: none; }
@@ -106,7 +107,15 @@ body:has(.projects-workspace) .app-window-actions button.close:hover { color: #e
 .projects-workspace .project-picker-empty p { max-width: 300px; line-height: 1.5; }
 .projects-workspace-header { display: flex; min-height: 56px; padding: 8px 18px 12px; align-items: center; justify-content: space-between; gap: 12px; }
 .projects-workspace-header h1 { min-width: 0; font-size: 21px; letter-spacing: -.025em; line-height: 1.15; }
-.projects-workspace-header > button { display: grid; width: 38px; min-width: 38px; max-width: 38px; height: 38px; min-height: 38px; max-height: 38px; padding: 0; flex: 0 0 38px; place-items: center; color: var(--project-soft); background: rgba(255,255,255,.42); border: 0; border-radius: 10px; box-shadow: 0 6px 16px rgba(22,28,48,.08); }
+.projects-workspace-header { flex-wrap: wrap; }
+.projects-workspace-header h1 { flex: 1 1 auto; }
+.projects-workspace-actions { display: flex; min-width: 0; align-items: center; justify-content: flex-end; gap: 8px; }
+.projects-workspace-header.has-selection .projects-workspace-actions { order: 3; flex: 1 0 100%; flex-wrap: wrap; }
+.projects-workspace-header.has-selection .project-selection-controls { flex: 1 1 auto; flex-wrap: wrap; row-gap: 8px; }
+.projects-workspace-actions button.project-batch-export { display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: 0 0 auto; width: auto; min-width: 76px; max-width: none; height: 32px; min-height: 32px; padding: 0 10px; border: 1px solid var(--project-line); border-radius: 8px; color: var(--project-text); background: var(--project-card); box-shadow: none; font-size: 12px; font-weight: 550; line-height: 1; white-space: nowrap; }
+.projects-workspace-actions button.project-batch-export:hover:not(:disabled) { background: var(--project-card-hover); filter: none; transform: none; }
+.projects-workspace-actions button.project-batch-export:disabled { opacity: .5; }
+.projects-workspace-header > button { display: grid; width: 32px; min-width: 32px; max-width: 32px; height: 32px; min-height: 32px; max-height: 32px; padding: 0; flex: 0 0 32px; place-items: center; color: var(--project-soft); background: rgba(255,255,255,.42); border: 0; border-radius: 8px; box-shadow: 0 6px 16px rgba(22,28,48,.08); }
 .projects-workspace-header > button:hover { color: var(--project-text); background: rgba(255,255,255,.7); filter: none; transform: none; }
 :root[data-theme="dark"] body:has(.projects-workspace) .app-titlebar { color: #eef1fa; }
 :root[data-theme="dark"] body:has(.projects-workspace) .app-window-actions button:hover { background: rgba(255,255,255,.08); }

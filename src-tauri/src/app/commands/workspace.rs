@@ -372,14 +372,14 @@ fn restore_main_after_recording(app: &tauri::AppHandle) {
     let _ = window.set_focus();
 }
 
-fn show_recording_controls(app: &tauri::AppHandle) {
+fn show_recording_controls(app: &tauri::AppHandle) -> bool {
     for label in ["camera-controls-menu", "microphone-controls-menu"] {
         if let Some(menu) = app.get_webview_window(label) {
             let _ = menu.hide();
         }
     }
     let Some(window) = app.get_webview_window("recording-controls") else {
-        return;
+        return false;
     };
     let _ = window.set_size(tauri::LogicalSize::new(410.0, 64.0));
     let monitor = app
@@ -420,9 +420,10 @@ fn show_recording_controls(app: &tauri::AppHandle) {
         let _ = confirmation.set_always_on_top(true);
     }
     set_window_capture_excluded(&window, true);
-    let _ = window.show();
+    if window.show().is_err(){return false;}
     let _ = window.set_always_on_top(true);
     keep_recording_toolbar_visible(&window);
+    window.is_visible().unwrap_or(false)
 }
 
 /// Places the live recording monitor on a different physical display when
