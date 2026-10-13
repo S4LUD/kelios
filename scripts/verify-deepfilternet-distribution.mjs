@@ -5,7 +5,10 @@ import { createHash } from 'node:crypto';
 
 const commit = 'd375b2d8309e0935d165700c91da9de862a99c31';
 const expectedModel = 'c94d91f70911001c946e0fabb4aa9adc37045f45a03b56008cb0c8244cb63616';
-const metadata = JSON.parse(execFileSync('cargo', ['metadata', '--format-version', '1', '--locked', '--offline'], {encoding:'utf8',maxBuffer:32*1024*1024}));
+// Audit the shipped Windows dependency graph. Unfiltered metadata resolves
+// dependencies for every OS and attempts to fetch e.g. Linux ALSA offline,
+// even though the Windows build already fetched everything it needs.
+const metadata = JSON.parse(execFileSync('cargo', ['metadata', '--format-version', '1', '--locked', '--offline', '--filter-platform', 'x86_64-pc-windows-msvc'], {encoding:'utf8',maxBuffer:32*1024*1024}));
 const pkg = metadata.packages.find(p => p.name === 'deep_filter');
 if (!pkg || !pkg.source.endsWith('#'+commit)) throw Error('DeepFilterNet source is not the reviewed pinned revision');
 const features = metadata.resolve.nodes.find(n => n.id === pkg.id)?.features;
