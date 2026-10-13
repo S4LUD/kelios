@@ -68,6 +68,31 @@ Other defaults below remain proposals unless explicitly confirmed above:
 
 Never start gating the app with these assumptions silently. Do not delete projects, interrupt recording finalization, discard an export in progress, or embed licenses into project manifests. Gate decisions are taken at action start; safe completion remains permitted afterward.
 
+### Deferred: customer account-bound licensing
+
+Saved 2026-10-13 (Asia/Manila). The owner explicitly deferred implementation. Key-only activation remains the current policy; this section is a future proposal, not authorization to change the backend, require customer accounts, or revoke existing licenses now.
+
+Proposed customer flow:
+
+1. The owner assigns a license to a recipient email in local-admin. The existing `customer_ref` is only a display label, not proof of ownership.
+2. The customer creates their own email/password account and verifies their email. Supabase Auth manages passwords; administrators do not choose or view them.
+3. Redemption requires a backend-verified signed-in account whose verified email matches the assigned recipient. Bind the license transactionally to that account's stable Auth user ID, not permanently to the email string.
+4. Subsequent online activation and refresh verify account ownership as well as installation proof. Preserve the two-device limit and device-bound offline receipts; account changes/sign-out must not reuse another account's receipt.
+5. A verified email change keeps the license on the same account. Ownership transfers require an explicit authorized procedure, not editing the customer label.
+
+Recovery proposal: password reset by email first; optional customer MFA later. Single-use backup codes are for recovering second-factor access, not replacing a forgotten password or granting a license. Supabase currently documents its recovery-code API as experimental; qualify SDK and deployed-server support before choosing it for production. This does not reinstate required MFA for local-admin. [Email/password authentication](https://supabase.com/docs/guides/auth/passwords), [MFA recovery codes](https://supabase.com/docs/reference/javascript/auth-mfa-recovery-codes-verify).
+
+Existing key-only licenses: the owner noted that old licenses can be revoked when this is implemented later. Decide the exact affected licenses and revoke/reissue them deliberately with replacement account-bound grants; never let possession of an old key alone claim ownership. Revocation is not immediate for already-issued offline receipts (up to 72 hours), and must not interrupt active recordings/exports. No existing license is revoked by saving this plan.
+
+Deferred checklist (leave unchecked until implementation is explicitly requested and verified):
+
+- [ ] Approve customer onboarding, email-change/transfer/recovery policy, and the exact legacy-license transition.
+- [ ] Implement verified customer accounts and recipient assignment in local-admin.
+- [ ] Enforce transactional account ownership on redemption, activation, refresh, and device management.
+- [ ] Preserve account-isolated protected storage, signed offline access, and safe completion of active work.
+- [ ] Implement password recovery; separately qualify optional MFA and backup codes if approved.
+- [ ] Test wrong-account/email denial, concurrent redemption, email changes, account switching, recovery, and legacy revocation/reissuance before rollout.
+
 ## 4. Data model
 
 Use SQL migrations, UTC `timestamptz`, server-generated timestamps, foreign keys, uniqueness constraints, and explicit checks.

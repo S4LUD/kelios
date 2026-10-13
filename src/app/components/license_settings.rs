@@ -41,6 +41,15 @@ async fn read_status() -> Result<LicenseStatus, String> {
         .data
         .ok_or_else(|| "Could not read license status.".into())
 }
+fn active_state(state: &str) -> bool {
+    matches!(state, "active_online" | "active_offline")
+}
+fn manageable_state(state: &str) -> bool {
+    active_state(state) || state == "needs_online_check"
+}
+fn show_plan(state: &str) -> bool {
+    manageable_state(state) || state == "license_expired"
+}
 #[component]
 pub(super) fn LicenseSettings() -> Element {
     let mut status = use_signal(|| None::<LicenseStatus>);
@@ -50,6 +59,14 @@ pub(super) fn LicenseSettings() -> Element {
     let mut error = use_signal(String::new);
     let mut generation = use_signal(|| 0u64);
     let mut confirm = use_signal(|| false);
+    let mut pending_operation = use_signal(|| "");
+    use_effect(move || {
+        let show = changing_key() || confirm();
+        // Native dialog supplies modal focus handling and makes the page inert.
+        let _ = document::eval(&format!(
+            "requestAnimationFrame(() => {{ const d=document.getElementById('license-action-dialog'); if(d) {{ if({show}&&!d.open)d.showModal(); else if(!{show}&&d.open)d.close(); }} }});"
+        ));
+    });
     use_future(move || async move {
         loop {
             if !busy() {
@@ -70,9 +87,9 @@ pub(super) fn LicenseSettings() -> Element {
             return;
         }
         busy.set(true);
+        pending_operation.set(operation);
         generation += 1;
         error.set(String::new());
-        confirm.set(false);
         let args = LicenseAction {
             operation: operation.into(),
             license_key: if operation == "activate" {
@@ -92,9 +109,10 @@ pub(super) fn LicenseSettings() -> Element {
             ) {
                 Ok(r) if r.ok => {
                     status.set(r.data);
-                    if operation == "activate" {
+                    if operation == "activate" || operation == "deactivate" {
                         key.set(String::new());
                         changing_key.set(false);
+                        confirm.set(false);
                     }
                 }
                 Ok(r) => {
@@ -111,18 +129,18 @@ pub(super) fn LicenseSettings() -> Element {
             Err(_) => error.set("Could not submit this license action.".into()),
         }
         busy.set(false);
+        pending_operation.set("");
     };
     let current = status.read().clone();
-    let active = current
-        .as_ref()
-        .is_some_and(|s| matches!(s.state.as_str(), "active_online" | "active_offline"));
-    let activated = current.as_ref().is_some_and(|s| s.offline_until.is_some());
+    let active = current.as_ref().is_some_and(|s| active_state(&s.state));
+    let manageable = current.as_ref().is_some_and(|s| manageable_state(&s.state));
     let state_label = current
         .as_ref()
         .map(|s| match s.state.as_str() {
             "active_online" | "active_offline" => "Active",
             "license_expired" => "Expired",
-            "license_revoked" | "activation_revoked" => "Inactive",
+            "license_revoked" => "Revoked",
+            "activation_revoked" => "Inactive",
             "needs_online_check" => "Check needed",
             _ => "Not activated",
         })
@@ -130,47 +148,110 @@ pub(super) fn LicenseSettings() -> Element {
     rsx! {
       section { class: "settings-panel license-settings",
         div { class: "panel-heading license-heading",
-          div { h3 { "License" } p { if active { "Manage your license" } else { "Have a license key? Activate it here." } } }
+          div { h3 { "Your license" } p { if active { "Activated on this device" } else { "Activate Kelios with your license key" } } }
           span { class: if active { "license-badge is-active" } else { "license-badge" }, role: "status", "{state_label}" }
         }
         div { class: "license-body",
-          if let Some(s) = current {
-            if let Some(kind) = s.kind {
-              div { class: "license-detail", span { "Plan" } strong { {match kind.as_str() { "daily" => "Day-based", "monthly" => "Monthly", "yearly" => "Yearly", "lifetime" => "Lifetime", _ => "License" }} } }
-              div { class: "license-detail", span { "Expires" } strong { {s.expires_at.map(local_date).unwrap_or_else(|| "Never".into())} } }
-            }
-            if s.state == "needs_online_check" { p { class: "license-help", "Connect to the internet and check your license again." } }
-            if activated {
-              div { class: "license-actions",
-                button { class: "license-secondary", disabled: busy(), onclick: move |_| update("check"), "Check now" }
-                button { class: "license-secondary", disabled: busy(), onclick: move |_| changing_key.set(!changing_key()), "Change key" }
-                button { class: "license-secondary", disabled: busy(), onclick: move |_| confirm.set(!confirm()), "Deactivate" }
+          if let Some(s) = current.as_ref() {
+            if show_plan(&s.state) {
+              if let Some(kind) = s.kind.as_ref() {
+                div { class: "license-summary",
+                  div { class: "license-detail", span { "Plan" } strong { {match kind.as_str() { "daily" => "Day-based", "monthly" => "Monthly", "yearly" => "Yearly", "lifetime" => "Lifetime", _ => "License" }} } }
+                  div { class: "license-detail", span { if s.state == "license_expired" { "Expired on" } else { "Expires" } } strong { {s.expires_at.map(local_date).unwrap_or_else(|| "Never".into())} } }
+                }
               }
             }
-          }
-          if confirm() {
-            div { class: "license-confirm",
-              p { "Deactivate this device? Your recordings and projects will stay here." }
-              div { class: "license-actions",
-                button { class: "license-secondary", disabled: busy(), onclick: move |_| confirm.set(false), "Cancel" }
-                button { class: "license-secondary", disabled: busy(), onclick: move |_| update("deactivate"), "Deactivate device" }
+            if !active {
+              p { class: "license-state-message", role: "status",
+                {match s.state.as_str() {
+                  "license_revoked" => "This license has been revoked. Contact the owner or enter another key.",
+                  "activation_revoked" => "This device is no longer activated. Enter a valid key to activate it again.",
+                  "license_expired" => "Your license has expired. Renew it with the owner or enter another key.",
+                  "needs_online_check" => "Connect to the internet to verify your license.",
+                  "not_activated" | "unlicensed" => "Enter your key below to activate this device.",
+                  _ => s.message.as_str(),
+                }}
               }
             }
-          }
-          if !activated || changing_key() {
+            if manageable {
+              div { class: "license-actions",
+                button { class: "license-secondary", disabled: busy(), onclick: move |_| update("check"),
+                  if pending_operation() == "check" { "Checking…" } else { "Check license" } }
+                button { id: "license-change-trigger", class: "license-secondary", disabled: busy(), onclick: move |_| { error.set(String::new()); changing_key.set(true); }, "Change key" }
+              }
+              div { class: "license-device-actions",
+                button { id: "license-deactivate-trigger", class: "license-text-action", disabled: busy(), onclick: move |_| { error.set(String::new()); confirm.set(true); }, "Deactivate this device" }
+              }
+            }
+          } else { p { class: "license-help", role: "status", "Loading your license…" } }
+          if current.is_some() && !manageable {
             form { class: "license-activation", onsubmit: move |e| { e.prevent_default(); update("activate") },
-              label { class: "license-input-label", r#for: "license-key", "License key" }
-              div { class: "license-input-row",
-                input { id: "license-key", r#type: "password", autocomplete: "off", maxlength: 52,
-                  placeholder: "Enter your license key", value: key(), disabled: busy(), oninput: move |e| key.set(e.value()) }
+              label { r#for: "license-key", "License key" }
+              input { id: "license-key", r#type: "password", autocomplete: "off", maxlength: 52,
+                placeholder: "Enter your license key", value: key(), disabled: busy(), oninput: move |e| key.set(e.value()) }
+              div { class: "license-form-actions",
                 button { class: "license-primary", r#type: "submit", disabled: busy() || key.read().trim().is_empty(),
-                  if busy() { "Activating…" } else { "Activate" } }
+                  if pending_operation() == "activate" { "Activating…" } else { "Activate" } }
               }
             }
           }
-          if !error.read().is_empty() { p { class: "license-error", role: "alert", "{error}" } }
-          if busy() && !changing_key() && activated { span { class: "license-help", role: "status", "Updating…" } }
+          if !error.read().is_empty() && !confirm() && !changing_key() { p { class: "license-error", role: "alert", "{error}" } }
         }
       }
+      dialog { id: "license-action-dialog", class: "license-dialog", aria_label: if confirm() { "Deactivate this device" } else { "Change license key" },
+        oncancel: move |event| { event.prevent_default(); if !busy() { changing_key.set(false); confirm.set(false); key.set(String::new()); error.set(String::new()); } },
+        div { class: "license-dialog-heading",
+          h3 { if confirm() { "Deactivate this device?" } else { "Change license key" } }
+          button { class: "license-dialog-close", aria_label: "Close dialog", disabled: busy(), onclick: move |_| { changing_key.set(false); confirm.set(false); key.set(String::new()); error.set(String::new()); }, X { size: 16 } }
+        }
+        if confirm() {
+          p { class: "license-state-message", "Your recordings and projects will stay on this device." }
+          div { class: "license-form-actions",
+            button { class: "license-secondary", autofocus: true, disabled: busy(), onclick: move |_| { confirm.set(false); error.set(String::new()); }, "Cancel" }
+            button { class: "license-danger", disabled: busy() || !manageable, onclick: move |_| update("deactivate"),
+              if pending_operation() == "deactivate" { "Deactivating…" } else { "Deactivate" } }
+          }
+        } else if changing_key() {
+          p { class: "license-state-message", "Enter a new key for this device. Your recordings and projects stay here." }
+          form { class: "license-activation", onsubmit: move |e| { e.prevent_default(); update("activate") },
+            label { r#for: "license-replacement-key", "New license key" }
+            input { id: "license-replacement-key", r#type: "password", autofocus: true, autocomplete: "off", maxlength: 52,
+              placeholder: "Enter your new license key", value: key(), disabled: busy(), oninput: move |e| key.set(e.value()) }
+            div { class: "license-form-actions",
+              button { class: "license-secondary", r#type: "button", disabled: busy(), onclick: move |_| { changing_key.set(false); key.set(String::new()); error.set(String::new()); }, "Cancel" }
+              button { class: "license-primary", r#type: "submit", disabled: busy() || key.read().trim().is_empty(),
+                if pending_operation() == "activate" { "Activating…" } else { "Activate" } }
+              }
+          }
+        }
+        if !error.read().is_empty() { p { class: "license-error", role: "alert", "{error}" } }
+      }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn revoked_or_detached_receipts_do_not_offer_management_or_old_plan_details() {
+        for state in ["license_revoked", "activation_revoked", "not_activated", "unlicensed"] {
+            assert!(!active_state(state));
+            assert!(!manageable_state(state));
+            assert!(!show_plan(state));
+        }
+    }
+
+    #[test]
+    fn offline_and_expired_states_have_distinct_controls() {
+        for state in ["active_online", "active_offline"] {
+            assert!(active_state(state));
+            assert!(manageable_state(state));
+            assert!(show_plan(state));
+        }
+        assert!(!active_state("needs_online_check"));
+        assert!(manageable_state("needs_online_check"));
+        assert!(!manageable_state("license_expired"));
+        assert!(show_plan("license_expired"));
     }
 }
