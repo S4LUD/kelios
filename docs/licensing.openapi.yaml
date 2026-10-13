@@ -131,6 +131,11 @@ components:
         device_public_key: { $ref: '#/components/schemas/PublicKey' }
         license_key: { type: string, pattern: '^KEL-[A-Fa-f0-9]{48}$' }
         device_name: { type: string, minLength: 1, maxLength: 80 }
+        contact_email:
+          type: string
+          format: email
+          maxLength: 254
+          description: Optional unverified contact email for future account linking. Omit when blank. Included in the activation proof digest when present; never authorizes access or triggers revocation. Saved per installation, not as an account owner.
     DeviceRequest:
       type: object
       additionalProperties: false
@@ -179,7 +184,11 @@ components:
             type: object
             additionalProperties: false
             required: [receipt]
-            properties: { receipt: { type: string, maxLength: 8192 } }
+            properties:
+              receipt: { type: string, maxLength: 8192 }
+              contact_email:
+                type: [string, 'null']
+                description: Unverified contact metadata for this installation. Not included in signed entitlement claims.
     Error:
       description: Structured error. Responses are no-store and include X-Request-ID. Rate limiting uses HTTP 429 and Retry-After; malformed requests 400, invalid proofs 401, invalid licenses 403, seat/idempotency conflicts 409, unavailable dependencies 503.
       content:

@@ -34,7 +34,9 @@ paths:
         When true, existing installations must reactivate with the newly issued
         key; their old refresh proofs and old key cannot restore access.
         Directly revoking a device blocks its reactivation until an owner
-        intentionally replaces the key and releases existing installations.
+        intentionally restores that device, or replaces the key and releases
+        existing installations. Device restoration requires an active, unexpired
+        parent license and leaves the device deactivated until fresh activation.
       requestBody:
         required: true
         content:
@@ -59,7 +61,7 @@ paths:
         '401': { description: Missing or invalid Auth session }
         '403': { description: 'Non-admin, inactive session, or forbidden Lifetime issuance' }
         '404': { description: License or activation not found }
-        '409': { description: Conflicting retry or already-issued one-time key }
+        '409': { description: 'Conflicting retry, already-issued one-time key, device_not_revoked, or license_unavailable for restoration' }
         '429': { description: Per-owner rate limit exceeded; Retry-After 60 }
         '503': { description: Redacted dependency failure }
 components:
@@ -71,7 +73,7 @@ components:
       additionalProperties: false
       required: [operation]
       properties:
-        operation: { type: string, enum: [list, detail, create, renew, revoke, rotate, revoke_device] }
+        operation: { type: string, enum: [list, detail, create, renew, revoke, rotate, revoke_device, restore_device] }
         request_id: { type: string, format: uuid }
         id: { type: string, format: uuid }
         cursor: { type: string, format: uuid }
@@ -89,6 +91,9 @@ components:
         days, monthly months, yearly years). Renewal requires request_id/id and
         either expires_at or duration_unit/duration_count. Resulting dates beyond
         year 9999 or overflowing the database date range are rejected.
-        Revoke or revoke_device: request_id/id;
+        Revoke, revoke_device or restore_device: request_id/id;
+        restore_device requires a revoked device on an active, unexpired license;
+        it changes the device to deactivated, requiring fresh key/proof activation.
+        It never allocates a seat, restores the license itself, or revives old receipts.
         rotate: request_id/id/revoke_devices. Caller-supplied key hashes, actor IDs,
         entitlements, device counts, or grant revisions are rejected by the Edge API.

@@ -7,6 +7,8 @@ struct LicenseStatus {
     offline_until: Option<u64>,
     device_name: String,
     message: String,
+    #[serde(default)]
+    contact_email: Option<String>,
 }
 #[derive(Deserialize)]
 struct LicenseResponse {
@@ -20,6 +22,7 @@ struct LicenseAction {
     operation: String,
     license_key: Option<String>,
     device_name: Option<String>,
+    contact_email: Option<String>,
 }
 fn local_date(seconds: u64) -> String {
     js_sys::Date::new(&JsValue::from_f64(seconds as f64 * 1000.0))
@@ -54,6 +57,7 @@ fn show_plan(state: &str) -> bool {
 pub(super) fn LicenseSettings() -> Element {
     let mut status = use_signal(|| None::<LicenseStatus>);
     let mut key = use_signal(String::new);
+    let mut email = use_signal(String::new);
     let mut changing_key = use_signal(|| false);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(String::new);
@@ -92,6 +96,7 @@ pub(super) fn LicenseSettings() -> Element {
         error.set(String::new());
         let args = LicenseAction {
             operation: operation.into(),
+            contact_email: if operation == "activate" && !email.read().trim().is_empty() { Some(email.read().trim().to_string()) } else { None },
             license_key: if operation == "activate" {
                 Some(key.read().trim().to_uppercase())
             } else {
@@ -111,6 +116,7 @@ pub(super) fn LicenseSettings() -> Element {
                     status.set(r.data);
                     if operation == "activate" || operation == "deactivate" {
                         key.set(String::new());
+                        email.set(String::new());
                         changing_key.set(false);
                         confirm.set(false);
                     }
@@ -158,6 +164,9 @@ pub(super) fn LicenseSettings() -> Element {
                 div { class: "license-summary",
                   div { class: "license-detail", span { "Plan" } strong { {match kind.as_str() { "daily" => "Day-based", "monthly" => "Monthly", "yearly" => "Yearly", "lifetime" => "Lifetime", _ => "License" }} } }
                   div { class: "license-detail", span { if s.state == "license_expired" { "Expired on" } else { "Expires" } } strong { {s.expires_at.map(local_date).unwrap_or_else(|| "Never".into())} } }
+                  if let Some(saved_email) = s.contact_email.as_ref() {
+                    div { class: "license-detail", span { "Email (unverified)" } strong { "{saved_email}" } }
+                  }
                 }
               }
             }
@@ -189,6 +198,10 @@ pub(super) fn LicenseSettings() -> Element {
               label { r#for: "license-key", "License key" }
               input { id: "license-key", r#type: "password", autocomplete: "off", maxlength: 52,
                 placeholder: "Enter your license key", value: key(), disabled: busy(), oninput: move |e| key.set(e.value()) }
+              label { r#for: "license-email", "Email (optional)" }
+              input { id: "license-email", r#type: "email", autocomplete: "email", maxlength: 254,
+                placeholder: "you@example.com", value: email(), disabled: busy(), oninput: move |e| email.set(e.value()) }
+              p { class: "license-email-note", "For future account linking. Leaving this blank won’t revoke your key. Email verification will be required when login is available." }
               div { class: "license-form-actions",
                 button { class: "license-primary", r#type: "submit", disabled: busy() || key.read().trim().is_empty(),
                   if pending_operation() == "activate" { "Activating…" } else { "Activate" } }
@@ -199,10 +212,10 @@ pub(super) fn LicenseSettings() -> Element {
         }
       }
       dialog { id: "license-action-dialog", class: "license-dialog", aria_label: if confirm() { "Deactivate this device" } else { "Change license key" },
-        oncancel: move |event| { event.prevent_default(); if !busy() { changing_key.set(false); confirm.set(false); key.set(String::new()); error.set(String::new()); } },
+        oncancel: move |event| { event.prevent_default(); if !busy() { changing_key.set(false); confirm.set(false); key.set(String::new()); email.set(String::new()); error.set(String::new()); } },
         div { class: "license-dialog-heading",
           h3 { if confirm() { "Deactivate this device?" } else { "Change license key" } }
-          button { class: "license-dialog-close", aria_label: "Close dialog", disabled: busy(), onclick: move |_| { changing_key.set(false); confirm.set(false); key.set(String::new()); error.set(String::new()); }, X { size: 16 } }
+          button { class: "license-dialog-close", aria_label: "Close dialog", disabled: busy(), onclick: move |_| { changing_key.set(false); confirm.set(false); key.set(String::new()); email.set(String::new()); error.set(String::new()); }, X { size: 16 } }
         }
         if confirm() {
           p { class: "license-state-message", "Your recordings and projects will stay on this device." }
@@ -217,8 +230,12 @@ pub(super) fn LicenseSettings() -> Element {
             label { r#for: "license-replacement-key", "New license key" }
             input { id: "license-replacement-key", r#type: "password", autofocus: true, autocomplete: "off", maxlength: 52,
               placeholder: "Enter your new license key", value: key(), disabled: busy(), oninput: move |e| key.set(e.value()) }
+            label { r#for: "license-replacement-email", "Email (optional)" }
+            input { id: "license-replacement-email", r#type: "email", autocomplete: "email", maxlength: 254,
+              placeholder: "you@example.com", value: email(), disabled: busy(), oninput: move |e| email.set(e.value()) }
+            p { class: "license-email-note", "For future account linking. Leaving this blank won’t revoke your key. Email verification will be required when login is available." }
             div { class: "license-form-actions",
-              button { class: "license-secondary", r#type: "button", disabled: busy(), onclick: move |_| { changing_key.set(false); key.set(String::new()); error.set(String::new()); }, "Cancel" }
+              button { class: "license-secondary", r#type: "button", disabled: busy(), onclick: move |_| { changing_key.set(false); key.set(String::new()); email.set(String::new()); error.set(String::new()); }, "Cancel" }
               button { class: "license-primary", r#type: "submit", disabled: busy() || key.read().trim().is_empty(),
                 if pending_operation() == "activate" { "Activating…" } else { "Activate" } }
               }

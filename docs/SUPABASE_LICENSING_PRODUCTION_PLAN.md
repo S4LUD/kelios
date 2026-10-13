@@ -72,6 +72,12 @@ Never start gating the app with these assumptions silently. Do not delete projec
 
 Saved 2026-10-13 (Asia/Manila). The owner explicitly deferred implementation. Key-only activation remains the current policy; this section is a future proposal, not authorization to change the backend, require customer accounts, or revoke existing licenses now.
 
+Optional-email follow-up (2026-10-13): the owner requested an optional email field without adding login yet. Activation now accepts an optional unverified contact email, stored privately on that installation's activation and cached in Windows Credential Manager. The email is proof-bound when supplied, excluded from signed entitlement claims, and never used for authorization, exclusive ownership, automatic migration, or revocation. Blank/omitted email preserves key-only activation. Existing license keys, seats, expiry, and receipts remain valid under their existing rules. Google/email-password login and verified account binding are still deferred.
+
+- [x] Add optional activation email and a reminder that omitting it does not revoke the key; future linking requires verification.
+- [x] Qualify optional/legacy activation, malformed email, signed-payload tampering, per-device privacy, and unchanged entitlement claims in the backend suite; deploy the additive migration and customer endpoint version 3.
+- [ ] User-qualify the installed email input and future account-linking flow; no verified account-binding claim is made by this update.
+
 Proposed customer flow:
 
 1. The owner assigns a license to a recipient email in local-admin. The existing `customer_ref` is only a display label, not proof of ownership.
@@ -177,6 +183,12 @@ Settings section:
 - Non-disruptive expiry reminders; no repeated popups during recording.
 
 Owner administration uses the separate Next.js project at `local-admin/`, excluded through the root `.gitignore` and not bundled into the desktop app. It includes email/password login, expiry/status/device views, manual issuance, renewal, revocation, and key replacement through authenticated, audited admin functions. MFA is not required, per owner instruction. The backend still validates an active database administrator grant and live Auth session; being local or Git-ignored is not authorization. Browser configuration contains only public project configuration; sessions and newly issued keys are not persisted in browser storage. Start scripts bind to `127.0.0.1:3000`.
+
+Device restoration follow-up (2026-10-13): `restore_device` is deployed in administrator endpoint version 4. It requires an authorized live administrator session and a revoked device on an active, unexpired license. It changes that installation to `deactivated`, not `active`: the application must activate again with its key and installation proof, and normal seat limits still apply. It does not restore the parent license, revive cached receipts, alter expiry/entitlements, or clear contact metadata. Restores are audited and idempotent; replaying a successful restore after a later device revocation cannot undo that revocation. Local-admin has a confirmation and action-specific loading indicator. No live customer license/device was restored during implementation.
+
+- [x] Implement and deploy owner-authorized device restore with license/expiry guards, consistent license-before-device locking, audit attribution, and operation-bound retry safety.
+- [x] Backend regression suite qualifies restoration, fresh activation, full seats, expired/revoked licenses, unauthorized/expired sessions, and retries; local-admin passes lint, TypeScript, and existing unit tests.
+- [ ] User-qualify the signed-in Restore confirmation and reactivation on the actual installation.
 
 Owner setup: the user-created Auth account for the specified owner email was confirmed, and administrator/Lifetime-issuance permission was granted to that exact account after verification. The agent did not create a password or account. The ignored `local-admin/bootstrap-owner.sql` remains a guarded recovery/setup helper, not a publicly callable bootstrap endpoint. Live sign-in and owner UI qualification remain user tests. The deployed administrator contract is `docs/licensing-admin.openapi.yaml`; its versioned operation endpoint implements the logical admin operations listed above.
 

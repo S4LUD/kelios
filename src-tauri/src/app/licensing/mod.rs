@@ -21,6 +21,8 @@ struct Cache {
     receipt: Option<String>,
     trusted_time: u64,
     terminal: Option<String>,
+    #[serde(default)]
+    contact_email: Option<String>,
 }
 impl Drop for Cache {
     fn drop(&mut self) {
@@ -45,6 +47,7 @@ pub struct Snapshot {
     pub offline_until: Option<u64>,
     pub device_name: String,
     pub message: String,
+    pub contact_email: Option<String>,
 }
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -130,6 +133,7 @@ fn load(target: String) -> Result<Runtime, &'static str> {
             receipt: None,
             trusted_time: unix(),
             terminal: None,
+            contact_email: None,
         }
     };
     if cache.version != 1
@@ -166,6 +170,7 @@ fn snapshot(r: &Runtime) -> Snapshot {
         message:
             "Activate your Kelios license here. Features are not restricted during this rollout."
                 .into(),
+        contact_email: r.cache.contact_email.clone(),
     };
     if let Some(code) = &r.cache.terminal {
         s.state = code.as_str().into();
@@ -223,6 +228,7 @@ fn snapshot(r: &Runtime) -> Snapshot {
 }
 pub fn message(code: &str) -> &'static str {
     match code{
+ "invalid_email"=>"Enter a valid email address, or leave the optional email blank.",
  "secure_store"=>"Windows secure license storage is unavailable or invalid. No plaintext fallback was used.",
  "invalid_license"=>"That key could not be activated. Check it and try again.",
  "license_expired"=>"Your license has expired. Existing projects and running jobs remain available.",
@@ -235,6 +241,19 @@ pub fn message(code: &str) -> &'static str {
  "clock_changed"=>"Correct your computer clock before activating or checking the license.",
  _=>"License verification is temporarily unavailable. A valid offline receipt remains usable until its deadline.",
 }
+}
+fn valid_contact_email(email: &str) -> bool {
+    if email.len() > 254 || !email.bytes().all(|b| (33..=126).contains(&b)) {
+        return false;
+    }
+    let mut parts = email.split('@');
+    let local = parts.next().unwrap_or_default();
+    let domain = parts.next().unwrap_or_default();
+    !local.is_empty()
+        && domain
+            .rsplit_once('.')
+            .is_some_and(|(left, right)| !left.is_empty() && !right.is_empty())
+        && parts.next().is_none()
 }
 async fn post(client: &reqwest::Client, route: &str, body: &Value) -> Result<Value, &'static str> {
     let mut last = "service_unavailable";
@@ -284,12 +303,13 @@ async fn transact(
     operation: &str,
     raw: Option<&str>,
     device_name: &str,
+    contact_email: Option<&str>,
 ) -> Result<(), &'static str> {
     let signer = key(&r.cache)?;
     let device = public(&signer);
     let request_id = uuid::Uuid::new_v4().to_string();
     let mut body = json!({"protocol_version":1,"request_id":request_id,"device_public_key":device});
-    let payload = if operation == "activate" {
+    let mut payload = if operation == "activate" {
         let raw = raw.ok_or("invalid_request")?;
         body["license_key"] = json!(raw);
         body["device_name"] = json!(device_name);
@@ -302,6 +322,14 @@ async fn transact(
         body["activation_id"] = json!(c.activation_id);
         json!([1, request_id, device, c.activation_id])
     };
+    if operation == "activate" {
+        if let Some(email) = contact_email {
+            body["contact_email"] = json!(email);
+            let values = payload.as_array_mut().ok_or("invalid_request")?;
+            values.push(json!("contact_email"));
+            values.push(json!(email));
+        }
+    }
     let digest = hash(&serde_json::to_vec(&payload).map_err(|_| "invalid_request")?);
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -345,6 +373,7 @@ async fn transact(
         }
         r.cache.receipt = None;
         r.cache.terminal = None;
+        r.cache.contact_email = None;
     } else {
         let token = result
             .get("receipt")
@@ -356,6 +385,11 @@ async fn transact(
             return Err("clock_changed");
         }
         r.cache.receipt = Some(token.to_string());
+        r.cache.contact_email = result
+            .get("contact_email")
+            .and_then(Value::as_str)
+            .filter(|email| valid_contact_email(email))
+            .map(str::to_owned);
         r.cache.terminal = None;
         r.cache.trusted_time = unix().max(c.iat);
         r.anchor = Instant::now();
@@ -404,6 +438,26 @@ impl Service {
         raw: Option<String>,
         device_name: String,
     ) -> Result<Snapshot, &'static str> {
+        self.run_with_contact(target, operation, raw, device_name, None)
+            .await
+    }
+    pub async fn run_with_contact(
+        &self,
+        target: String,
+        operation: &str,
+        raw: Option<String>,
+        device_name: String,
+        contact_email: Option<String>,
+    ) -> Result<Snapshot, &'static str> {
+        let contact_email = contact_email
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        if contact_email
+            .as_deref()
+            .is_some_and(|email| !valid_contact_email(email))
+        {
+            return Err("invalid_email");
+        }
         let mut locked = self.inner.lock().await;
         if locked.is_none() {
             *locked = Some(load(target)?);
@@ -447,7 +501,13 @@ impl Service {
             };
             let outcome = tokio::time::timeout(
                 Duration::from_secs(25),
-                transact(r, op, normalized.as_ref().map(|v| v.as_str()), &device_name),
+                transact(
+                    r,
+                    op,
+                    normalized.as_ref().map(|v| v.as_str()),
+                    &device_name,
+                    contact_email.as_deref(),
+                ),
             )
             .await
             .unwrap_or(Err("service_unavailable"));
@@ -487,6 +547,25 @@ impl Service {
 mod tests {
     use super::*;
     #[test]
+    fn optional_contact_email_is_bounded_and_not_an_ownership_claim() {
+        assert!(valid_contact_email("person+kelios@example.com"));
+        for email in [
+            "",
+            "no-at",
+            "a@.",
+            "a@x",
+            "a b@example.com",
+            "a\n@example.com",
+            "a@b@c.com",
+        ] {
+            assert!(!valid_contact_email(email));
+        }
+        assert!(!valid_contact_email(&format!(
+            "{}@example.com",
+            "a".repeat(255)
+        )));
+    }
+    #[test]
     fn clock_rollback_is_detected_without_extending_grace() {
         assert!(clock_rollback(1000, 1201));
         assert!(!clock_rollback(1000, 1100));
@@ -500,6 +579,7 @@ mod tests {
             receipt: None,
             trusted_time: 1,
             terminal: None,
+            contact_email: None,
         };
         assert_eq!(public(&key(&c).unwrap()), public(&key(&c).unwrap()));
         let invalid = Cache {
@@ -508,6 +588,7 @@ mod tests {
             receipt: None,
             trusted_time: 1,
             terminal: None,
+            contact_email: None,
         };
         assert!(key(&invalid).is_err());
     }

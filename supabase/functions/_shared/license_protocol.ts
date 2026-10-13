@@ -21,6 +21,7 @@ export async function payloadHash(operation: Operation, body: Record<string, unk
   const payload = operation === "activate"
     ? [1, body.request_id, body.device_public_key, await digest(String(body.license_key).toUpperCase()), body.device_name]
     : [1, body.request_id, body.device_public_key, body.activation_id];
+  if (operation === "activate" && Object.hasOwn(body, "contact_email")) payload.push("contact_email", body.contact_email);
   return digest(JSON.stringify(payload));
 }
 export function proofMessage(operation: Operation, challenge: { challenge_id: string; nonce: string },

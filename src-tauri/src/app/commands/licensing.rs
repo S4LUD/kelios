@@ -36,6 +36,7 @@ async fn update_license(
     operation: String,
     license_key: Option<String>,
     device_name: Option<String>,
+    contact_email: Option<String>,
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
 ) -> OpResult<licensing::Snapshot> {
@@ -51,11 +52,12 @@ async fn update_license(
     };
     let service = app.state::<licensing::Service>();
     match service
-        .run(
+        .run_with_contact(
             target,
             &operation,
             license_key,
             device_name.unwrap_or_else(|| "Windows PC".into()),
+            if operation == "activate" { contact_email } else { None },
         )
         .await
     {

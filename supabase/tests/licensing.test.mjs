@@ -45,6 +45,44 @@ async function fixtureLicense(db, kind = 'monthly', status = 'active', expires =
 }
 function claims(receipt) { return JSON.parse(new TextDecoder().decode(decode64(receipt.split('.')[1]))); }
 
+test('optional contact email preserves key-only activation and is never an ownership claim', async () => {
+  const db = await database();
+  try {
+    const signer = await signerFromSeed(base64url(crypto.getRandomValues(new Uint8Array(32))));
+    const handler = licensingHandler(backend(db,signer));
+    const license = await fixtureLicense(db);
+    const first = await device(), second = await device();
+    const original = {license_key:license.raw,device_name:'Contact test',contact_email:'person+kelios@example.com'};
+    const request = await signedRequest(handler,'activate',first,original);
+    const response = await call(handler,'activate',request);
+    assert.equal(response.status,200);
+    assert.equal(response.body.contact_email,original.contact_email);
+    assert.equal(Object.hasOwn(claims(response.body.receipt),'contact_email'),false);
+    assert.equal((await db.query('select status from licensing.licenses where id=$1',[license.id])).rows[0].status,'active');
+    const tampered = await signedRequest(handler,'activate',first,original);
+    tampered.contact_email='attacker@example.com';
+    assert.equal((await call(handler,'activate',tampered)).status,401);
+    for (const contact_email of ['', 'not-email', 'a@.', 'a\n@example.com', null, 'a'.repeat(255)+'@example.com']) {
+      const invalid = await signedRequest(handler,'activate',first,{...original,contact_email});
+      assert.equal((await call(handler,'activate',invalid)).status,400);
+    }
+    const legacy = await signedRequest(handler,'activate',second,{license_key:license.raw,device_name:'Legacy test'});
+    const oldClient = await call(handler,'activate',legacy);
+    assert.equal(oldClient.status,200);
+    assert.equal(oldClient.body.contact_email,null);
+    const refresh = await signedRequest(handler,'refresh',first,{activation_id:claims(response.body.receipt).activation_id});
+    assert.equal((await call(handler,'refresh',refresh)).body.contact_email,original.contact_email);
+    const retry = await signedRequest(handler,'activate',first,{...original,contact_email:'different@example.com'});
+    assert.equal((await call(handler,'activate',retry)).body.contact_email,original.contact_email);
+    for (const role of ['anon','authenticated']) {
+      await db.exec(`set role ${role}`);
+      await assert.rejects(db.query('select contact_email from licensing.activations'),/permission denied/);
+      await assert.rejects(db.query("select licensing.device_backend('rate','{}')"),/permission denied/);
+      await db.exec('reset role');
+    }
+  } finally { await db.close(); }
+});
+
 test('OpenAPI is valid and no customer operation accepts plan/expiry/entitlements', async () => {
   const spec = await SwaggerParser.validate(new URL('../../docs/licensing.openapi.yaml',import.meta.url).pathname.slice(process.platform==='win32'?1:0));
   assert.equal(spec.openapi, '3.1.0');
@@ -228,6 +266,61 @@ test('admin password-session/grants, issuance retries, renewal, revocation and k
     await db.query('delete from auth.sessions where id=$1',[session]);
     assert.equal((await invoke({operation:'list'})).body.code,'admin_required');
   } finally {await db.close();}
+});
+
+test('device restore is authorized, audited, retry-safe and requires fresh bounded activation', async()=>{
+  const db=await database();const owner=crypto.randomUUID(),session=crypto.randomUUID();
+  let jwt={sub:owner,role:'authenticated',session_id:session};
+  await db.query('insert into auth.users(id) values($1)',[owner]);
+  await db.query('insert into auth.sessions(id,user_id) values($1,$2)',[session,owner]);
+  await db.query('insert into licensing.admins(user_id) values($1)',[owner]);
+  const handler=adminHandler({authorize:async()=>true,rpc:async(_,operation,args)=>db.transaction(async tx=>{
+    await tx.query("select set_config('request.jwt.claims',$1,true)",[JSON.stringify(jwt)]);
+    await tx.exec('set local role authenticated');
+    return (await tx.query('select public.kelios_license_admin($1,$2::jsonb) as result',[operation,JSON.stringify(args)])).rows[0].result;
+  })});
+  const invoke=async(body)=>{
+    const response=await handler(new Request('https://test.invalid/functions/v1/kelios-license-admin/v1/operations',{
+      method:'POST',headers:{authorization:'Bearer '+'a'.repeat(30),'content-type':'application/json'},body:JSON.stringify(body)}));
+    return {status:response.status,body:await response.json()};
+  };
+  const change=(operation,id,request_id=crypto.randomUUID())=>invoke({operation,id,request_id});
+  try{
+    const license=await fixtureLicense(db);
+    const customer=licensingHandler(backend(db,await signerFromSeed(base64url(crypto.getRandomValues(new Uint8Array(32))))));
+    const dev=await device();
+    const activate=async(d)=>call(customer,'activate',await signedRequest(customer,'activate',d,{license_key:license.raw,device_name:'Restore fixture'}));
+    const activated=await activate(dev);assert.equal(activated.status,200);
+    const id=claims(activated.body.receipt).activation_id;
+    const status=async()=>(await db.query('select status from licensing.activations where id=$1',[id])).rows[0].status;
+    assert.equal((await change('restore_device',id)).body.code,'device_not_revoked');
+    const revoked=crypto.randomUUID();assert.equal((await change('revoke_device',id,revoked)).status,200);
+    assert.equal((await change('restore_device',id,revoked)).body.code,'idempotency_conflict');
+    await db.query('update licensing.admins set active=false where user_id=$1',[owner]);
+    assert.equal((await change('restore_device',id)).body.code,'admin_required');
+    await db.query('update licensing.admins set active=true where user_id=$1',[owner]);
+    const restoration={operation:'restore_device',id,request_id:crypto.randomUUID()};
+    assert.equal((await invoke(restoration)).status,200);assert.equal(await status(),'deactivated');
+    assert.equal((await invoke(restoration)).body.duplicate,true);
+    assert.equal((await db.query("select count(*)::int as n from licensing.audit_events where activation_id=$1 and action='admin_restore_device'",[id])).rows[0].n,1);
+    assert.equal((await call(customer,'refresh',await signedRequest(customer,'refresh',dev,{activation_id:id}))).body.code,'activation_revoked');
+    const second=await device(),third=await device();
+    assert.equal((await activate(second)).status,200);assert.equal((await activate(third)).status,200);
+    assert.equal((await activate(dev)).body.code,'device_limit_reached');
+    const seat=(await db.query("select id from licensing.activations where license_id=$1 and status='active' limit 1",[license.id])).rows[0].id;
+    assert.equal((await change('revoke_device',seat)).status,200);
+    assert.equal((await activate(dev)).status,200);assert.equal(await status(),'active');
+    assert.equal((await change('revoke_device',id)).status,200);
+    assert.equal((await invoke(restoration)).body.duplicate,true);assert.equal(await status(),'revoked');
+    await db.query("update licensing.licenses set status='revoked' where id=$1",[license.id]);
+    assert.equal((await change('restore_device',id)).body.code,'license_unavailable');assert.equal(await status(),'revoked');
+    await db.query("update licensing.licenses set status='active',created_at=now()-interval '2 days',expires_at=now()-interval '1 day' where id=$1",[license.id]);
+    assert.equal((await change('restore_device',id)).body.code,'license_unavailable');
+    assert.equal((await change('restore_device',crypto.randomUUID())).status,404);
+    assert.equal((await invoke({...restoration,request_id:crypto.randomUUID(),status:'active'})).status,400);
+    await db.query('delete from auth.sessions where id=$1',[session]);
+    assert.equal((await change('restore_device',id)).body.code,'admin_required');
+  }finally{await db.close();}
 });
 
 test('admin origin, authentication and malformed body failures never disclose secrets', async()=>{

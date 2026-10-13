@@ -498,8 +498,9 @@ button.license-primary:hover:not(:disabled) { background: var(--accent); color: 
 .license-secondary:hover:not(:disabled) { color: var(--text); background: var(--surface-raised); }
 .license-secondary:disabled { opacity: .45; cursor: default; }
 .license-detail { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding-bottom: 10px; font-size: 12px; color: var(--text-soft); }
-.license-detail strong { color: var(--text); font-weight: 500; text-align: right; }
+.license-detail strong { color: var(--text); font-weight: 500; text-align: right; min-width: 0; max-width: 70%; overflow-wrap: anywhere; }
 .license-help { color: var(--text-soft); font-size: 11px; margin: 10px 0 0; }
+.license-email-note { color: var(--text-soft); font-size: 11px; line-height: 1.5; margin: 0; }
 .license-dialog { width: min(400px, calc(100vw - 32px)); max-height: calc(100dvh - 40px); margin: auto; padding: 20px; border: 1px solid var(--line-strong); border-radius: 16px; color: var(--text); background: var(--surface-raised); box-shadow: 0 18px 60px rgba(0,0,0,.3); overflow: auto; }
 .license-dialog::backdrop { background: rgba(5,8,16,.55); }
 .license-dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }

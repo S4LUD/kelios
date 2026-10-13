@@ -69,11 +69,12 @@ export function licensingHandler(backend: Backend): (req: Request) => Promise<Re
         string(body, "payload_hash", hash);
       } else {
         const activation = route === "/v1/activate";
-        validate(body, [...common, "challenge_id", "signature", ...(activation ? ["license_key", "device_name"] : ["activation_id"])]);
+        validate(body, [...common, "challenge_id", "signature", ...(activation ? ["license_key", "device_name", ...(Object.hasOwn(body,"contact_email") ? ["contact_email"] : [])] : ["activation_id"])]);
         string(body, "challenge_id", uuid); string(body, "signature", /^[A-Za-z0-9_-]{86}$/);
         if (activation) {
           string(body, "license_key", /^KEL-[a-fA-F0-9]{48}$/);
           if (typeof body.device_name !== "string" || body.device_name.length < 1 || body.device_name.length > 80 || /[\x00-\x1f\x7f]/.test(body.device_name)) throw new LicensingError("invalid_request");
+          if (Object.hasOwn(body,"contact_email") && (typeof body.contact_email !== "string" || body.contact_email.length > 254 || !/^[!-~]+$/.test(body.contact_email) || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(body.contact_email))) throw new LicensingError("invalid_request");
         } else string(body, "activation_id", uuid);
       }
       // Global and per-device limits are database-atomic; client IP headers
@@ -97,12 +98,13 @@ export function licensingHandler(backend: Backend): (req: Request) => Promise<Re
       // consume a customer's device seat and then fail to return a receipt.
       const signer = operation === "deactivate" ? null : await backend.signer();
       const args: ObjectBody = { request_id: body.request_id, device_public_key: body.device_public_key, challenge_id: body.challenge_id, payload_hash };
-      if (operation === "activate") { args.key_hash = await digest(String(body.license_key).toUpperCase()); args.device_name = body.device_name; }
+      if (operation === "activate") { args.key_hash = await digest(String(body.license_key).toUpperCase()); args.device_name = body.device_name; if (Object.hasOwn(body,"contact_email")) args.contact_email=body.contact_email; }
       else args.activation_id = body.activation_id;
       const result = await backend.rpc(operation, args);
       if (result.code) throw new LicensingError(String(result.code));
       if (operation === "deactivate") return respond(result);
-      return respond({ receipt: await signReceipt(signer!, { iss: backend.issuer, ...result }) });
+      const { contact_email, ...claims } = result;
+      return respond({ receipt: await signReceipt(signer!, { iss: backend.issuer, ...claims }), contact_email: contact_email ?? null });
     } catch (error) {
       const code = error instanceof LicensingError && messages[error.code] ? error.code : "service_unavailable";
       if (code === "rate_limited") headers["Retry-After"] = "60";

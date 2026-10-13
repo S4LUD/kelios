@@ -10,9 +10,11 @@ const fields: Record<string, string[]> = {
   create: ["request_id", "kind", "expires_at?", "duration_unit?", "duration_count?", "customer_ref"],
   renew: ["request_id", "id", "expires_at?", "duration_unit?", "duration_count?"], revoke: ["request_id", "id"],
   rotate: ["request_id", "id", "revoke_devices"], revoke_device: ["request_id", "id"],
+  restore_device: ["request_id", "id"],
 };
 const statuses: Record<string, number> = { invalid_request:400, unauthorized:401, admin_required:403,
-  lifetime_forbidden:403, not_found:404, idempotency_conflict:409, key_already_issued:409, rate_limited:429 };
+  lifetime_forbidden:403, not_found:404, idempotency_conflict:409, key_already_issued:409, rate_limited:429,
+  device_not_revoked:409, license_unavailable:409 };
 export function adminHandler(backend: AdminBackend) {
   return async (req: Request): Promise<Response> => {
     const headers: Record<string,string> = { "Content-Type":"application/json", "Cache-Control":"no-store",
@@ -74,7 +76,9 @@ export function adminHandler(backend: AdminBackend) {
         ? ("duration_unit" in body
           ? (op==="create"?["request_id","kind","duration_unit","duration_count","customer_ref"]:["request_id","id","duration_unit","duration_count"])
           : (op==="create"?["request_id","kind","expires_at","customer_ref"]:["request_id","id","expires_at"])) : schema;
-      if("request_id" in args)args.payload_hash=await digest(JSON.stringify(signedFields.map(f=>[f,body[f]])));
+      if("request_id" in args)args.payload_hash=await digest(JSON.stringify([
+        ...(op==="restore_device" ? [["operation",op]] : []),
+        ...signedFields.map(f=>[f,body[f]])]));
       if(op==="create" || op==="rotate") {raw=generateLicenseKey();args.key_hash=await digest(raw);args.key_suffix=raw.slice(-8);}
       const result=await backend.rpc(token,op,args);
       if(result.code)return fail(String(result.code));
