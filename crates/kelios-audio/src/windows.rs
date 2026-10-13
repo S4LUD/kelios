@@ -31,13 +31,13 @@ mod mixer;
 mod voice;
 mod deep_filter;
 mod offline;
-pub use offline::{process_recorded_microphone, process_microphone_sample, microphone_sample_wav};
+pub use offline::{process_recorded_microphone, process_recorded_microphone_controlled, process_microphone_sample, microphone_sample_wav};
 
 use capture::{CaptureContext, capture_with_retry};
 pub use capture::{spawn_audio_capture, spawn_microphone_capture};
 use devices::push_capped_scaled;
 pub use devices::{
-    AudioDevice, AudioSources, MicMeterHandle, list_devices, sample_input_level, spawn_mic_meter,
+    AudioDevice, AudioSources, MicMeterHandle, list_devices, try_list_devices, sample_input_level, spawn_mic_meter,
     spawn_system_meter,
 };
 #[cfg(test)]

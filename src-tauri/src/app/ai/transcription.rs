@@ -58,7 +58,7 @@ pub fn reconcile(
 ) -> Result<Value, AiError> {
     let words = value["words"]
         .as_array()
-        .filter(|w| !w.is_empty() && w.len() <= 2000)
+        .filter(|w| w.len() <= 2000)
         .ok_or(AiError::UnsupportedModel)?;
     let mut mapped = Vec::new();
     let mut previous = 0.0;
@@ -166,5 +166,10 @@ mod tests {
         config.protocol = Protocol::Anthropic;
         config.endpoint = "https://api.anthropic.com/v1/messages".into();
         assert!(matches!(endpoint(&config), Err(AiError::UnsupportedModel)));
+    }
+    #[test]
+    fn explicit_empty_word_list_is_silence_not_an_invented_caption() {
+        assert_eq!(reconcile(&json!({"words":[]}),0,1000000,1000000).unwrap()["words"],json!([]));
+        assert!(reconcile(&json!({"text":"unsupported untimed response"}),0,1000000,1000000).is_err());
     }
 }

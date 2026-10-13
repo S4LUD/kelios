@@ -488,6 +488,12 @@ fn commit_editor_operation_batch(
     app: &tauri::AppHandle,
     state: &State<AppState>,
 ) -> OpResult<EditorEditResult> {
+    let needs_pro = operations.iter().any(|operation| licensing::policy::required_editor_feature(operation).is_some());
+    let access = if needs_pro { tauri::async_runtime::block_on(native_feature_access(app)) } else { Default::default() };
+    for operation in operations {
+        let required = licensing::policy::required_editor_feature(operation);
+        if let Some(feature) = required { if let Err(e) = access.require(feature) { return OpResult::err(e); } }
+    }
     let _mutation = state.20.lock().unwrap();
     if operations.is_empty() || operations.len() > 100 {
         return OpResult::err("an editor batch must contain between 1 and 100 operations");

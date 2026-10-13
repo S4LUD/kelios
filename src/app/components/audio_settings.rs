@@ -25,6 +25,8 @@ pub(super) fn AudioSettings(
     let mut system = system;
     let system_device = system_device;
     let mut system_gain = system_gain;
+    let refresh=use_context::<audio_device_refresh::AudioDeviceRefresh>();
+    use_effect(move||{if active {refresh.request();}});
 
     rsx! {
         section {
@@ -60,6 +62,8 @@ pub(super) fn AudioSettings(
                 aria_label: "Microphone source",
                 options: audio_device_options(&mic_devices.read()),
                 selected: mic_device,
+                on_open:move |_|refresh.request(),
+                unavailable_label:"Selected microphone unavailable",
                 disabled: busy() || recording
             }
         }
@@ -174,6 +178,8 @@ pub(super) fn AudioSettings(
                 aria_label: "System audio source",
                 options: audio_device_options(&sys_devices.read()),
                 selected: system_device,
+                on_open:move |_|refresh.request(),
+                unavailable_label:"Selected output unavailable",
                 disabled: busy() || recording
             }
         }

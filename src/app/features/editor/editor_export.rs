@@ -24,6 +24,17 @@ fn set_editor_export_interaction_locked(locked: bool) {
     }
 }
 
+#[cfg(test)]
+mod license_export_wire_tests {
+    use super::*;
+    #[test]
+    fn free_export_confirmation_reaches_the_native_camel_case_argument() {
+        let value = serde_json::to_value(EditorExportArgs { quality:"standard".into(),free_compatible:true }).unwrap();
+        assert_eq!(value["freeCompatible"],true);
+        assert!(value.get("free_compatible").is_none());
+    }
+}
+
 #[component]
 pub(super) fn EditorExportControl(project_path: String) -> Element {
     let _project_path = project_path;
@@ -33,6 +44,8 @@ pub(super) fn EditorExportControl(project_path: String) -> Element {
     let mut show_completion = use_signal(|| false);
     let mut show_quality_picker = use_signal(|| false);
     let mut selected_quality = use_signal(|| String::from("high"));
+    let license = pro_ui();
+    let mut free_compatible = use_signal(|| false);
     let mut export_starting = use_signal(|| false);
     use_future(move || async move {
         loop {
@@ -67,7 +80,11 @@ pub(super) fn EditorExportControl(project_path: String) -> Element {
                 button {
                     class: "app-primary-action editor-export-start",
                     disabled: export_starting(),
-                    onclick: move |_| show_quality_picker.set(true),
+                    onclick: move |_| { if !license.access().high_export { selected_quality.set("standard".into()); } free_compatible.set(false); show_quality_picker.set(true);
+                        spawn(async move{if let Ok(Some(quality))=automatic_captions::caption_call::<Option<String>>("get_brand_export_quality",serde_json::json!({})).await {
+                            if show_quality_picker.try_read().ok().is_some_and(|open|*open) && match quality.as_str(){"high"=>license.access().high_export,"original"=>license.access().source_export,_=>true}{selected_quality.set(quality);}
+                        }});
+                    },
                     "Export"
                 }
             }
@@ -85,7 +102,7 @@ pub(super) fn EditorExportControl(project_path: String) -> Element {
                         h2 { id: "editor-export-quality-title", "Choose export quality" }
                         p {
                             id: "editor-export-quality-description",
-                            "Export renders your edits into a new H.264 video. Bitrate and file size may differ from the recording. Canvas adds space around the selected video resolution, so final dimensions may be larger."
+                            {if license.access().high_export { "Export renders your edits into a new H.264 video. Canvas can add space around the selected video resolution." } else { "Free exports fit within 1280×720, or 720×1280 for portrait, including canvas padding. Original recordings stay unchanged." }}
                         }
                     }
                     div { class: "editor-export-quality-options", role: "group", aria_label: "Export quality",
@@ -102,11 +119,11 @@ pub(super) fn EditorExportControl(project_path: String) -> Element {
                         button {
                             class: if selected_quality() == "high" { "editor-export-quality-option selected" } else { "editor-export-quality-option" },
                             aria_pressed: selected_quality() == "high",
-                            onclick: move |_| selected_quality.set(String::from("high")),
+                            onclick: move |_| { if license.access().high_export { selected_quality.set("high".into()); } else { request_pro("High-quality export requires Pro. Standard export up to 720p remains available for Free."); } },
                             span { class: "editor-export-quality-copy",
                                 span { class: "editor-export-quality-title-row",
                                     strong { "High" }
-                                    em { "Recommended" }
+                                    em { "Pro" }
                                 }
                                 small { "Video up to 1080p · Crisp, balanced output" }
                             }
@@ -115,19 +132,26 @@ pub(super) fn EditorExportControl(project_path: String) -> Element {
                         button {
                             class: if selected_quality() == "original" { "editor-export-quality-option selected" } else { "editor-export-quality-option" },
                             aria_pressed: selected_quality() == "original",
-                            onclick: move |_| selected_quality.set(String::from("original")),
+                            onclick: move |_| { if license.access().source_export { selected_quality.set("original".into()); } else { request_pro("Source-resolution export requires Pro."); } },
                             span { class: "editor-export-quality-copy",
-                                strong { "Source resolution" }
+                                strong { "Source resolution · Pro" }
                                 small { "No downscaling · Lossless video copy when possible" }
                             }
                             span { class: "editor-export-quality-check", aria_hidden: "true" }
                         }
                     }
                     div { class: "editor-export-modal-actions editor-export-quality-actions",
+                        if !error.read().is_empty() { p { class: "free-export-error", role: "alert", "{error}" } }
+                        if !license.access().smart_zoom || !license.access().advanced_camera || !license.access().advanced_cursor {
+                            label { class: "free-export-choice",
+                                input { r#type: "checkbox", checked: free_compatible(), disabled: export_starting(), onchange: move |event| free_compatible.set(event.checked()) }
+                                span { "Free-compatible export: no Smart Zoom, default cursor and camera shape. Saved edits stay unchanged." }
+                            }
+                        }
                         button {
                             class: "secondary",
                             disabled: export_starting(),
-                            onclick: move |_| show_quality_picker.set(false),
+                            onclick: move |_| { error.set(String::new()); show_quality_picker.set(false); },
                             "Cancel"
                         }
                         button {
@@ -139,6 +163,7 @@ pub(super) fn EditorExportControl(project_path: String) -> Element {
                                 dismissed_failure.set(String::new());
                                 let Ok(args) = serde_wasm_bindgen::to_value(&EditorExportArgs {
                                     quality: selected_quality(),
+                                    free_compatible: free_compatible(),
                                 }) else {
                                     export_starting.set(false);
                                     error.set(String::from("Could not prepare export settings."));
@@ -148,9 +173,9 @@ pub(super) fn EditorExportControl(project_path: String) -> Element {
                                     invoke("start_editor_export", args).await,
                                 );
                                 export_starting.set(false);
-                                show_quality_picker.set(false);
                                 match response {
                                     Ok(EditorExportResp { ok: true, data: Some(next), .. }) => {
+                                        show_quality_picker.set(false);
                                         set_editor_export_interaction_locked(next.state == "running");
                                         show_completion.set(next.state == "running");
                                         status.set(next);
@@ -243,7 +268,7 @@ pub(super) fn EditorExportControl(project_path: String) -> Element {
         }
         if (current.state == "failed"
             && current.destination.as_deref().unwrap_or_default() != dismissed_failure())
-            || !error.read().is_empty()
+            || (!show_quality_picker() && !error.read().is_empty())
         {
             super::editor_window::AlertModal {
                 title: String::from("Export failed"),

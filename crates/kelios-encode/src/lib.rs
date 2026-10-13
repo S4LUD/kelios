@@ -23,6 +23,8 @@ use tracing::{info, warn};
 use kelios_project::{AudioWaveform, DEFAULT_WAVEFORM_POINTS_PER_SECOND, WaveformPeak};
 
 mod editor_analysis;
+mod creator_audio;
+pub use creator_audio::decode_creator_audio;
 pub use editor_analysis::extract_analysis_audio_wav;
 mod editor_annotation_export;
 mod editor_caption_export;

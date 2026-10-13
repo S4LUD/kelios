@@ -174,18 +174,13 @@ pub(super) fn CameraControlsMenu() -> Element {
 
 pub(super) fn MicrophoneControlsMenu() -> Element {
     let status = use_signal(StatusInfo::default);
-    let mut devices = use_signal(Vec::<AudioDevice>::new);
+    let devices = use_signal(Vec::<AudioDevice>::new);
+    let outputs = use_signal(Vec::<AudioDevice>::new);
+    let _refresh=audio_device_refresh::use_audio_device_refresh(devices,outputs);
     let busy = use_signal(|| false);
     use_future(move || poll_recording_status(status));
-    use_future(move || async move {
-        if let Ok(response) = serde_wasm_bindgen::from_value::<AudioDeviceLists>(
-            invoke("list_audio_devices", JsValue::UNDEFINED).await,
-        ) {
-            devices.set(response.inputs);
-        }
-    });
     use_effect(move || {
-        let _device_count = devices.read().len();
+        let _devices = devices.read().clone();
         spawn(fit_recording_menu_to_content());
     });
     let current = status.read().clone();

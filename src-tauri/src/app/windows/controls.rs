@@ -225,6 +225,13 @@ async fn set_recording_camera_enabled(
     enabled: bool,
     app: tauri::AppHandle,
 ) -> OpResult<()> {
+    if enabled {
+        let access = recording_feature_access(&app).await;
+        let state = app.state::<AppState>();
+        if state.3.lock().unwrap().shape != CameraShape::Circle || !matches!(&state.6.read().unwrap().background, kelios_cam::BackgroundEffect::None) {
+            if let Err(e) = access.require(licensing::policy::Feature::AdvancedCamera) { return OpResult::err(e); }
+        }
+    }
     match tauri::async_runtime::spawn_blocking(move || {
         let state: State<AppState> = app.state();
         if !enabled {
@@ -340,6 +347,12 @@ async fn set_recording_camera_device(
     device: Option<String>,
     app: tauri::AppHandle,
 ) -> OpResult<()> {
+    let access = recording_feature_access(&app).await;
+    { let state = app.state::<AppState>();
+      if state.3.lock().unwrap().shape != CameraShape::Circle || !matches!(&state.6.read().unwrap().background, kelios_cam::BackgroundEffect::None) {
+        if let Err(e) = access.require(licensing::policy::Feature::AdvancedCamera) { return OpResult::err(e); }
+      }
+    }
     let generation = {
         let state: State<AppState> = app.state();
         if state.0.lock().unwrap().is_none() {
@@ -429,7 +442,11 @@ fn runtime_camera_config(
 }
 
 #[tauri::command]
-fn set_recording_zoom(scale: f32, state: State<AppState>) -> OpResult<()> {
+async fn set_recording_zoom(scale: f32, app: tauri::AppHandle) -> OpResult<()> {
+    if scale > 1.0 {
+        if let Err(e) = recording_feature_access(&app).await.require(licensing::policy::Feature::SmartZoom) { return OpResult::err(e); }
+    }
+    let state = app.state::<AppState>();
     let guard = state.0.lock().unwrap();
     match guard.as_ref() {
         Some(handle) if handle.set_zoom(scale) => OpResult::ok(()),

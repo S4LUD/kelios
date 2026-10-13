@@ -128,6 +128,7 @@ async fn begin_ai_editor_request(
     if !editor_proposal_caller_allowed(&window) {
         return OpResult::err("trusted Windows editor required");
     }
+    if let Err(e) = native_feature_access(&app).await.require(licensing::policy::Feature::AiEditing) { return OpResult::err(e); }
     if !send_project_structure {
         return OpResult::err("Approve sending this instruction and project structure first.");
     }

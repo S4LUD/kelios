@@ -489,6 +489,7 @@ pub(super) fn AiEditorChat(
         });
     });
     let send = use_callback(move |()| {
+        if !pro_ui().access().ai_editing { request_pro("AI-assisted editing requires Pro and your own provider key. Basic editing remains Free."); return; }
         if running()
             || applying()
             || switching_model()

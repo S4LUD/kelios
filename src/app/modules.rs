@@ -1,6 +1,8 @@
 // Reusable application chrome and settings controls.
 #[path = "components/audio_settings.rs"]
 mod audio_settings;
+#[path = "components/audio_device_refresh.rs"]
+mod audio_device_refresh;
 #[path = "components/microphone_test.rs"]
 mod microphone_test;
 #[path = "components/brand_logo.rs"]
@@ -19,6 +21,9 @@ mod settings_slider;
 mod dev_recording_settings;
 #[path = "components/license_settings.rs"]
 mod license_settings;
+#[path = "components/pro_features.rs"]
+mod pro_features;
+use pro_features::{pro_ui, request_pro, ProFeatures};
 #[path = "components/feedback_settings.rs"]
 mod feedback_settings;
 #[path = "components/invisible_notes.rs"]
@@ -61,6 +66,16 @@ mod editor_timeline_support;
 mod editor_timeline_tracks;
 #[path = "features/editor/editor_tools_panel.rs"]
 mod editor_tools_panel;
+#[path = "features/editor/automatic_captions.rs"]
+mod automatic_captions;
+#[path = "features/editor/creator_tools.rs"]
+mod creator_tools;
+#[path = "features/editor/batch_export.rs"]
+mod batch_export;
+#[path = "features/editor/voice_enhancement.rs"]
+mod voice_enhancement;
+#[path = "components/microphone_sample_player.rs"]
+mod creator_audio_player;
 #[path = "features/editor/editor_video_slot.rs"]
 mod editor_video_slot;
 #[path = "features/editor/preview_canvas.rs"]

@@ -51,8 +51,16 @@ fn list_capture_targets() -> Vec<CaptureTargetInfo> {
 }
 
 #[tauri::command]
-fn list_audio_devices() -> AudioDeviceLists {
-    let (outputs, inputs) = kelios_engine::list_devices();
+async fn list_audio_devices() -> OpResult<AudioDeviceLists> {
+    tauri::async_runtime::spawn_blocking(|| {
+    #[cfg(target_os="windows")]
+    let devices = kelios_audio::try_list_devices();
+    #[cfg(not(target_os="windows"))]
+    let devices: Result<_,String> = Ok(kelios_engine::list_devices());
+    let (outputs, inputs) = match devices {
+        Ok(devices)=>devices,
+        Err(_)=>return OpResult::err("Audio devices could not be refreshed. The last available list was kept."),
+    };
     let map = |ds: Vec<kelios_engine::AudioDevice>| {
         ds.into_iter()
             .map(|d| AudioDeviceInfo {
@@ -61,10 +69,11 @@ fn list_audio_devices() -> AudioDeviceLists {
             })
             .collect()
     };
-    AudioDeviceLists {
+    OpResult::ok(AudioDeviceLists {
         outputs: map(outputs),
         inputs: map(inputs),
-    }
+    })
+    }).await.unwrap_or_else(|_|OpResult::err("Audio device refresh is temporarily unavailable."))
 }
 
 #[derive(Serialize, Clone)]

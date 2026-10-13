@@ -375,12 +375,16 @@ fn get_bubble_appearance(state: State<AppState>) -> BubbleAppearance {
 }
 
 #[tauri::command]
-fn set_camera_bubble_appearance(
+async fn set_camera_bubble_appearance(
     shape: CameraShape,
     size_index: usize,
     app: tauri::AppHandle,
-    state: State<AppState>,
 ) -> OpResult<BubbleAppearance> {
+    let access = native_feature_access(&app).await;
+    let state = app.state::<AppState>();
+    if shape != CameraShape::Circle && state.3.lock().unwrap().shape != shape {
+        if let Err(e) = access.require(licensing::policy::Feature::AdvancedCamera) { return OpResult::err(e); }
+    }
     let Some(window) = app.get_webview_window("cam-bubble") else {
         return OpResult::err("camera bubble window is unavailable");
     };

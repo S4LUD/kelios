@@ -236,11 +236,21 @@ fn get_preferences(app: tauri::AppHandle, state: State<AppState>) -> OpResult<Ap
 }
 
 #[tauri::command]
-fn save_preferences(
+async fn save_preferences(
     preferences: AppPreferences,
     app: tauri::AppHandle,
-    state: State<AppState>,
 ) -> OpResult<AppPreferences> {
+    let access = native_feature_access(&app).await;
+    let state = app.state::<AppState>();
+    let previous = state.15.lock().unwrap().clone();
+    if preferences.cursor_size_percent != previous.cursor_size_percent && preferences.cursor_size_percent != kelios_project::default_cursor_size_percent() {
+        if let Err(e) = access.require(licensing::policy::Feature::AdvancedCursor) { return OpResult::err(e); }
+    }
+    if (preferences.camera_shape != previous.camera_shape && preferences.camera_shape != CameraShape::Circle)
+        || (preferences.camera_background != "none" && (preferences.camera_background != previous.camera_background
+            || preferences.camera_background_path != previous.camera_background_path || preferences.camera_background_color != previous.camera_background_color)) {
+        if let Err(e) = access.require(licensing::policy::Feature::AdvancedCamera) { return OpResult::err(e); }
+    }
     let preferences = match validate_preferences(preferences) {
         Ok(preferences) => preferences,
         Err(error) => return OpResult::err(error),

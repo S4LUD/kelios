@@ -35,6 +35,7 @@ pub(super) fn ProjectsScreen(
                 }
                 h1 { "Projects" }
                 ProjectSelectionControls { recordings, selected, selecting, busy, loading, error, disabled: recording_active }
+                batch_export::BatchExport {paths:selected.read().iter().cloned().collect::<Vec<_>>(),disabled:recording_active}
                 button {
                     aria_label: "Refresh projects", title: "Refresh projects",
                     disabled: busy() || loading(),

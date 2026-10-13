@@ -1,5 +1,8 @@
 mod receipt;
 mod store;
+pub mod policy;
+#[cfg(test)]
+mod qualification;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use ed25519_dalek::{Signer, SigningKey};
 use serde::{Deserialize, Serialize};
@@ -12,6 +15,26 @@ use zeroize::{Zeroize, Zeroizing};
 #[derive(Default)]
 pub struct Service {
     inner: Mutex<Option<Runtime>>,
+    // A verified authorization view remains readable during network refresh.
+    // It contains no key/token and rechecks expiry and clock rollback locally.
+    authorization: std::sync::Mutex<Option<AuthorizationView>>,
+}
+struct AuthorizationView {
+    features: policy::FeatureAccess,
+    deadline: u64,
+    trusted_time: u64,
+    anchor: Instant,
+}
+impl AuthorizationView {
+    fn from_runtime(runtime: &Runtime) -> Self {
+        let checked = snapshot(runtime);
+        Self { features: checked.features, deadline: checked.offline_until.unwrap_or(0),
+            trusted_time: unix().max(runtime.cache.trusted_time.saturating_add(runtime.anchor.elapsed().as_secs())), anchor: Instant::now() }
+    }
+    fn access_at(&self, wall: u64, elapsed: u64) -> policy::FeatureAccess {
+        if clock_rollback(wall,self.trusted_time) || wall.max(self.trusted_time.saturating_add(elapsed)) >= self.deadline { return Default::default(); }
+        self.features
+    }
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,6 +64,7 @@ struct Runtime {
 }
 #[derive(Serialize)]
 pub struct Snapshot {
+    pub features: policy::FeatureAccess,
     pub state: LicenseState,
     pub kind: Option<String>,
     pub expires_at: Option<u64>,
@@ -161,14 +185,25 @@ fn clock_rollback(wall: u64, trusted: u64) -> bool {
     wall.saturating_add(120) < trusted
 }
 fn snapshot(r: &Runtime) -> Snapshot {
+    snapshot_with_clock(r, unix(), r.anchor.elapsed().as_secs(), receipt::verify)
+}
+// Production always supplies the pinned verifier above. Explicit clock inputs
+// let qualification simulate suspension and rollback without changing the OS.
+fn snapshot_with_clock(
+    r: &Runtime,
+    wall: u64,
+    elapsed: u64,
+    verify: impl FnOnce(&str, &str) -> Result<receipt::Claims, &'static str>,
+) -> Snapshot {
     let mut s = Snapshot {
+        features: policy::FeatureAccess::default(),
         state: "unactivated".into(),
         kind: None,
         expires_at: None,
         offline_until: None,
         device_name: "This Windows installation".into(),
         message:
-            "Activate your Kelios license here. Features are not restricted during this rollout."
+            "Free plan. Activate Pro for advanced exports, Smart Zoom export, AI editing and styling."
                 .into(),
         contact_email: r.cache.contact_email.clone(),
     };
@@ -179,7 +214,7 @@ fn snapshot(r: &Runtime) -> Snapshot {
     let Some(token) = &r.cache.receipt else {
         return s;
     };
-    let checked = key(&r.cache).and_then(|k| receipt::verify(token, &public(&k)));
+    let checked = key(&r.cache).and_then(|k| verify(token, &public(&k)));
     let c = match checked {
         Ok(c) => c,
         Err(code) => {
@@ -188,18 +223,18 @@ fn snapshot(r: &Runtime) -> Snapshot {
             return s;
         }
     };
-    s.kind = Some(c.kind);
+    s.kind = Some(c.kind.clone());
     s.expires_at = c.license_expires_at;
     s.offline_until = Some(c.exp);
     if r.cache.terminal.is_some() {
         return s;
     }
-    let now = unix().max(
+    let now = wall.max(
         r.cache
             .trusted_time
-            .saturating_add(r.anchor.elapsed().as_secs()),
+            .saturating_add(elapsed),
     );
-    if clock_rollback(unix(), r.cache.trusted_time) {
+    if clock_rollback(wall, r.cache.trusted_time) {
         s.state = "needs_online_check".into();
         s.message = "Your computer clock changed. Correct it and check your license online.".into();
     } else if now >= c.exp {
@@ -223,6 +258,10 @@ fn snapshot(r: &Runtime) -> Snapshot {
             "License verified locally. We’ll refresh it when due."
         }
         .into();
+    }
+    s.features = policy::FeatureAccess::verified(s.state, &c);
+    if matches!(s.state,LicenseState::ActiveOnline|LicenseState::ActiveOffline) && c.entitlements.is_empty() {
+        s.message = "This receipt has no Pro grants. Connect and check your license to load its approved features.".into();
     }
     s
 }
@@ -403,6 +442,19 @@ async fn transact(
     Ok(())
 }
 impl Service {
+    /// Local verification only. Background refresh remains separate from the
+    /// decision to start work; a valid offline receipt does not need a network.
+    pub async fn feature_access(&self, target: String) -> Result<policy::FeatureAccess, &'static str> {
+        if let Some(view) = self.authorization.lock().unwrap().as_ref() {
+            return Ok(view.access_at(unix(),view.anchor.elapsed().as_secs()));
+        }
+        let mut locked = self.inner.lock().await;
+        if locked.is_none() { *locked = Some(load(target)?); }
+        let view = AuthorizationView::from_runtime(locked.as_ref().ok_or("secure_store")?);
+        let access = view.access_at(unix(),0);
+        *self.authorization.lock().unwrap() = Some(view);
+        Ok(access)
+    }
     pub async fn feedback_envelope(
         &self,
         target: String,
@@ -463,6 +515,7 @@ impl Service {
             *locked = Some(load(target)?);
         }
         let r = locked.as_mut().ok_or("secure_store")?;
+        *self.authorization.lock().unwrap() = Some(AuthorizationView::from_runtime(r));
         let raw = raw.map(Zeroizing::new);
         if operation == "activate" {
             let raw = raw.as_ref().ok_or("invalid_request")?;
@@ -482,7 +535,7 @@ impl Service {
                 due = key(&r.cache)
                     .and_then(|k| receipt::verify(token, &public(&k)))
                     .map_or(true, |c| {
-                        unix() >= c.refresh_after || clock_rollback(unix(), r.cache.trusted_time)
+                        c.entitlements.is_empty() || unix() >= c.refresh_after || clock_rollback(unix(), r.cache.trusted_time)
                     });
                 if r.attempt
                     .is_some_and(|t| t.elapsed() < Duration::from_secs(300))
@@ -520,9 +573,14 @@ impl Service {
                     )
                 {
                     r.cache.terminal = Some(code.into());
+                    // Invalidate paid access even if secure-store persistence
+                    // fails. An earlier cached online grant must not survive a
+                    // server-confirmed revocation in this running process.
+                    *self.authorization.lock().unwrap() = Some(AuthorizationView::from_runtime(r));
                     save(r)?;
                 }
                 if operation != "status" {
+                    *self.authorization.lock().unwrap() = Some(AuthorizationView::from_runtime(r));
                     return Err(code);
                 }
             }
@@ -540,12 +598,32 @@ impl Service {
             r.anchor = Instant::now();
             save(r)?;
         }
+        *self.authorization.lock().unwrap() = Some(AuthorizationView::from_runtime(r));
         Ok(snapshot(r))
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn authorization_view_preserves_offline_access_without_extending_deadlines() {
+        let features = policy::FeatureAccess { ai_editing: true, ..Default::default() };
+        let view = AuthorizationView { features, deadline: 1300, trusted_time: 1000, anchor: Instant::now() };
+        assert_eq!(view.access_at(1100,100),features);
+        assert_eq!(view.access_at(1000,299),features);
+        assert_eq!(view.access_at(1000,300),policy::FeatureAccess::default());
+        assert_eq!(view.access_at(1300,0),policy::FeatureAccess::default());
+        assert_eq!(view.access_at(879,0),policy::FeatureAccess::default());
+    }
+    #[tokio::test]
+    async fn network_refresh_cannot_block_a_verified_feature_decision() {
+        let service = Service::default();
+        let features = policy::FeatureAccess { high_export:true, ..Default::default() };
+        *service.authorization.lock().unwrap() = Some(AuthorizationView { features, deadline:unix()+60, trusted_time:unix(), anchor:Instant::now() });
+        let _network_operation = service.inner.lock().await;
+        let access = tokio::time::timeout(Duration::from_millis(50),service.feature_access("not-read-during-refresh".into())).await.unwrap().unwrap();
+        assert_eq!(access,features);
+    }
     #[test]
     fn optional_contact_email_is_bounded_and_not_an_ownership_claim() {
         assert!(valid_contact_email("person+kelios@example.com"));

@@ -7,7 +7,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use image::ImageReader;
@@ -18,6 +18,9 @@ use crate::{CamFrame, CamSlot};
 
 const MODEL_WIDTH: usize = 256;
 const MODEL_HEIGHT: usize = 256;
+// Mask reuse is measured in elapsed time, never camera-frame count. Fast
+// cameras must not freeze just because they produce more than eight frames.
+const MASK_STALL_TIMEOUT: Duration = Duration::from_secs(1);
 const MODEL_BYTES: &[u8] = include_bytes!("../models/mediapipe-selfie.onnx");
 
 #[derive(Clone)]
@@ -47,9 +50,11 @@ pub type BackgroundSettings = Arc<RwLock<CameraEffects>>;
 #[derive(Clone)]
 struct PersonMask {
     alpha: Arc<[u8]>,
-    width: u32,
-    height: u32,
-    sequence: u64,
+    // Keep the actual source, not just its sequence. When inference falls
+    // behind we can present a matched frame/mask instead of exposing raw video
+    // or applying an old silhouette to a newer camera pose.
+    frame: CamFrame,
+    updated_at: Instant,
 }
 
 pub fn load_background_image(path: impl AsRef<Path>) -> Result<BackgroundImage> {
@@ -153,6 +158,9 @@ fn run_inference(
     let mut previous = Vec::<f32>::new();
     while !stop.load(Ordering::Acquire) {
         if matches!(settings.read().unwrap().background, BackgroundEffect::None) {
+            masks.lock().unwrap().take();
+            previous.clear();
+            last_sequence = 0;
             std::thread::sleep(Duration::from_millis(40));
             continue;
         }
@@ -186,6 +194,10 @@ fn run_inference(
             warn!("camera background model returned an invalid mask");
             return;
         };
+        if view.len() != MODEL_WIDTH * MODEL_HEIGHT || view.iter().any(|v| !v.is_finite()) {
+            warn!("camera background model returned an invalid mask size or value");
+            continue;
+        }
         let current = view.iter().copied();
         if previous.len() != MODEL_WIDTH * MODEL_HEIGHT {
             previous = current.map(clean_alpha).collect();
@@ -196,9 +208,8 @@ fn run_inference(
         }
         *masks.lock().unwrap() = Some(PersonMask {
             alpha: resize_mask(&previous, frame.width, frame.height).into(),
-            width: frame.width,
-            height: frame.height,
-            sequence: frame.sequence,
+            frame,
+            updated_at: Instant::now(),
         });
     }
 }
@@ -263,68 +274,177 @@ fn run_compositor(
     settings: BackgroundSettings,
     stop: Arc<AtomicBool>,
 ) {
-    let mut last_sequence = 0u64;
-    let mut cached_image_key = (0usize, 0u32, 0u32);
-    let mut cached_image = Vec::new();
+    let mut compositor = BackgroundCompositor::default();
     while !stop.load(Ordering::Acquire) {
         let frame = raw.lock().unwrap().clone();
-        let Some(frame) = frame.filter(|frame| frame.sequence != last_sequence) else {
+        let Some(frame) = frame else {
             std::thread::sleep(Duration::from_millis(4));
             continue;
         };
-        last_sequence = frame.sequence;
         let effects = settings.read().unwrap().clone();
-        let effect = effects.background;
-        if matches!(effect, BackgroundEffect::None) {
-            *output.lock().unwrap() = Some(if effects.mirror {
-                mirrored_frame(&frame)
-            } else {
-                frame
-            });
-            continue;
-        }
         let mask = masks.lock().unwrap().clone();
-        let Some(mask) = mask.filter(|mask| {
-            mask.width == frame.width
-                && mask.height == frame.height
-                && frame.sequence.saturating_sub(mask.sequence) <= 8
-        }) else {
-            *output.lock().unwrap() = Some(if effects.mirror {
-                mirrored_frame(&frame)
-            } else {
-                frame
-            });
-            continue;
+        if let Some(composed) = compositor.render(&frame, mask.as_ref(), &effects) {
+            *output.lock().unwrap() = Some(composed);
+        } else {
+            std::thread::sleep(Duration::from_millis(4));
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EffectKey {
+    None,
+    Blur,
+    Color([u8; 3]),
+    Image(usize, u32, u32),
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RenderKey {
+    source: Option<u64>,
+    mask: Option<u64>,
+    width: u32,
+    height: u32,
+    effect: EffectKey,
+    mirror: bool,
+}
+#[derive(Default)]
+struct BackgroundCompositor {
+    last: Option<RenderKey>,
+    last_good: Option<(CamFrame, PersonMask)>,
+    sequence: u64,
+    cached_image_key: (usize, u32, u32),
+    cached_image: Vec<u8>,
+}
+impl BackgroundCompositor {
+    fn render(
+        &mut self,
+        raw: &CamFrame,
+        mask: Option<&PersonMask>,
+        effects: &CameraEffects,
+    ) -> Option<CamFrame> {
+        self.render_at(raw, mask, effects, Instant::now())
+    }
+    fn render_at(
+        &mut self,
+        raw: &CamFrame,
+        mask: Option<&PersonMask>,
+        effects: &CameraEffects,
+        now: Instant,
+    ) -> Option<CamFrame> {
+        let bytes = (raw.width as usize)
+            .checked_mul(raw.height as usize)?
+            .checked_mul(4)?;
+        if raw.width == 0 || raw.height == 0 || raw.data.len() != bytes {
+            return None;
+        }
+        let effect = match &effects.background {
+            BackgroundEffect::None => EffectKey::None,
+            BackgroundEffect::Blur => EffectKey::Blur,
+            BackgroundEffect::Color(rgb) => EffectKey::Color(*rgb),
+            BackgroundEffect::Image(image) => EffectKey::Image(
+                Arc::as_ptr(&image.pixels) as *const u8 as usize,
+                image.width,
+                image.height,
+            ),
         };
-        let mut pixels = match effect {
+        let mask = mask.filter(|m| {
+            m.frame.width == raw.width
+                && m.frame.height == raw.height
+                && m.frame.data.len() == bytes
+                && m.alpha.len() == bytes / 4
+                && now
+                    .checked_duration_since(m.updated_at)
+                    .is_some_and(|age| age <= MASK_STALL_TIMEOUT)
+        });
+        let (source, mask) = if matches!(effect, EffectKey::None) {
+            self.last_good = None;
+            (Some(raw), None)
+        } else {
+            // Composite the latest camera pixels at capture cadence, reusing a
+            // recent mask between independent inference updates. Only a real
+            // stall retains the last displayed source/mask, avoiding both a
+            // raw-room flash and a jump back to the inference input frame.
+            if let Some(mask) = mask {
+                self.last_good = Some((raw.clone(), mask.clone()));
+            }
+            match self
+                .last_good
+                .as_ref()
+                .filter(|(frame, _)| frame.width == raw.width && frame.height == raw.height)
+            {
+                Some((frame, mask)) => (Some(frame), Some(mask)),
+                None => (None, None),
+            }
+        };
+        let key = RenderKey {
+            source: source.map(|f| f.sequence),
+            mask: mask.map(|m| m.frame.sequence),
+            width: raw.width,
+            height: raw.height,
+            effect,
+            mirror: effects.mirror,
+        };
+        if self.last == Some(key) {
+            return None;
+        }
+        if !matches!(effect, EffectKey::Image(..)) {
+            self.cached_image_key = (0, 0, 0);
+            self.cached_image.clear();
+        }
+        if matches!(effect, EffectKey::None) {
+            let mut frame = if effects.mirror {
+                mirrored_frame(raw)
+            } else {
+                raw.clone()
+            };
+            self.last = Some(key);
+            self.sequence = self.sequence.saturating_add(1);
+            frame.sequence = self.sequence;
+            return Some(frame);
+        }
+        // Before the first mask (or after a dimension change), show an opaque
+        // safe placeholder. Never reuse the previous raw output while waiting.
+        let mut pixels = match &effects.background {
+            BackgroundEffect::Blur if source.is_none() => [24, 25, 29, 255].repeat(bytes / 4),
             BackgroundEffect::None => unreachable!(),
             BackgroundEffect::Blur => {
+                let frame = source.unwrap();
                 let background = box_blur(&frame.data, frame.width, frame.height, 9);
-                composite(&frame, &background, &mask.alpha)
+                composite(frame, &background, &mask.unwrap().alpha)
             }
-            BackgroundEffect::Color(rgb) => composite_color(&frame, rgb, &mask.alpha),
+            BackgroundEffect::Color(rgb) => match source {
+                Some(frame) => composite_color(frame, *rgb, &mask.unwrap().alpha),
+                None => [rgb[2], rgb[1], rgb[0], 255].repeat(bytes / 4),
+            },
             BackgroundEffect::Image(image) => {
                 let key = (
                     Arc::as_ptr(&image.pixels) as *const u8 as usize,
-                    frame.width,
-                    frame.height,
+                    raw.width,
+                    raw.height,
                 );
-                if key != cached_image_key {
-                    cached_image = scale_cover(&image, frame.width, frame.height);
-                    cached_image_key = key;
+                if key != self.cached_image_key {
+                    self.cached_image = scale_cover(image, raw.width, raw.height);
+                    self.cached_image_key = key;
                 }
-                composite(&frame, &cached_image, &mask.alpha)
+                match source {
+                    Some(frame) => composite(frame, &self.cached_image, &mask.unwrap().alpha),
+                    None => self.cached_image.clone(),
+                }
             }
         };
         if effects.mirror {
-            mirror_bgra_in_place(&mut pixels, frame.width, frame.height);
+            mirror_bgra_in_place(&mut pixels, raw.width, raw.height);
         }
-        *output.lock().unwrap() = Some(CamFrame {
+        self.last = Some(key);
+        // Publication identity is independent of capture identity: effect and
+        // mirror changes must reach consumers even if the camera is paused.
+        self.sequence = self.sequence.saturating_add(1);
+        Some(CamFrame {
             data: pixels.into(),
-            width: frame.width,
-            height: frame.height,
-            sequence: frame.sequence,
-        });
+            width: raw.width,
+            height: raw.height,
+            sequence: self.sequence,
+        })
     }
 }
 
@@ -484,6 +604,243 @@ fn scale_cover(image: &BackgroundImage, dst_w: u32, dst_h: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn source(sequence: u64, bright: u8) -> CamFrame {
+        CamFrame {
+            data: vec![bright, 20, 30, 255, 40, 50, bright, 255].into(),
+            width: 2,
+            height: 1,
+            sequence,
+        }
+    }
+    fn effects() -> Vec<BackgroundEffect> {
+        vec![
+            BackgroundEffect::Blur,
+            BackgroundEffect::Color([70, 80, 90]),
+            BackgroundEffect::Image(BackgroundImage {
+                pixels: vec![100, 110, 120, 255].into(),
+                width: 1,
+                height: 1,
+            }),
+        ]
+    }
+    #[test]
+    fn all_effects_update_at_camera_cadence_between_mask_updates() {
+        for effect in effects() {
+            let now = Instant::now();
+            let mut compositor = BackgroundCompositor::default();
+            let frame = source(1, 100);
+            let mask = PersonMask {
+                frame: frame.clone(),
+                alpha: vec![0, 255].into(),
+                updated_at: now,
+            };
+            let settings = CameraEffects {
+                background: effect,
+                mirror: false,
+            };
+            let first = compositor
+                .render_at(&frame, Some(&mask), &settings, now)
+                .unwrap();
+            let mut previous = first.sequence;
+            // Simulate a fast camera far beyond the old eight-frame cutoff,
+            // while the inference worker has not finished its next mask.
+            for sequence in 2..100 {
+                let raw = source(sequence, 200);
+                let output = compositor
+                    .render_at(
+                        &raw,
+                        Some(&mask),
+                        &settings,
+                        now + Duration::from_millis(sequence * 3),
+                    )
+                    .unwrap();
+                assert_eq!(output.data[6], raw.data[6]);
+                assert_ne!(output.data[0], raw.data[0]);
+                assert!(output.sequence > previous);
+                previous = output.sequence;
+            }
+            let next_mask = PersonMask {
+                frame: source(90, 150),
+                alpha: vec![0, 255].into(),
+                updated_at: now + Duration::from_millis(350),
+            };
+            let next = compositor
+                .render_at(
+                    &source(110, 200),
+                    Some(&next_mask),
+                    &settings,
+                    now + Duration::from_millis(400),
+                )
+                .unwrap();
+            assert_eq!(next.data[6], 200);
+            assert!(next.sequence > first.sequence);
+            assert_eq!(
+                compositor
+                    .render_at(
+                        &source(200, 250),
+                        Some(&next_mask),
+                        &settings,
+                        now + Duration::from_millis(450)
+                    )
+                    .unwrap()
+                    .data[6],
+                250
+            );
+        }
+    }
+    #[test]
+    fn prolonged_stalls_hold_last_displayed_frame_and_recover_without_raw_flashes() {
+        for effect in effects() {
+            let now = Instant::now();
+            let raw = source(1, 100);
+            let mask = PersonMask {
+                frame: raw.clone(),
+                alpha: vec![0, 255].into(),
+                updated_at: now,
+            };
+            let mut compositor = BackgroundCompositor::default();
+            let mut settings = CameraEffects {
+                background: effect,
+                mirror: false,
+            };
+            compositor
+                .render_at(&raw, Some(&mask), &settings, now)
+                .unwrap();
+            let last = compositor
+                .render_at(
+                    &source(2, 200),
+                    Some(&mask),
+                    &settings,
+                    now + Duration::from_millis(900),
+                )
+                .unwrap();
+            assert!(
+                compositor
+                    .render_at(
+                        &source(3, 250),
+                        Some(&mask),
+                        &settings,
+                        now + Duration::from_millis(1100)
+                    )
+                    .is_none()
+            );
+            settings.mirror = true;
+            let held = compositor
+                .render_at(
+                    &source(4, 250),
+                    None,
+                    &settings,
+                    now + Duration::from_millis(1200),
+                )
+                .unwrap();
+            assert_eq!(&held.data[..4], &last.data[4..8]);
+            let recovered = PersonMask {
+                frame: source(4, 150),
+                alpha: vec![0, 255].into(),
+                updated_at: now + Duration::from_millis(1300),
+            };
+            settings.mirror = false;
+            let live = compositor
+                .render_at(
+                    &source(5, 220),
+                    Some(&recovered),
+                    &settings,
+                    now + Duration::from_millis(1350),
+                )
+                .unwrap();
+            assert_eq!(live.data[6], 220);
+            assert!(live.sequence > held.sequence);
+        }
+    }
+    #[test]
+    fn missing_and_invalid_masks_never_publish_raw_video_for_any_effect() {
+        let raw = source(1, 180);
+        for effect in effects() {
+            let mut compositor = BackgroundCompositor::default();
+            let settings = CameraEffects {
+                background: effect,
+                mirror: false,
+            };
+            let waiting = compositor.render(&raw, None, &settings).unwrap();
+            assert_ne!(&*waiting.data, &*raw.data);
+            let invalid = PersonMask {
+                frame: raw.clone(),
+                alpha: vec![255].into(),
+                updated_at: Instant::now(),
+            };
+            assert!(compositor.render(&raw, Some(&invalid), &settings).is_none());
+            let valid = PersonMask {
+                frame: raw.clone(),
+                alpha: vec![255; 2].into(),
+                updated_at: Instant::now(),
+            };
+            let ready = compositor.render(&raw, Some(&valid), &settings).unwrap();
+            assert_eq!(&*ready.data, &*raw.data);
+            let resized = CamFrame {
+                data: vec![200, 201, 202, 255].into(),
+                width: 1,
+                height: 1,
+                sequence: 2,
+            };
+            let waiting = compositor
+                .render(&resized, Some(&valid), &settings)
+                .unwrap();
+            assert_ne!(&*waiting.data, &*resized.data);
+        }
+    }
+    #[test]
+    fn paused_capture_still_updates_effects_mirror_and_explicit_off_with_new_identity() {
+        let raw = source(5, 150);
+        let mask = PersonMask {
+            frame: raw.clone(),
+            alpha: vec![255, 0].into(),
+            updated_at: Instant::now(),
+        };
+        let mut compositor = BackgroundCompositor::default();
+        let mut settings = CameraEffects {
+            background: BackgroundEffect::Color([1, 2, 3]),
+            mirror: false,
+        };
+        let first = compositor.render(&raw, Some(&mask), &settings).unwrap();
+        settings.background = BackgroundEffect::Color([4, 5, 6]);
+        let changed = compositor.render(&raw, Some(&mask), &settings).unwrap();
+        assert_ne!(&*first.data, &*changed.data);
+        assert!(changed.sequence > first.sequence);
+        settings.mirror = true;
+        let mirrored = compositor.render(&raw, Some(&mask), &settings).unwrap();
+        assert_eq!(&mirrored.data[..4], &changed.data[4..8]);
+        settings.background = BackgroundEffect::None;
+        settings.mirror = false;
+        let off = compositor.render(&raw, Some(&mask), &settings).unwrap();
+        assert_eq!(&*off.data, &*raw.data);
+        assert!(off.sequence > mirrored.sequence);
+    }
+    #[test]
+    fn changing_image_after_another_effect_invalidates_the_scaled_image_cache() {
+        let raw = source(1, 180);
+        let mask = PersonMask {
+            frame: raw.clone(),
+            alpha: vec![0; 2].into(),
+            updated_at: Instant::now(),
+        };
+        let mut compositor = BackgroundCompositor::default();
+        let mut settings = CameraEffects {
+            background: effects().pop().unwrap(),
+            mirror: false,
+        };
+        let first = compositor.render(&raw, Some(&mask), &settings).unwrap();
+        settings.background = BackgroundEffect::Blur;
+        compositor.render(&raw, Some(&mask), &settings).unwrap();
+        assert!(compositor.cached_image.is_empty());
+        settings.background = BackgroundEffect::Image(BackgroundImage {
+            pixels: vec![10, 11, 12, 255].into(),
+            width: 1,
+            height: 1,
+        });
+        let next = compositor.render(&raw, Some(&mask), &settings).unwrap();
+        assert_ne!(&*first.data, &*next.data);
+        assert_eq!(&next.data[..4], &[10, 11, 12, 255]);
+    }
 
     #[test]
     fn alpha_cleanup_clamps_and_smooths() {

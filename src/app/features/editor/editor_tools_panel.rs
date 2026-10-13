@@ -97,6 +97,7 @@ pub(super) fn EditorToolsPanel(
 
     rsx! {
         aside { class: "editor-tools-panel", aria_label: "Editor library",
+            creator_tools::CreatorTools {session,can_undo,can_redo,playing,playhead_seconds}
             nav { class: "editor-tools-tabs", aria_label: "Editor tools",
                 for (value, label) in EDITOR_TOOL_TABS {
                     button {
@@ -136,6 +137,7 @@ pub(super) fn EditorToolsPanel(
                         playhead_seconds,
                     }
                 } else if matches!(active_tool().as_str(), "media" | "audio") {
+                    if active_tool()=="audio" {voice_enhancement::VoiceEnhancement {session,can_undo,can_redo}}
                     EditorAssetLibrary {
                         kind: active_tool(),
                         session,
@@ -872,6 +874,7 @@ fn TranscriptEditorPanel(
     });
     rsx! {
         div { class: "editor-transcript-panel",
+            automatic_captions::AutomaticCaptions {session,can_undo,can_redo}
             div { class: "editor-transcript-toolbar",
                 div {
                     strong { "Timed transcript" }

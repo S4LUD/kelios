@@ -5,7 +5,7 @@ info:
   description: >-
     Device-proof licensing, independent of billing. Monthly/yearly are public offers;
     lifetime is issued privately by an administrator. Public clients cannot set
-    plans, expiry, device limits or entitlements. No application gates are enabled yet.
+    plans, expiry, device limits or entitlements. Native application gates require explicit signed feature grants; an empty receipt never implies Pro.
 servers:
   - url: https://wrsnaeuzbjbqbajpesrk.supabase.co/functions/v1
 paths:
@@ -160,7 +160,11 @@ components:
         device_public_key: { $ref: '#/components/schemas/PublicKey' }
         kind: { enum: [daily, monthly, yearly, lifetime] }
         plan_version: { type: integer, minimum: 1 }
-        entitlements: { type: array, uniqueItems: true, items: { type: string } }
+        entitlements:
+          type: array
+          uniqueItems: true
+          description: Explicit signed feature grants. Current Pro grants are high_export, source_export, smart_zoom, advanced_cursor, advanced_camera and ai_editing. Empty or unknown grants do not imply Pro, regardless of plan name.
+          items: { type: string }
         entitlement_revision: { type: integer, minimum: 1 }
         iat: { type: integer, minimum: 0 }
         refresh_after: { type: integer, minimum: 0 }

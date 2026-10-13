@@ -3,7 +3,7 @@
     clippy::too_many_arguments,
     reason = "Tauri command parameters define the frontend IPC contract"
 )]
-fn start_recording(
+async fn start_recording(
     format: String,
     fps: Option<String>,
     capture_target: Option<String>,
@@ -24,8 +24,18 @@ fn start_recording(
     auto_zoom_intensity: Option<String>,
     auto_zoom_motion: Option<String>,
     app: tauri::AppHandle,
-    state: State<'_, AppState>,
 ) -> OpResult<StartInfo> {
+    let access = native_feature_access(&app).await;
+    let state = app.state::<AppState>();
+    let preferences = read_preferences(&app);
+    let camera_requested = camera_device.as_ref().is_some_and(|device| !device.is_empty());
+    if preferences.cursor_size_percent != kelios_project::default_cursor_size_percent() {
+        if let Err(e) = access.require(licensing::policy::Feature::AdvancedCursor) { return OpResult::err(e); }
+    }
+    if camera_device.as_ref().is_some_and(|device| !device.is_empty())
+        && (preferences.camera_shape != CameraShape::Circle || preferences.camera_background != "none") {
+        if let Err(e) = access.require(licensing::policy::Feature::AdvancedCamera) { return OpResult::err(e); }
+    }
     stop_capture_previews_now();
     state.9.lock().unwrap().take();
     let mut guard = state.0.lock().unwrap();
@@ -134,12 +144,9 @@ fn start_recording(
     // remains capture-excluded while the engine records the shared camera feed.
     set_bubble_controls_visible(&app, &state, true);
     let external_camera = {
-        let slot = state
-            .1
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|preview| preview.slot.clone());
+        // A camera kept warm after Off is not a request to record it. This
+        // also prevents saved Pro styling from blocking camera-off Free takes.
+        let slot = if camera_requested { state.1.lock().unwrap().as_ref().map(|preview| preview.slot.clone()) } else { None };
         slot.map(|slot| {
             let bubble = state.3.lock().unwrap();
             let (pip_width, _) = bubble_dimensions(bubble.size_index, bubble.shape);
@@ -180,6 +187,10 @@ fn start_recording(
             .unwrap_or(0)
     );
     let has_external_camera = external_camera.is_some();
+    if has_external_camera && (external_camera.as_ref().is_some_and(|camera| camera.shape != kelios_engine::CameraShape::Circle)
+        || !matches!(&state.6.read().unwrap().background, kelios_cam::BackgroundEffect::None)) {
+        if let Err(e) = access.require(licensing::policy::Feature::AdvancedCamera) { return OpResult::err(e); }
+    }
     let out_dir = default_out_dir(&app);
     let config = EngineConfig {
         fps,
@@ -212,9 +223,9 @@ fn start_recording(
         // capture-excluded preview controls never appear in the recording.
         camera: None,
         external_camera,
-        // Auto-Zoom keeps the source untouched; legacy live hotkey zoom stays
-        // available when the feature is disabled.
-        toggles: if auto_zoom_enabled {
+        // Generated Smart Zoom stays previewable without changing raw media.
+        // Manual live zoom can be baked, so its hotkeys require authorization.
+        toggles: if auto_zoom_enabled || !access.smart_zoom {
             ToggleSource::None
         } else {
             ToggleSource::Hotkeys
@@ -244,6 +255,7 @@ fn start_recording(
             protection.release_on_drop = false;
             let effective_fps = handle.fps;
             *guard = Some(handle);
+            *RECORDING_FEATURE_AUTHORITY.lock().unwrap() = Some(access);
             *state.16.lock().unwrap() = Some(preview_target_bounds);
             show_annotation_overlay(
                 &app,
@@ -290,6 +302,7 @@ async fn stop_recording(app: tauri::AppHandle) -> OpResult<DoneInfo> {
         let _ = overlay.hide();
     }
     let handle = state.0.lock().unwrap().take();
+    *RECORDING_FEATURE_AUTHORITY.lock().unwrap() = None;
     let _storage = handle.as_ref().and_then(|_| finish_recording_storage());
     let result = match handle {
         Some(handle) => match tauri::async_runtime::spawn_blocking(move || handle.stop()).await {

@@ -79,7 +79,12 @@ include!("app/commands/project_recovery.rs");
 include!("app/commands/editor_mutation.rs");
 include!("app/commands/editor_import.rs");
 include!("app/commands/editor_transcript.rs");
+include!("app/commands/editor_captions.rs");
+include!("app/commands/editor_creator_tools.rs");
+include!("app/commands/editor_voice.rs");
 include!("app/commands/editor_export.rs");
+include!("app/commands/editor_batch_export.rs");
+include!("app/commands/editor_creator_tests.rs");
 include!("app/commands/workspace.rs");
 
 // Native window lifecycle and positioning.
@@ -232,6 +237,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_license_status,
+            get_license_features,
             send_feedback,
             update_license,
             start_recording,
@@ -325,6 +331,23 @@ pub fn run() {
             import_editor_assets,
             create_editor_element,
             import_editor_transcript,
+            begin_editor_captions,
+            get_editor_caption_status,
+            cancel_editor_captions,
+            apply_editor_captions,
+            list_brand_presets,
+            save_brand_preset,
+            delete_brand_preset,
+            apply_brand_preset,
+            get_brand_export_quality,
+            get_editor_cleanup,
+            cancel_editor_cleanup,
+            apply_editor_cleanup,
+            begin_editor_voice,
+            get_editor_voice_status,
+            get_editor_voice_preview,
+            cancel_editor_voice,
+            apply_editor_voice,
             get_editor_history_state,
             undo_editor_edit,
             redo_editor_edit,
@@ -332,6 +355,12 @@ pub fn run() {
             start_editor_export,
             get_editor_export_status,
             cancel_editor_export,
+            start_batch_export,
+            preview_social_versions,
+            get_batch_export_status,
+            cancel_batch_export,
+            cancel_batch_export_item,
+            retry_batch_export,
             set_main_workspace,
             complete_startup,
             minimize_main_window,

@@ -13,6 +13,23 @@ fn license_credential_target(app: &tauri::AppHandle) -> Result<String, &'static 
         sha2::Sha256::digest(path.to_string_lossy().as_bytes())
     ))
 }
+async fn native_feature_access(app: &tauri::AppHandle) -> licensing::policy::FeatureAccess {
+    let Ok(target) = license_credential_target(app) else { return Default::default(); };
+    app.state::<licensing::Service>().feature_access(target).await.unwrap_or_default()
+}
+static RECORDING_FEATURE_AUTHORITY: Mutex<Option<licensing::policy::FeatureAccess>> = Mutex::new(None);
+async fn recording_feature_access(app: &tauri::AppHandle) -> licensing::policy::FeatureAccess {
+    let authorized = {
+        let state = app.state::<AppState>();
+        if state.0.lock().unwrap().is_some() { *RECORDING_FEATURE_AUTHORITY.lock().unwrap() } else { None }
+    };
+    match authorized { Some(access) => access, None => native_feature_access(app).await }
+}
+#[tauri::command]
+async fn get_license_features(app: tauri::AppHandle, window: tauri::WebviewWindow) -> OpResult<licensing::policy::FeatureAccess> {
+    if !editor_proposal_caller_allowed(&window) { return OpResult::err("Trusted main window required."); }
+    OpResult::ok(native_feature_access(&app).await)
+}
 #[tauri::command]
 async fn get_license_status(
     app: tauri::AppHandle,

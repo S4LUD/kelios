@@ -185,6 +185,9 @@ async fn set_camera_background(
     color: Option<String>,
     app: tauri::AppHandle,
 ) -> OpResult<String> {
+    if kind != "none" {
+        if let Err(e) = native_feature_access(&app).await.require(licensing::policy::Feature::AdvancedCamera) { return OpResult::err(e); }
+    }
     match tauri::async_runtime::spawn_blocking(move || {
         let requested_path = path.filter(|value| !value.is_empty());
         let selected_path = if kind == "image" {
@@ -250,6 +253,7 @@ async fn set_camera_background(
 /// fails.
 #[tauri::command]
 async fn choose_camera_background(app: tauri::AppHandle) -> OpResult<BackgroundChoice> {
+    if let Err(e) = native_feature_access(&app).await.require(licensing::policy::Feature::AdvancedCamera) { return OpResult::err(e); }
     match tauri::async_runtime::spawn_blocking(move || {
         let Some(path) = rfd::FileDialog::new()
             .set_title("Choose camera background")

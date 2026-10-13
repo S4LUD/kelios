@@ -225,14 +225,18 @@ fn editor_analysis_guard(
 }
 
 #[tauri::command]
-fn begin_editor_local_analysis(
+async fn begin_editor_local_analysis(
     approve_cloud_audio: Option<bool>,
     expected_revision: EditorRevision,
     range: EditorAnalysisRange,
     approve_local_analysis: bool,
-    state: State<AppState>,
+    app: tauri::AppHandle,
     window: tauri::WebviewWindow,
 ) -> OpResult<String> {
+    if range.modality == "transcribe" {
+        if let Err(e) = native_feature_access(&app).await.require(licensing::policy::Feature::AiEditing) { return OpResult::err(e); }
+    }
+    let state = app.state::<AppState>();
     if !editor_proposal_caller_allowed(&window) || !approve_local_analysis {
         return OpResult::err(
             "explicit local analysis approval from the trusted editor is required",

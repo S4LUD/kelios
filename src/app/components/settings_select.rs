@@ -8,6 +8,8 @@ pub(super) fn SettingsSelect(
     disabled: bool,
     #[props(default)] leading_icon: Option<Element>,
     #[props(default)] on_change: Option<EventHandler<String>>,
+    #[props(default)] on_open: Option<EventHandler<()>>,
+    #[props(default)] unavailable_label: Option<String>,
 ) -> Element {
     let mut open = use_signal(|| false);
     let mut selected = selected;
@@ -15,7 +17,7 @@ pub(super) fn SettingsSelect(
         .iter()
         .find(|(value, _)| value == &*selected.read())
         .map(|(_, label)| label.as_str())
-        .unwrap_or("Choose an option")
+        .unwrap_or(unavailable_label.as_deref().unwrap_or("Choose an option"))
         .to_owned();
 
     rsx! {
@@ -28,7 +30,7 @@ pub(super) fn SettingsSelect(
                 aria_haspopup: "listbox",
                 aria_expanded: open(),
                 disabled,
-                onclick: move |_| open.toggle(),
+                onclick: move |_| {if !open() {if let Some(on_open)=on_open {on_open.call(());}}open.toggle();},
                 if let Some(icon)=leading_icon {{icon}}
                 span { title: "{selected_label}", "{selected_label}" }
                 ChevronDown { size: 15, stroke_width: 2 }

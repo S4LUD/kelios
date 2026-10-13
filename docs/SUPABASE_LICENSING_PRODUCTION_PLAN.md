@@ -2,13 +2,13 @@
 
 Created: 2026-10-12 (Asia/Manila)
 
-Status: **Customer and administrator APIs deployed; local admin UI and Windows activation/settings service implemented. Core live native qualification passed. The owner account is email-confirmed and has administrator permission. Approved feature gates, live owner UI qualification, installed-app user tests, and operational release gates remain open. No automatic billing or feature restrictions are enabled.**
+Status: **Customer and administrator APIs deployed; local admin UI, Windows licensing service and owner-approved Free/Pro native gates implemented. Explicit Pro grants are deployed for existing valid keys. Installed-app user tests and operational public-release gates remain open. No automatic billing is implemented.**
 
-Docker is not required or used, as requested by the owner. Embedded Postgres tests qualify SQL and permission boundaries; authorized live tests qualify the deployed Supabase runtime separately. Foundation and integrity migrations and `kelios-license` version 2 are deployed to `wrsnaeuzbjbqbajpesrk`. The public verification-key endpoint passed a live Postman check. No app restrictions or paid billing have been enabled.
+Docker is not required or used. Embedded Postgres tests qualify SQL and permission boundaries; authorized live tests qualify the deployed Supabase runtime separately. Explicit Pro entitlement grants are deployed; updated desktop source enforces the approved split. Installation and public rollout remain separate gates. No automatic billing is implemented.
 
 This document is the implementation checklist. Check an item only when its acceptance criteria have evidence. User tests and production deployment gates stay unchecked until completed. Proposed commercial policies below require owner approval; they are not existing app behavior.
 
-The recovered Free / Pro feature matrix and its enforcement checklist are now preserved in [LICENSING_FEATURE_ENFORCEMENT_PLAN.md](LICENSING_FEATURE_ENFORCEMENT_PLAN.md). That plan is not implemented or enabled; this document continues to track license-management infrastructure.
+The approved Free / Pro matrix, implementation and current automated evidence are tracked in [LICENSING_FEATURE_ENFORCEMENT_PLAN.md](LICENSING_FEATURE_ENFORCEMENT_PLAN.md). This document continues to track license-management infrastructure and operational release requirements.
 
 ## 1. Outcome and scope
 
@@ -206,7 +206,7 @@ Owner setup: the user-created Auth account for the specified owner email was con
 - [x] Document threat model and remaining protections in section 10.
 - [ ] Agree operational budget, rate limits, retention, offline window, and staging/production separation.
 
-Acceptance: approved policies and contract exist; no enforcement is enabled.
+Acceptance: approved feature policies and contracts exist. Pricing and operational public-release policies are separate outstanding decisions.
 
 ### Phase 1 — Database and isolation
 
@@ -252,9 +252,9 @@ Acceptance: only valid receipts grant defined entitlements; failures do not corr
 - [x] Fix duplicate browser Auth clients: window-scoped singleton survives repeated initialization and hot reload; SSR clients remain request-isolated and sessions stay memory-only. Five local regression tests pass (2026-10-13).
 - [x] Replace local admin issuance/extension date pickers with positive whole-number durations; add day-based terms. Calendar calculation and retry safety are database-enforced; legacy explicit-date requests and existing grants remain compatible.
 - [ ] User-qualify the actual installed Settings and owner administration flows.
-- [ ] Enforce approved entitlement checks in native actions, including indirect AI-triggered actions where relevant.
-- [ ] Preserve project access/recovery and safe completion of already-started jobs across expiry/revocation.
-- [ ] Add automated state/action tests; confirm dev/test overrides cannot grant production access.
+- [x] Enforce approved entitlement checks in native actions, including indirect AI-triggered actions where relevant.
+- [x] Keep project access/recovery ungated and capture authorization for already-started work. Installed mid-job expiry/revocation tests remain open in Phase 5.
+- [x] Add automated policy/state, authorization-cache and export-snapshot tests; empty grants and dev/test frontend flags cannot grant production access. See the enforcement plan for evidence and coverage limits.
 
 Acceptance: UI and native state agree; hiding a disabled button is not the only enforcement.
 
@@ -287,7 +287,7 @@ Acceptance: production configuration, support, operational recovery, and actual 
 
 ## 9. Authorization and next action
 
-The owner explicitly authorized backend deployment and synthetic live testing on 2026-10-12. This does not authorize changing real customer licenses, adding payment services, choosing commercial policies, or enabling enforced licensing. Those decisions still require explicit approval.
+The owner authorized backend deployment and synthetic live testing on 2026-10-12, then approved the Free/Pro split and explicit Pro grants for existing valid keys on 2026-10-13. These approved changes are implemented; keys, expiry and seats were preserved. Payment services, pricing, customer account binding and public rollout still require separate decisions.
 
 Maintain this single checklist rather than generating disposable phase reports. Link evidence from completed checks when available. Keep user/deployment tests open until actually performed.
 

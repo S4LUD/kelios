@@ -5,7 +5,7 @@ use std::{
     fs::File,
     io::{BufWriter, Read, Write},
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 pub fn process_microphone_sample(
@@ -134,12 +134,20 @@ pub fn process_recorded_microphone(
     mode: VoiceProcessing,
     backend: NoiseSuppression,
 ) -> Result<()> {
+    process_recorded_microphone_controlled(source,destination,system,mode,backend,&AtomicBool::new(false),&AtomicU64::new(0))
+}
+pub fn process_recorded_microphone_controlled(
+    source:&Path,destination:&Path,system:Option<&Path>,mode:VoiceProcessing,backend:NoiseSuppression,
+    cancel:&AtomicBool,progress:&AtomicU64,
+) -> Result<()> {
+    ensure!(!cancel.load(Ordering::Acquire),"Voice enhancement canceled");
     ensure!(
         source != destination && system != Some(destination),
         "Cannot replace raw audio"
     );
     ensure!(!destination.exists(), "Processed audio already exists");
     let mut mic = Stem::open(source)?;
+    let total_frames=mic.frames;
     let mut system = system.map(Stem::open).transpose()?;
     ensure!(
         system.as_ref().is_none_or(|s| s.frames == mic.frames),
@@ -190,14 +198,17 @@ pub fn process_recorded_microphone(
                 }
             }
             written += output.len() as u64;
+            progress.store(written.saturating_mul(1000)/total_frames.max(1),Ordering::Release);
             write_frames(&mut file, &output)
         };
         while remaining > 0 {
+            ensure!(!cancel.load(Ordering::Acquire),"Voice enhancement canceled");
             let count = remaining.min(4800) as usize;
             emit(processor.process(&mic.read(count)?)?)?;
             remaining -= count as u64;
         }
         emit(processor.finish()?)?;
+        ensure!(!cancel.load(Ordering::Acquire),"Voice enhancement canceled");
         ensure!(written == mic.frames, "Processed audio duration mismatch");
         file.flush()?;
         file.get_ref().sync_all()?;

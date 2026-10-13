@@ -39,6 +39,7 @@ pub fn App() -> Element {
         return window;
     }
     let mut workspace = use_signal(|| String::from("recorder"));
+    pro_features::use_pro_ui();
     let workspace_transition = use_signal(|| WorkspaceTransition::Idle);
     let initial_editor_session = use_signal(|| None::<EditorSessionInfo>);
     let theme = use_signal(stored_theme_preference);
@@ -82,8 +83,10 @@ pub fn App() -> Element {
     let auto_zoom_motion = use_signal(|| String::from("smooth"));
     let cursor_size_percent = use_signal(kelios_project::default_cursor_size_percent);
     let countdown_seconds = use_signal(|| 3u64);
-    let mut mic_devices = use_signal(Vec::<AudioDevice>::new);
-    let mut sys_devices = use_signal(Vec::<AudioDevice>::new);
+    let mic_devices = use_signal(Vec::<AudioDevice>::new);
+    let sys_devices = use_signal(Vec::<AudioDevice>::new);
+    let audio_refresh = audio_device_refresh::use_audio_device_refresh(mic_devices,sys_devices);
+    use_context_provider(||audio_refresh);
     // Empty string = Windows default endpoint.
     let mic_device = use_signal(String::new);
     let system_device = use_signal(String::new);
@@ -220,13 +223,8 @@ pub fn App() -> Element {
         }
     });
 
-    // Load audio and camera endpoints once for their source pickers.
+    // Camera enumeration remains independent of the live audio inventory.
     use_future(move || async move {
-        let raw = invoke("list_audio_devices", JsValue::UNDEFINED).await;
-        if let Ok(lists) = serde_wasm_bindgen::from_value::<AudioDeviceLists>(raw) {
-            mic_devices.set(lists.inputs);
-            sys_devices.set(lists.outputs);
-        }
         let raw = invoke("list_cameras", JsValue::UNDEFINED).await;
         if let Ok(cams) = serde_wasm_bindgen::from_value::<Vec<CameraDevice>>(raw) {
             cam_devices.set(cams);
@@ -423,6 +421,7 @@ pub fn App() -> Element {
 
     rsx! {
         Stylesheets {}
+        ProFeatures {}
         PreferencesLoader { state: preferences, error }
         dev_recording_settings::DevRecordingAccessLoader { access: dev_recording_access }
         WindowChrome { maximizable: window_maximizable }

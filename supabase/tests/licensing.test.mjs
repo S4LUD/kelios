@@ -238,7 +238,7 @@ test('admin password-session/grants, issuance retries, renewal, revocation and k
     const grant={operation:'create',request_id:crypto.randomUUID(),kind:'monthly',expires_at:new Date(Date.now()+86400000).toISOString(),customer_ref:'Synthetic owner test'};
     const issued=await invoke(grant); assert.equal(issued.status,200); assert.match(issued.body.license_key,/^KEL-[A-F0-9]{48}$/);
     const row=(await db.query('select * from licensing.licenses where id=$1',[issued.body.id])).rows[0];
-    assert.equal(row.key_hash,await digest(issued.body.license_key));assert.deepEqual(row.entitlements,[]);
+    assert.equal(row.key_hash,await digest(issued.body.license_key));assert.deepEqual([...row.entitlements].sort(),['advanced_camera','advanced_cursor','ai_editing','high_export','smart_zoom','source_export']);
     const retry=await invoke(grant);assert.equal(retry.status,409);assert.equal(retry.body.code,'key_already_issued');assert(!retry.body.license_key);
     assert.equal((await invoke({...grant,customer_ref:'Changed'})).body.code,'idempotency_conflict');
     assert.equal((await invoke({...grant,request_id:crypto.randomUUID(),entitlements:['anything']})).status,400);

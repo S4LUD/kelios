@@ -167,7 +167,7 @@ pub(super) struct RecordingDone {
     pub(super) track_count: usize,
 }
 
-#[derive(Deserialize, Clone, Default)]
+#[derive(Deserialize, Clone, Default, PartialEq, Eq)]
 pub(super) struct AudioDevice {
     #[serde(default)]
     pub(super) id: String,
@@ -175,11 +175,9 @@ pub(super) struct AudioDevice {
     pub(super) name: String,
 }
 
-#[derive(Deserialize, Clone, Default)]
+#[derive(Deserialize, Clone, Default, PartialEq, Eq)]
 pub(super) struct AudioDeviceLists {
-    #[serde(default)]
     pub(super) outputs: Vec<AudioDevice>,
-    #[serde(default)]
     pub(super) inputs: Vec<AudioDevice>,
 }
 
@@ -619,6 +617,8 @@ pub(super) struct WorkspaceArgs {
 #[derive(Serialize)]
 pub(super) struct EditorExportArgs {
     pub(super) quality: String,
+    #[serde(rename = "freeCompatible")]
+    pub(super) free_compatible: bool,
 }
 
 #[derive(Deserialize, Clone, PartialEq)]

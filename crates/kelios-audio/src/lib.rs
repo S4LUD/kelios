@@ -1,4 +1,6 @@
 //! Platform-neutral audio facade.
+mod speech_activity;
+pub use speech_activity::quiet_voice_ranges;
 
 /// Stable provider identifiers for saved settings. Adding another local model
 /// does not require changing the independent Off/Standard/Studio voice modes.

@@ -25,36 +25,39 @@ pub struct AudioDevice {
 /// Never fails: unavailable enumeration yields empty vecs and the UI
 /// falls back to a "System default" choice.
 pub fn list_devices() -> (Vec<AudioDevice>, Vec<AudioDevice>) {
-    // Queries need COM on this thread; harmless when already initialized.
-    let _ = wasapi::initialize_mta();
+    let _apartment = EnumerationApartment::new();
     (
-        endpoints(&Direction::Render),
-        endpoints(&Direction::Capture),
+        endpoints(&Direction::Render).unwrap_or_default(),
+        endpoints(&Direction::Capture).unwrap_or_default(),
     )
 }
 
-fn endpoints(direction: &Direction) -> Vec<AudioDevice> {
-    let enumerator = match DeviceEnumerator::new() {
-        Ok(e) => e,
-        Err(_) => return Vec::new(),
-    };
-    let collection = match enumerator.get_device_collection(direction) {
-        Ok(c) => c,
-        Err(_) => return Vec::new(),
-    };
-    let count = collection.get_nbr_devices().unwrap_or(0);
+/// Unlike the compatibility facade, an enumeration failure is not a successful
+/// empty inventory. Refresh clients can retain their last good snapshot.
+pub fn try_list_devices() -> anyhow::Result<(Vec<AudioDevice>, Vec<AudioDevice>)> {
+    let _apartment = EnumerationApartment::new();
+    Ok((endpoints(&Direction::Render)?, endpoints(&Direction::Capture)?))
+}
+struct EnumerationApartment(bool);
+impl EnumerationApartment {
+    fn new() -> Self { Self(wasapi::initialize_mta().is_ok()) }
+}
+impl Drop for EnumerationApartment {
+    fn drop(&mut self) { if self.0 { wasapi::deinitialize(); } }
+}
+fn endpoints(direction: &Direction) -> anyhow::Result<Vec<AudioDevice>> {
+    let enumerator = DeviceEnumerator::new()?;
+    let collection = enumerator.get_device_collection(direction)?;
+    let count = collection.get_nbr_devices()?;
     let mut out = Vec::new();
     for i in 0..count {
-        let device = match collection.get_device_at_index(i) {
-            Ok(d) => d,
-            Err(_) => continue,
-        };
-        match (device.get_id(), device.get_friendlyname()) {
-            (Ok(id), Ok(name)) => out.push(AudioDevice { id, name }),
-            _ => continue,
-        }
+        let device = collection.get_device_at_index(i)?;
+        out.push(AudioDevice { id: device.get_id()?, name: device.get_friendlyname()? });
     }
-    out
+    out.sort_by(|a,b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(||a.id.cmp(&b.id)));
+    let mut seen=std::collections::HashSet::new();
+    out.retain(|device|seen.insert(device.id.clone()));
+    Ok(out)
 }
 
 /// Samples the microphone for `millis` ms and returns the peak level

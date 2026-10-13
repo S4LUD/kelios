@@ -96,6 +96,14 @@ fn verify_with(
     Ok(c)
 }
 #[cfg(test)]
+pub(super) fn verify_qualification(
+    token: &str,
+    device: &str,
+    key: [u8; 32],
+) -> Result<Claims, &'static str> {
+    verify_with(token, device, &[("qualification-only", key)])
+}
+#[cfg(test)]
 mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};

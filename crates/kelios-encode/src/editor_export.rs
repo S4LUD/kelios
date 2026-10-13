@@ -14,6 +14,8 @@ pub struct EditorExportRequest {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditorExportQuality {
+    /// Native licensing policy selects this; it is not a frontend Pro flag.
+    FreeStandard,
     Standard,
     High,
     Original,
@@ -22,7 +24,7 @@ pub enum EditorExportQuality {
 impl EditorExportQuality {
     fn maximum_size(self) -> Option<(u32, u32)> {
         match self {
-            Self::Standard => Some((1_280, 720)),
+            Self::FreeStandard | Self::Standard => Some((1_280, 720)),
             Self::High => Some((1_920, 1_080)),
             Self::Original => None,
         }
@@ -30,7 +32,7 @@ impl EditorExportQuality {
 
     fn crf(self) -> &'static str {
         match self {
-            Self::Standard => "24",
+            Self::FreeStandard | Self::Standard => "24",
             Self::High => "16",
             Self::Original => "14",
         }
@@ -38,7 +40,7 @@ impl EditorExportQuality {
 
     fn preset(self) -> &'static str {
         match self {
-            Self::Standard => "medium",
+            Self::FreeStandard | Self::Standard => "medium",
             Self::High | Self::Original => "slow",
         }
     }
@@ -157,7 +159,7 @@ pub fn export_editor_project(
     let copy_video = copy_asset.is_some();
     control.progress_milli.store(10, Ordering::Release);
     let generated_assets = ExportWorkspace::new()?;
-    let (inputs, filter, video_label, audio_label) = if let Some((id, path)) = copy_asset {
+    let (inputs, mut filter, mut video_label, audio_label) = if let Some((id, path)) = copy_asset {
         let mut inputs = vec![path.clone()];
         let mut indices = HashMap::from([(id.to_owned(), 0)]);
         let mut graph = Vec::new();
@@ -181,6 +183,14 @@ pub fn export_editor_project(
             progress_milli: &control.progress_milli,
         })?
     };
+    if request.quality == EditorExportQuality::FreeStandard {
+        let canvas = request.project.output_canvas.dimensions(width, height);
+        let capped = free_output_dimensions(canvas.0, canvas.1);
+        if capped != canvas {
+            filter.push_str(&format!(";{video_label}scale={}:{}:flags=lanczos,setsar=1[free_output]", capped.0, capped.1));
+            video_label = "[free_output]".into();
+        }
+    }
     if control.cancel.load(Ordering::Acquire) {
         bail!("export canceled");
     }
@@ -303,7 +313,8 @@ pub fn export_editor_project(
     // A successful mux/header alone must not publish a truncated or wrongly
     // sized export. Allow normal frame/container rounding, not missing content.
     let output_check = probe_media(&temporary).and_then(|output| {
-        let expected_size = request.project.output_canvas.dimensions(width, height);
+        let canvas = request.project.output_canvas.dimensions(width, height);
+        let expected_size = if request.quality == EditorExportQuality::FreeStandard { free_output_dimensions(canvas.0,canvas.1) } else { canvas };
         if (output.duration_s - duration).abs() > (2.0 / fps).max(0.05)
             || (output.width, output.height) != (Some(expected_size.0), Some(expected_size.1))
             || (audio_label.is_some() && !output.has_audio)
@@ -329,6 +340,7 @@ pub fn export_editor_project(
 }
 
 fn export_dimensions(width: u32, height: u32, quality: EditorExportQuality) -> (u32, u32) {
+    if quality == EditorExportQuality::FreeStandard { return free_output_dimensions(width,height); }
     let width = width.max(2);
     let height = height.max(2);
     let Some((maximum_width, maximum_height)) = quality.maximum_size() else {
@@ -340,6 +352,12 @@ fn export_dimensions(width: u32, height: u32, quality: EditorExportQuality) -> (
     let scaled_width = ((width as f64 * scale).floor() as u32 & !1).max(2);
     let scaled_height = ((height as f64 * scale).floor() as u32 & !1).max(2);
     (scaled_width, scaled_height)
+}
+
+fn free_output_dimensions(width: u32, height: u32) -> (u32,u32) {
+    let width = width.max(2); let height = height.max(2);
+    let scale = (1280.0 / f64::from(width.max(height))).min(720.0 / f64::from(width.min(height))).min(1.0);
+    (((f64::from(width)*scale).floor() as u32 & !1).max(2), ((f64::from(height)*scale).floor() as u32 & !1).max(2))
 }
 
 #[cfg(test)]
@@ -1348,6 +1366,45 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn free_export_caps_the_final_canvas_not_only_the_source_video() {
+        let root = std::env::temp_dir().join(format!("kelios-free-export-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&root).unwrap();
+        let source = root.join("screen.mp4");
+        let generated = ffmpeg_command().args(["-v","error","-f","lavfi","-i","color=c=blue:s=1280x720:r=30","-t","0.2","-c:v","libx264","-pix_fmt","yuv420p","-y"]).arg(&source).status().unwrap();
+        assert!(generated.success());
+        for aspect in [kelios_project::OutputAspect::Source, kelios_project::OutputAspect::Square, kelios_project::OutputAspect::Portrait] {
+            let mut project = ProjectManifest::new("free-canvas",0.2,30);
+            project.add_recording_track(TrackKind::Screen,"screen.mp4");
+            project.output_canvas.aspect = aspect;
+            project.output_canvas.padding_percent = 10;
+            let original = project.clone();
+            let output = root.join(format!("{aspect:?}.mp4"));
+            export_editor_project(EditorExportRequest { project, assets:vec![("asset-screen".into(),source.clone())], destination:output.clone(), quality:EditorExportQuality::FreeStandard },
+                EditorExportControl { cancel:Arc::new(AtomicBool::new(false)), progress_milli:Arc::new(AtomicU64::new(0)) }).unwrap();
+            let probe = probe_media(&output).unwrap();
+            let (width,height) = (probe.width.unwrap(),probe.height.unwrap());
+            assert!(width.max(height)<=1280 && width.min(height)<=720);
+            assert!(original.output_canvas.padding_percent==10);
+            std::fs::remove_file(output).unwrap();
+        }
+        std::fs::remove_file(source).unwrap(); std::fs::remove_dir(root).unwrap();
+    }
+    #[test]
+    fn free_output_cap_handles_portrait_square_padding_and_small_sources() {
+        assert_eq!(free_output_dimensions(3840,2160),(1280,720));
+        assert_eq!(free_output_dimensions(2160,3840),(720,1280));
+        assert_eq!(free_output_dimensions(1920,1920),(720,720));
+        assert_eq!(free_output_dimensions(320,180),(320,180));
+        assert_eq!(free_output_dimensions(180,320),(180,320));
+        for (width,height) in [(1440,810),(900,1600),(3000,800),(800,3000)] {
+            let (w,h) = free_output_dimensions(width,height);
+            assert!(w.max(h)<=1280 && w.min(h)<=720);
+            assert!(w<=width && h<=height);
+            assert_eq!(w%2,0); assert_eq!(h%2,0);
+            assert!((w as f64/h as f64 - width as f64/height as f64).abs()<0.02);
+        }
+    }
     #[test]
     fn export_quality_downscales_without_upscaling() {
         assert_eq!(
