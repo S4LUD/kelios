@@ -2,6 +2,8 @@ use super::*;
 
 #[derive(Deserialize, Clone, PartialEq, Default)]
 pub(super) struct StatusInfo {
+    #[serde(default)]
+    pub(super) saving: bool,
     pub(super) recording: bool,
     #[serde(default)]
     pub(super) paused: bool,
@@ -84,6 +86,7 @@ pub(super) struct AppPreferences {
     pub(super) microphone_device: String,
     pub(super) microphone_gain: u32,
     pub(super) voice_processing: String,
+    pub(super) noise_suppression: String,
     pub(super) system_audio_enabled: bool,
     pub(super) system_audio_device: String,
     pub(super) system_audio_gain: u32,
@@ -117,6 +120,7 @@ impl Default for AppPreferences {
             microphone_device: String::new(),
             microphone_gain: 100,
             voice_processing: String::from("standard"),
+            noise_suppression: String::from("deepfilternet3"),
             system_audio_enabled: true,
             system_audio_device: String::new(),
             system_audio_gain: 100,
@@ -149,6 +153,8 @@ pub(super) struct PreferencesArgs {
 
 #[derive(Deserialize, Clone, PartialEq)]
 pub(super) struct RecordingDone {
+    #[serde(default)]
+    pub(super) audio_processing_warning: Option<String>,
     pub(super) output_path: String,
     pub(super) format: String,
     pub(super) fps: u32,
@@ -470,6 +476,7 @@ pub(super) struct StartArgs<'a> {
     pub(super) mic_gain: f32,
     pub(super) system_gain: f32,
     pub(super) voice_processing: &'a str,
+    pub(super) noise_suppression: &'a str,
     pub(super) corner: String,
     pub(super) separate_media: bool,
     pub(super) live_preview: bool,

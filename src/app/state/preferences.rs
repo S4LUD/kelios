@@ -21,6 +21,7 @@ pub(super) struct PreferenceSignals {
     pub(super) mic_device: Signal<String>,
     pub(super) mic_gain: Signal<u32>,
     pub(super) voice_processing: Signal<String>,
+    pub(super) noise_suppression: Signal<String>,
     pub(super) system: Signal<bool>,
     pub(super) system_device: Signal<String>,
     pub(super) system_gain: Signal<u32>,
@@ -59,6 +60,7 @@ impl PreferenceSignals {
         self.mic_device.set(preferences.microphone_device);
         self.mic_gain.set(preferences.microphone_gain);
         self.voice_processing.set(preferences.voice_processing);
+        self.noise_suppression.set(preferences.noise_suppression);
         self.system.set(preferences.system_audio_enabled);
         self.system_device.set(preferences.system_audio_device);
         self.system_gain.set(preferences.system_audio_gain);
@@ -97,6 +99,7 @@ impl PreferenceSignals {
             microphone_device: self.mic_device.peek().clone(),
             microphone_gain: *self.mic_gain.peek(),
             voice_processing: self.voice_processing.peek().clone(),
+            noise_suppression: self.noise_suppression.peek().clone(),
             system_audio_enabled: *self.system.peek(),
             system_audio_device: self.system_device.peek().clone(),
             system_audio_gain: *self.system_gain.peek(),

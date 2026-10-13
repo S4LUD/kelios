@@ -136,6 +136,11 @@ fn delete_editor_recording_blocking(
     }
 
     // These are reproducible application caches, not user media.
+    if is_recording {
+        if let Err(error) = remove_combined_audio_companions(&selected, &recordings_root) {
+            eprintln!("Recording deleted, but audio companion cleanup failed: {error}");
+        }
+    }
     for cache in [thumbnail_cache, project_cache].into_iter().flatten() {
         if cache.is_file() {
             let _ = std::fs::remove_file(cache);

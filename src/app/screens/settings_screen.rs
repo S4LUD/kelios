@@ -184,7 +184,7 @@ pub(super) fn SettingsScreen(
                 }
               }
               div { class: "settings-category", id: "settings-category-audio", hidden: settings_section.read().as_str() != "audio",
-                AudioSettings { recording, busy, mic: preferences.mic, mic_devices, mic_device: preferences.mic_device, mic_level, mic_gain: preferences.mic_gain, voice_processing: preferences.voice_processing, system: preferences.system, sys_devices: system_devices, system_device: preferences.system_device, system_level, system_gain: preferences.system_gain }
+                AudioSettings { active: settings_section.read().as_str() == "audio", recording, busy, mic: preferences.mic, mic_devices, mic_device: preferences.mic_device, mic_level, mic_gain: preferences.mic_gain, voice_processing: preferences.voice_processing, noise_suppression: preferences.noise_suppression, system: preferences.system, sys_devices: system_devices, system_device: preferences.system_device, system_level, system_gain: preferences.system_gain }
               }
               div { class: "settings-category", id: "settings-category-camera", hidden: settings_section.read().as_str() != "camera",
                 CameraSettings { recording, busy, cam_devices: camera_devices, camera_sel: preferences.camera, camera_background: preferences.camera_background, camera_background_name: preferences.camera_background_name, camera_background_path: preferences.camera_background_path, camera_background_color: preferences.camera_background_color, camera_background_busy, corner: preferences.camera_corner, show_corner: true, error }

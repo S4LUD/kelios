@@ -32,6 +32,17 @@ pub(super) fn add_manifest_track(
     Ok(())
 }
 
+pub(super) fn write_recording_manifest(root: &std::path::Path, manifest: &ProjectManifest) -> Result<()> {
+    manifest.validate().context("generated project is invalid")?;
+    let temporary = root.join(format!("project.json.{}.tmp", std::process::id()));
+    let mut file = std::fs::File::create(&temporary)?;
+    std::io::Write::write_all(&mut file, &kelios_project::encode_manifest(manifest)?)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&temporary, root.join("project.json"))?;
+    Ok(())
+}
+
 /// Starts a recording pipeline for the selected display, window, or region.
 ///
 /// Returns once capture is live (WGC initialized) — the transform and
@@ -203,14 +214,31 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
         ));
         if config.audio_mic {
             let source_stop = Arc::new(AtomicBool::new(false));
-            let microphone_capture = kelios_audio::spawn_microphone_capture(
+            let microphone_capture = match kelios_audio::spawn_microphone_capture(
                 config.audio_mic_device.clone(),
                 mixer.clone(),
                 source_stop.clone(),
                 paused.clone(),
                 mic_level.clone(),
-                config.voice_processing,
-            )?;
+                kelios_audio::VoiceProcessing::Off,
+            ) {
+                Ok(capture) => capture,
+                Err(error) => {
+                    // Offline-model startup can fail before transform startup.
+                    // Do not leave system capture or hotkeys alive.
+                    source_stop.store(true, Ordering::Release);
+                    stop.store(true, Ordering::Release);
+                    if let Some(toggles) = toggles {
+                        toggles.stop();
+                    }
+                    let _ = capture.stop();
+                    let _ = control_join.join();
+                    for join in extra_joins {
+                        let _ = join.join();
+                    }
+                    return Err(error);
+                }
+            };
             mic_joins = microphone_capture.joins;
             voice_processing_health = microphone_capture.health;
             mic_stop = Some(source_stop);
@@ -380,7 +408,9 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
     let burn_annotations = !config.separate_media;
     let burn_pointer = !config.auto_zoom.enabled;
     let cursor_size_percent = config.cursor_size_percent.clamp(
-        kelios_project::MIN_CURSOR_SIZE_PERCENT, kelios_project::MAX_CURSOR_SIZE_PERCENT);
+        kelios_project::MIN_CURSOR_SIZE_PERCENT,
+        kelios_project::MAX_CURSOR_SIZE_PERCENT,
+    );
     let transform_follow = FollowParams {
         smoothing: config.follow_smoothing,
         dead_zone_px: config.dead_zone_px,
@@ -498,6 +528,7 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
         audio_mic_enabled: config.audio_mic,
         audio_mic_device: config.audio_mic_device,
         voice_processing: config.voice_processing,
+        noise_suppression: config.noise_suppression,
         voice_processing_health,
         mic_stop,
         mic_joins,

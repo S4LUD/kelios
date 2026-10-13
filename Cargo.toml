@@ -10,7 +10,8 @@ dioxus-logger = "0.7"
 lucide-dioxus = { version = "3.41.0", features = ["accessibility", "account", "arrows", "design", "development", "devices", "files", "layout", "math", "multimedia", "notifications", "shapes", "text", "time", "transportation"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "Event", "EventTarget", "MediaQueryList", "Storage", "DomRect", "Node", "NodeList", "HtmlCanvasElement", "HtmlElement", "HtmlMediaElement", "HtmlVideoElement", "HtmlImageElement", "CanvasRenderingContext2d", "CssStyleDeclaration", "ImageData", "Response", "AudioContext", "AudioContextState", "AudioDestinationNode", "MediaElementAudioSourceNode", "GainNode", "AudioNode", "AudioParam"] }
+base64 = "0.22"
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "Event", "EventTarget", "MediaQueryList", "Storage", "DomRect", "Node", "NodeList", "HtmlCanvasElement", "HtmlElement", "HtmlMediaElement", "HtmlVideoElement", "HtmlImageElement", "CanvasRenderingContext2d", "CssStyleDeclaration", "ImageData", "Response", "AudioContext", "AudioContextState", "AudioDestinationNode", "MediaElementAudioSourceNode", "GainNode", "AudioNode", "AudioParam", "Blob", "BlobPropertyBag", "Url"] }
 js-sys = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde-wasm-bindgen = "0.6"
@@ -38,6 +39,30 @@ members = [
 # megabytes and can leave every window on Dioxus's temporary build screen.
 [profile.dev]
 debug = 0
+
+# Real-time speech enhancement must not run an unoptimized neural/DSP loop in
+# dev/test. The pinned upstream graph optimizer reuses diagnostic node names;
+# its debug-only uniqueness check rejects the embedded model although release
+# inference supports it. Match production settings for this runtime alone.
+# Kelios still validates the pinned model, format, finite samples and timing.
+[profile.dev.package.deep_filter]
+opt-level = 3
+
+[profile.dev.package."tract-core:0.21.5"]
+opt-level = 3
+debug-assertions = false
+
+[profile.dev.package."tract-linalg:0.21.5"]
+opt-level = 3
+
+[profile.dev.package."ndarray:0.15.6"]
+opt-level = 3
+
+[profile.dev.package.rustfft]
+opt-level = 3
+
+[profile.dev.package.realfft]
+opt-level = 3
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

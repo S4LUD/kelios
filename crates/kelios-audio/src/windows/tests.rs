@@ -195,71 +195,41 @@ fn limiter_prevents_dual_source_clipping() {
 fn disabled_voice_processing_is_sample_exact() {
     let input = vec![[0.25, 0.25], [-0.5, -0.5]];
     assert_eq!(
-        VoiceProcessor::new(VoiceProcessing::Off).process(&input),
+        VoiceProcessor::new(VoiceProcessing::Off)
+            .unwrap()
+            .process(&input)
+            .unwrap(),
         input
     );
 }
 
 #[test]
-fn rnnoise_buffers_complete_ten_millisecond_frames() {
-    let mut processor = VoiceProcessor::new(VoiceProcessing::Standard);
+fn deepfilternet3_buffers_complete_ten_millisecond_frames() {
+    let mut processor = VoiceProcessor::new(VoiceProcessing::Standard).unwrap();
     let half = vec![[0.01; 2]; nnnoiseless::DenoiseState::FRAME_SIZE / 2];
-    assert!(processor.process(&half).is_empty());
-    let output = processor.process(&half);
-    assert_eq!(output.len(), nnnoiseless::DenoiseState::FRAME_SIZE);
+    assert!(processor.process(&half).unwrap().is_empty());
+    let output = processor.process(&half).unwrap();
+    assert_eq!(
+        output.len() + processor.finish().unwrap().len(),
+        nnnoiseless::DenoiseState::FRAME_SIZE
+    );
     assert!(output.iter().flatten().all(|sample| sample.is_finite()));
     assert!(output.iter().flatten().all(|sample| sample.abs() <= 0.98));
 }
 
 #[test]
-fn rnnoise_flushes_a_partial_final_frame_without_extending_time() {
-    let mut processor = VoiceProcessor::new(VoiceProcessing::Standard);
+fn deepfilternet3_flushes_a_partial_final_frame_without_extending_time() {
+    let mut processor = VoiceProcessor::new(VoiceProcessing::Standard).unwrap();
     let partial = vec![[0.02; 2]; 137];
-    assert!(processor.process(&partial).is_empty());
-    let output = processor.finish();
+    assert!(processor.process(&partial).unwrap().is_empty());
+    let output = processor.finish().unwrap();
     assert_eq!(output.len(), partial.len());
     assert!(output.iter().flatten().all(|sample| sample.is_finite()));
 }
 
 #[test]
-fn overloaded_voice_queue_discards_the_oldest_chunk_and_reports_it() {
-    let health = VoiceProcessingHealth::default();
-    let (sender, receiver) = bounded(2);
-    let queue = VoiceQueue::new(sender, receiver.clone(), health.clone());
-    assert!(queue.send_latest(vec![[1.0; 2]; 10]));
-    assert!(queue.send_latest(vec![[2.0; 2]; 20]));
-    assert!(queue.send_latest(vec![[3.0; 2]; 30]));
-    assert_eq!(receiver.recv().unwrap(), vec![[2.0; 2]; 20]);
-    assert_eq!(receiver.recv().unwrap(), vec![[3.0; 2]; 30]);
-    assert!(health.take_warning().is_some());
-    assert!(health.take_warning().is_none());
-    assert_eq!(health.overload_generation(), 1);
-}
-
-#[test]
-fn cleanup_worker_drains_and_flushes_when_capture_disconnects() {
-    let (sender, receiver) = bounded(VOICE_QUEUE_CAPACITY);
-    let mixer = Arc::new(Mutex::new(Mixer::new(false, true)));
-    let level = shared_level();
-    sender.send(vec![[0.02; 2]; 137]).unwrap();
-    drop(sender);
-
-    run_voice_processing(
-        receiver,
-        mixer.clone(),
-        Arc::new(AtomicBool::new(true)),
-        Arc::new(AtomicBool::new(false)),
-        level,
-        VoiceProcessing::Standard,
-        VoiceProcessingHealth::default(),
-    );
-
-    assert_eq!(mixer.lock().unwrap().received().1, 137);
-}
-
-#[test]
-fn rnnoise_stream_preserves_duration_across_irregular_chunks() {
-    let mut processor = VoiceProcessor::new(VoiceProcessing::Standard);
+fn deepfilternet3_stream_preserves_duration_across_irregular_chunks() {
+    let mut processor = VoiceProcessor::new(VoiceProcessing::Standard).unwrap();
     let total = MIX_RATE as usize * 3 + 137;
     let input = (0..total)
         .map(|index| {
@@ -275,10 +245,10 @@ fn rnnoise_stream_preserves_duration_across_irregular_chunks() {
             break;
         }
         let end = (offset + chunk_size).min(input.len());
-        output.extend(processor.process(&input[offset..end]));
+        output.extend(processor.process(&input[offset..end]).unwrap());
         offset = end;
     }
-    output.extend(processor.finish());
+    output.extend(processor.finish().unwrap());
 
     assert_eq!(output.len(), input.len());
     assert!(output.iter().flatten().all(|sample| sample.is_finite()));
@@ -286,7 +256,7 @@ fn rnnoise_stream_preserves_duration_across_irregular_chunks() {
 }
 
 #[test]
-fn rnnoise_reduces_a_deterministic_stationary_noise_fixture() {
+fn deepfilternet3_reduces_a_deterministic_stationary_noise_fixture() {
     let mut seed = 0x9e37_79b9u32;
     let input = (0..MIX_RATE as usize * 2)
         .map(|_| {
@@ -297,8 +267,8 @@ fn rnnoise_reduces_a_deterministic_stationary_noise_fixture() {
         .collect::<Vec<_>>();
     let input_rms =
         (input.iter().map(|frame| frame[0] * frame[0]).sum::<f32>() / input.len() as f32).sqrt();
-    let mut processor = VoiceProcessor::new(VoiceProcessing::Standard);
-    let output = processor.process(&input);
+    let mut processor = VoiceProcessor::new(VoiceProcessing::Standard).unwrap();
+    let output = processor.process(&input).unwrap();
     let settled = &output[nnnoiseless::DenoiseState::FRAME_SIZE..];
     let output_rms = (settled.iter().map(|frame| frame[0] * frame[0]).sum::<f32>()
         / settled.len() as f32)
@@ -312,7 +282,7 @@ fn rnnoise_reduces_a_deterministic_stationary_noise_fixture() {
 
 #[test]
 fn studio_chain_produces_bounded_finite_audio() {
-    let mut processor = VoiceProcessor::new(VoiceProcessing::Studio);
+    let mut processor = VoiceProcessor::new(VoiceProcessing::Studio).unwrap();
     let frame = (0..nnnoiseless::DenoiseState::FRAME_SIZE)
         .map(|index| {
             let sample =
@@ -320,8 +290,63 @@ fn studio_chain_produces_bounded_finite_audio() {
             [sample, sample]
         })
         .collect::<Vec<_>>();
-    let output = processor.process(&frame);
+    let mut output = processor.process(&frame).unwrap();
+    output.extend(processor.finish().unwrap());
     assert_eq!(output.len(), frame.len());
     assert!(output.iter().flatten().all(|sample| sample.is_finite()));
     assert!(output.iter().flatten().all(|sample| sample.abs() <= 0.98));
+}
+
+#[test]
+fn deepfilternet3_reset_and_finish_do_not_reuse_the_previous_take() {
+    let input = vec![[0.015; 2]; MIX_RATE as usize / 5 + 31];
+    let mut processor = VoiceProcessor::new(VoiceProcessing::Standard).unwrap();
+    let mut first = processor.process(&input).unwrap();
+    first.extend(processor.finish().unwrap());
+    assert!(processor.finish().unwrap().is_empty());
+    processor.reset().unwrap();
+    let mut second = processor.process(&input).unwrap();
+    second.extend(processor.finish().unwrap());
+    assert_eq!(first.len(), input.len());
+    assert_eq!(second.len(), input.len());
+    for (a, b) in first.iter().zip(&second) {
+        assert!((a[0] - b[0]).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn deepfilternet3_sanitizes_nonfinite_input_without_producing_invalid_audio() {
+    let mut processor = VoiceProcessor::new(VoiceProcessing::Standard).unwrap();
+    let input = vec![[f32::NAN, f32::INFINITY]; 777];
+    let mut output = processor.process(&input).unwrap();
+    output.extend(processor.finish().unwrap());
+    assert_eq!(output.len(), input.len());
+    assert!(output.iter().flatten().all(|sample| sample.is_finite()));
+}
+
+#[test]
+#[ignore = "Offline timing measurement; hardware-specific, not a CI performance threshold"]
+fn benchmark_offline_deepfilternet3() {
+    let started = Instant::now();
+    let mut processor = VoiceProcessor::new(VoiceProcessing::Standard).unwrap();
+    let startup = started.elapsed();
+    let input = (0..MIX_RATE as usize * 5)
+        .map(|index| {
+            let time = index as f32 / MIX_RATE as f32;
+            [0.1 * (2.0 * std::f32::consts::PI * 170.0 * time).sin()
+                + 0.03 * (2.0 * std::f32::consts::PI * 913.0 * time).sin(); 2]
+        })
+        .collect::<Vec<_>>();
+    let start = Instant::now();
+    let mut count = 0;
+    for chunk in input.chunks(960) {
+        count += processor.process(chunk).unwrap().len();
+    }
+    count += processor.finish().unwrap().len();
+    assert_eq!(count, input.len());
+    eprintln!(
+        "DeepFilterNet3: startup={startup:?}, five seconds of audio={:?}, realtime_factor={:.3}",
+        start.elapsed(),
+        start.elapsed().as_secs_f64() / 5.0
+    );
 }

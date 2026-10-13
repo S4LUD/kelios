@@ -17,6 +17,7 @@ pub(super) struct RecorderActionState {
     pub(super) mic_gain: Signal<u32>,
     pub(super) system_gain: Signal<u32>,
     pub(super) voice_processing: Signal<String>,
+    pub(super) noise_suppression: Signal<String>,
     pub(super) corner: Signal<String>,
     pub(super) separate_media: Signal<bool>,
     pub(super) live_preview: Signal<bool>,
@@ -75,6 +76,7 @@ pub(super) async fn start_recording(mut state: RecorderActionState) {
     let system_device = state.system_device.read().clone();
     let camera_device = state.camera_device.read().clone();
     let voice_processing = state.voice_processing.read().clone();
+    let noise_suppression = state.noise_suppression.read().clone();
     let auto_zoom_intensity = state.auto_zoom_intensity.read().clone();
     let auto_zoom_motion = state.auto_zoom_motion.read().clone();
     let args = serde_wasm_bindgen::to_value(&StartArgs {
@@ -91,6 +93,7 @@ pub(super) async fn start_recording(mut state: RecorderActionState) {
         mic_gain: *state.mic_gain.read() as f32 / 100.0,
         system_gain: *state.system_gain.read() as f32 / 100.0,
         voice_processing: &voice_processing,
+        noise_suppression: &noise_suppression,
         corner: state.corner.read().clone(),
         separate_media: *state.separate_media.read(),
         live_preview: *state.live_preview.read(),

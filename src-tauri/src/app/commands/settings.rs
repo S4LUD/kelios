@@ -15,6 +15,7 @@ struct AppPreferences {
     microphone_device: String,
     microphone_gain: u32,
     voice_processing: String,
+    noise_suppression: String,
     system_audio_enabled: bool,
     system_audio_device: String,
     system_audio_gain: u32,
@@ -48,6 +49,7 @@ impl Default for AppPreferences {
             microphone_device: String::new(),
             microphone_gain: 100,
             voice_processing: String::from("standard"),
+            noise_suppression: String::from("deepfilternet3"),
             system_audio_enabled: false,
             system_audio_device: String::new(),
             system_audio_gain: 100,
@@ -87,6 +89,9 @@ fn read_preferences(app: &tauri::AppHandle) -> AppPreferences {
 }
 
 fn validate_preferences(mut preferences: AppPreferences) -> Result<AppPreferences, String> {
+    if kelios_audio::NoiseSuppression::from_id(&preferences.noise_suppression).is_none() {
+        return Err("Choose a supported noise suppression model.".into());
+    }
     if !(kelios_project::MIN_CURSOR_SIZE_PERCENT..=kelios_project::MAX_CURSOR_SIZE_PERCENT).contains(&preferences.cursor_size_percent) {
         return Err("Cursor size must be between 50% and 200%.".into());
     }
@@ -142,6 +147,18 @@ fn parse_camera_color(value: &str) -> Option<[u8; 3]> {
 #[cfg(test)]
 mod camera_preference_tests {
     use super::*;
+    #[test]
+    fn noise_suppression_defaults_migrates_and_round_trips_supported_models() {
+        let defaults: AppPreferences = serde_json::from_str("{\"voice_processing\":\"standard\"}").unwrap();
+        assert_eq!(defaults.noise_suppression, "deepfilternet3");
+        for backend in ["rnnoise", "deepfilternet3"] {
+            let preferences = AppPreferences { noise_suppression: backend.into(), ..defaults.clone() };
+            let accepted = validate_preferences(preferences).unwrap();
+            let restored: AppPreferences = serde_json::from_slice(&serde_json::to_vec(&accepted).unwrap()).unwrap();
+            assert_eq!(restored.noise_suppression, backend);
+        }
+        assert!(validate_preferences(AppPreferences { noise_suppression: "unknown".into(), ..defaults }).is_err());
+    }
 
     #[test]
     fn cursor_preferences_default_and_reject_invalid_sizes() {

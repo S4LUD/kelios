@@ -42,6 +42,9 @@ jobs:
       - name: Run tests
         run: cargo test --workspace --locked --verbose
 
+      - name: Verify offline microphone model and notices
+        run: node scripts/verify-deepfilternet-distribution.mjs
+
       - name: Offline editor and AI regressions
         run: node scripts/test-release-offline.mjs
 

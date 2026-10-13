@@ -13,12 +13,14 @@ pub(super) fn RecordingToast(
     let mut done = done;
     let mut opening_editor = use_signal(|| false);
     let dismiss_path = info.output_path.clone();
+    let has_processing_warning = info.audio_processing_warning.is_some();
 
     use_future(move || {
         let dismiss_path = dismiss_path.clone();
         async move {
             sleep_ms(6_000).await;
             if !opening_editor()
+                && !has_processing_warning
                 && transition() == WorkspaceTransition::Idle
                 && done
                     .read()
@@ -128,6 +130,9 @@ pub(super) fn RecordingToast(
                 "{info.duration_s:.1}s · {info.fps} FPS · {info.format.to_uppercase()}"
                 {if info.separate_media { format!(" · {} tracks", info.track_count) } else { String::new() }}
                 {if info.audio && !info.separate_media { " · Audio" } else { "" }}
+            }
+            if let Some(warning) = &info.audio_processing_warning {
+                p { class: "mic-test-error", role: "alert", "{warning}" }
             }
             div { class: "toast-actions",
                 button { class: "toast-btn toast-btn-primary", disabled: opening_editor() || transition() != WorkspaceTransition::Idle, onclick: edit_recording,

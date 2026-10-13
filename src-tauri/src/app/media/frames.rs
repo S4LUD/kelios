@@ -120,6 +120,7 @@ fn get_status(state: State<AppState>) -> StatusInfo {
                 0.0
             };
             StatusInfo {
+                saving: false,
                 recording: true,
                 paused: handle.is_paused(),
                 mic_enabled: handle.microphone_enabled(),
@@ -161,6 +162,7 @@ fn get_status(state: State<AppState>) -> StatusInfo {
             }
         }
         None => StatusInfo {
+            saving: RECORDING_STORAGE.lock().unwrap().is_some(),
             recording: false,
             paused: false,
             mic_enabled: saved_mic_enabled,

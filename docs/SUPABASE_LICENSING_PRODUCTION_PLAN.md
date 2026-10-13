@@ -8,6 +8,8 @@ Docker is not required or used, as requested by the owner. Embedded Postgres tes
 
 This document is the implementation checklist. Check an item only when its acceptance criteria have evidence. User tests and production deployment gates stay unchecked until completed. Proposed commercial policies below require owner approval; they are not existing app behavior.
 
+The recovered Free / Pro feature matrix and its enforcement checklist are now preserved in [LICENSING_FEATURE_ENFORCEMENT_PLAN.md](LICENSING_FEATURE_ENFORCEMENT_PLAN.md). That plan is not implemented or enabled; this document continues to track license-management infrastructure.
+
 ## 1. Outcome and scope
 
 Let the owner issue licenses, see expiry and activation information, renew or revoke access, and manage device slots. Let customers activate Kelios with a key and understand their license status without technical setup.
@@ -55,7 +57,7 @@ Other defaults below remain proposals unless explicitly confirmed above:
 | Decision | Proposed default | Release gate |
 |---|---|---|
 | Customer identity | Key-only activation; no mandatory account | Approve key-transfer and support/recovery policy |
-| Plans/features | Monthly/Yearly public; Lifetime private by owner email arrangement | Approve exact Free/Pro feature matrix and prices; do not infer approval of previously suggested gates |
+| Plans/features | Monthly/Yearly public; Lifetime private by owner email arrangement; recovered Free/Pro proposal saved in [the feature enforcement plan](LICENSING_FEATURE_ENFORCEMENT_PLAN.md) | Confirm implementation policy and remaining feature boundaries before enforcement; prices remain undecided |
 | Device seats | Two active installations per license (approved) | Approve replacement and key-transfer policy |
 | First activation | Internet required | Approve onboarding copy |
 | Offline lease | Up to 72 hours; refresh after 24 hours (approved), with jitter | Qualify offline expiry/revocation behavior |

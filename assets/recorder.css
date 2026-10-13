@@ -311,10 +311,15 @@ body:has(.editor-window) .app-window-actions button.close:hover { color: #e5484d
 .settings-autosave-error { color: var(--danger); font-size: 11px; }
 .settings-page-content { display: flex; min-height: 0; padding: 4px 8px 16px 18px; overflow-y: auto; flex: 1; flex-direction: column; gap: 12px; scrollbar-color: rgba(68,78,111,.34) transparent; }
 .settings-menu { display: flex; flex-direction: column; gap: 8px; }
-.settings-menu .settings-menu-button { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; width: 100%; min-height: 52px; padding: 0 16px; border-radius: 12px; color: var(--text); background: var(--surface); font-size: 13px; font-weight: 550; text-align: left; border: 1px solid var(--line); box-shadow: none; }
+.settings-menu .settings-menu-button { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; width: 100%; min-height: 52px; padding: 0 16px; border-radius: 12px; color: var(--text); background: var(--surface); font-size: 13px; font-weight: 550; text-align: left; border: 1px solid var(--line); box-shadow: none; transition: background-color 140ms ease, border-color 140ms ease; }
 .settings-menu .settings-menu-button:hover { background: var(--surface-raised); border-color: var(--line-strong); filter: none; transform: none; }
-.settings-menu .settings-menu-button svg { flex: 0 0 auto; color: var(--text-faint); }
-.settings-menu .settings-menu-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.settings-menu .settings-menu-button svg { flex: 0 0 auto; color: var(--text-soft); }
+.settings-menu .settings-menu-button:hover svg { color: var(--accent); }
+.settings-menu .settings-menu-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; box-shadow: 0 0 0 2px var(--accent); }
+:root[data-theme="dark"] .settings-menu .settings-menu-button { background: rgba(255,255,255,.07); border-color: rgba(255,255,255,.09); box-shadow: inset 0 1px 0 rgba(255,255,255,.035); }
+:root[data-theme="dark"] .settings-menu .settings-menu-button:hover { background: rgba(255,255,255,.11); border-color: rgba(127,159,255,.25); }
+:root[data-theme="dark"] .settings-menu .settings-menu-button:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+@media (prefers-reduced-motion: reduce) { .settings-menu .settings-menu-button { transition: none; } }
 .settings-category { display: flex; flex-direction: column; gap: 12px; }
 .settings-category[hidden] { display: none !important; }
 .settings-advanced > summary { padding: 14px 16px; color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer; }
@@ -526,4 +531,31 @@ button.license-danger:focus-visible, button.license-dialog-close:focus-visible {
 .feedback-actions .feedback-cancel { color: var(--text-soft); background: transparent; border: 0; font-weight: 500; }
 .feedback-actions .feedback-send { color: #fff; background: var(--accent); border: 0; font-weight: 600; }
 .feedback-actions button:disabled { opacity: .45; }
+.mic-test.format-row { display: block; }
+.mic-test-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.mic-test .setting-copy { min-width: 0; flex: 1; }
+.mic-test .setting-note { overflow: visible; text-overflow: clip; white-space: normal; line-height: 1.5; }
+.mic-test button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; flex: 0 0 auto; min-height: 34px; padding: 0 12px; border-radius: 8px; color: var(--text-soft); background: var(--surface); border: 1px solid var(--line-strong); font-size: 12px; font-weight: 500; white-space: nowrap; box-shadow: none; }
+.mic-test button:hover:not(:disabled) { color: var(--text); background: var(--surface-raised); filter: none; transform: none; }
+.mic-test button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mic-test button.mic-test-action { width: 128px; min-width: 128px; height: 34px; }
+.mic-test-action-icon { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; flex: 0 0 15px; }
+.mic-test button.mic-test-action:disabled { opacity: .65; }
+.mic-test button.mic-test-stop { color: var(--danger); background: var(--surface); border: 1px solid var(--line); }
+.mic-test-status { display: flex; align-items: center; gap: 8px; margin-top: 12px; color: var(--text-soft); font-size: 12px; }
+.mic-test-recording-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--danger); }
+.mic-test-spinner { width: 12px; height: 12px; border: 2px solid var(--line-strong); border-top-color: var(--accent); border-radius: 50%; animation: mic-test-spin .8s linear infinite; }
+.mic-test-details { min-height: 86px; margin-top: 12px; }
+.mic-test-details .mic-test-status { min-height: 18px; margin-top: 0; font-variant-numeric: tabular-nums; }
+.mic-test-playback { display: flex; align-items: center; gap: 10px; min-height: 48px; margin-top: 8px; padding: 7px 10px; background: var(--surface-soft); border: 1px solid var(--line); border-radius: 9px; }
+.mic-test button.mic-test-play { width: 32px; min-width: 32px; height: 32px; min-height: 32px; padding: 0; }
+.mic-test-seek { appearance: none; flex: 1 1 auto; min-width: 0; width: 0; height: 4px; margin: 0; padding: 0; background: var(--line-strong); border: 0; border-radius: 999px; cursor: pointer; }
+.mic-test-seek::-webkit-slider-thumb { appearance: none; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
+.mic-test-seek:disabled { opacity: .4; cursor: default; }
+.mic-test-seek:focus-visible { outline: 2px solid var(--accent); outline-offset: 5px; }
+.mic-test-time { flex: 0 0 auto; color: var(--text-soft); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mic-test-player { display: none; }
+.mic-test-error { margin: 12px 0 0; color: var(--danger); font-size: 12px; line-height: 1.5; }
+@keyframes mic-test-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .mic-test-spinner { animation: none; } }
 @media (max-width: 380px) { .feedback-footer { align-items: flex-end; } .feedback-footer .feedback-help { max-width: 110px; } }

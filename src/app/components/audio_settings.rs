@@ -2,6 +2,7 @@ use super::*;
 
 #[component]
 pub(super) fn AudioSettings(
+    active: bool,
     recording: bool,
     busy: Signal<bool>,
     mic: Signal<bool>,
@@ -10,6 +11,7 @@ pub(super) fn AudioSettings(
     mic_level: Signal<f32>,
     mic_gain: Signal<u32>,
     voice_processing: Signal<String>,
+    noise_suppression: Signal<String>,
     system: Signal<bool>,
     sys_devices: Signal<Vec<AudioDevice>>,
     system_device: Signal<String>,
@@ -106,8 +108,8 @@ pub(super) fn AudioSettings(
                     class: "setting-note setting-note-wrap",
                     {match voice_processing.read().as_str() {
                         "off" => "Raw microphone audio without processing.",
-                        "studio" => "AI noise removal, automatic leveling, speech EQ, and compression.",
-                        _ => "AI noise removal and automatic voice leveling.",
+                        "studio" => "Noise reduction, voice leveling, EQ, and compression after recording.",
+                        _ => "Noise reduction after recording. Original audio is kept.",
                     }}
                 }
             }
@@ -133,6 +135,19 @@ pub(super) fn AudioSettings(
                 }
             }
         }
+         div { class: "format-row voice-processing-row",
+            div { class: "setting-copy",
+                span { class: "format-label", "Noise suppression" }
+                span { class: "setting-note setting-note-wrap", "Processes your microphone after recording, entirely offline." }
+            }
+            SettingsSelect {
+                aria_label: "Noise suppression model",
+                options: vec![("rnnoise".into(), "RNNoise".into()), ("deepfilternet3".into(), "DeepFilterNet3".into())],
+                selected: noise_suppression,
+                disabled: busy() || recording || voice_processing.read().as_str() == "off",
+            }
+         }
+         super::microphone_test::MicrophoneTest { active, recording, mic_device, mic_gain, voice_processing, noise_suppression }
          div {
             class: "format-row",
             span { class: "format-label", "System audio" }

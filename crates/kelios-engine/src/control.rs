@@ -134,6 +134,7 @@ pub struct EngineHandle {
     pub(super) audio_mic_enabled: bool,
     pub(super) audio_mic_device: Option<String>,
     pub(super) voice_processing: kelios_audio::VoiceProcessing,
+    pub(super) noise_suppression: kelios_audio::NoiseSuppression,
     pub(super) voice_processing_health: kelios_audio::VoiceProcessingHealth,
     pub(super) mic_stop: Option<Arc<AtomicBool>>,
     pub(super) mic_joins: Vec<JoinHandle<()>>,
@@ -284,7 +285,7 @@ impl EngineHandle {
                 source_stop.clone(),
                 self.paused.clone(),
                 self.mic_level.clone(),
-                self.voice_processing,
+                kelios_audio::VoiceProcessing::Off,
             ) {
                 Ok(capture) => capture,
                 Err(error) => {
@@ -358,7 +359,7 @@ impl EngineHandle {
             source_stop.clone(),
             self.paused.clone(),
             self.mic_level.clone(),
-            self.voice_processing,
+            kelios_audio::VoiceProcessing::Off,
         )?;
         self.mic_joins = capture.joins;
         self.voice_processing_health = capture.health;
@@ -418,9 +419,14 @@ impl EngineHandle {
     /// Order matters: signal stop → capture threads exit and drop the frame
     /// channel → transform drains and drops the encode channel → encoder
     /// finalizes the MKV and remuxes.
+    pub fn stop_without_voice_processing(mut self) -> Result<RecordingOutput> {
+        self.voice_processing = kelios_audio::VoiceProcessing::Off;
+        self.stop()
+    }
+
     pub fn stop(mut self) -> Result<RecordingOutput> {
         // Stop and drain microphone capture before stopping the clock-paced
-        // writer, so queued and partial RNNoise frames reach the final file.
+        // writer, so queued audio and speech-model lookahead reach the final file.
         if let Some(stop) = self.mic_stop.take() {
             stop.store(true, Ordering::Release);
         }
@@ -446,6 +452,7 @@ impl EngineHandle {
             .finalize()
             .map_err(|encoder_error| capture_error.or(pipeline_error).unwrap_or(encoder_error))?;
         let duration_ticks = kelios_project::seconds_to_ticks(screen.duration_s);
+        let mut audio_processing_warning = None;
         let interactions = self
             .interactions
             .lock()
@@ -474,7 +481,25 @@ impl EngineHandle {
                 project_root,
             )?;
             if screen.has_audio {
-                let waveform = match kelios_encode::summarize_media_audio(&screen.output_path) {
+                let mut audio_path = screen.output_path.clone();
+                #[cfg(target_os = "windows")]
+                if self.voice_processing != kelios_audio::VoiceProcessing::Off {
+                    let mic = project_root.join(format!("{project_id}-microphone-raw.wav"));
+                    let system = project_root.join(format!("{project_id}-system-raw.wav"));
+                    let cleaned = project_root.join(format!("{project_id}-audio-clean.wav"));
+                    let system_received = self.audio_mixer.as_ref().map(|mixer| mixer.lock().unwrap().received().0).unwrap_or(0);
+                    if system_received > 0 && !system.exists() {
+                        audio_processing_warning = Some("Voice cleanup unavailable: the raw system-audio stem could not be saved. Original mixed audio was kept.".into());
+                    } else if mic.exists() {
+                        match kelios_audio::process_recorded_microphone(&mic, &cleaned, system.exists().then_some(system.as_path()), self.voice_processing, self.noise_suppression) {
+                            Ok(()) => audio_path = cleaned,
+                            Err(error) => audio_processing_warning = Some(format!("Voice cleanup failed; original audio was kept. {error:#}")),
+                        }
+                    } else if self.audio_mic_enabled {
+                        audio_processing_warning = Some("Voice cleanup unavailable: the raw microphone stem could not be saved. Original audio was kept.".into());
+                    }
+                }
+                let waveform = match kelios_encode::summarize_media_audio(&audio_path) {
                     Ok(waveform) => waveform,
                     Err(error) => {
                         tracing::warn!("could not generate combined audio waveform: {error:#}");
@@ -482,8 +507,7 @@ impl EngineHandle {
                     }
                 };
                 let relative =
-                    screen
-                        .output_path
+                    audio_path
                         .strip_prefix(project_root)
                         .with_context(|| {
                             format!(
@@ -508,6 +532,7 @@ impl EngineHandle {
                 has_audio: screen.has_audio,
                 separate_media: false,
                 track_count: project.tracks.len(),
+                audio_processing_warning,
                 project,
             });
         }
@@ -576,18 +601,31 @@ impl EngineHandle {
                 &project_dir,
             )?;
         }
-        manifest
-            .validate()
-            .context("generated project is invalid")?;
-        let manifest_path = project_dir.join("project.json");
-        let temporary = project_dir.join(format!("project.json.{}.tmp", std::process::id()));
-        let manifest_bytes = kelios_project::encode_manifest(&manifest)?;
-        let mut manifest_file = std::fs::File::create(&temporary)
-            .with_context(|| format!("create {}", temporary.display()))?;
-        std::io::Write::write_all(&mut manifest_file, &manifest_bytes)?;
-        manifest_file.sync_all()?;
-        drop(manifest_file);
-        std::fs::rename(&temporary, &manifest_path)?;
+        // Commit a recoverable raw project before potentially lengthy cleanup.
+        // Only publish the derived audio in a second atomic manifest write.
+        crate::session::write_recording_manifest(&project_dir, &manifest)?;
+        #[cfg(target_os = "windows")]
+        if self.voice_processing != kelios_audio::VoiceProcessing::Off {
+            if let Some((_, microphone)) = self.audio_tracks.iter().find(|(kind, path)| *kind == TrackKind::Microphone && path.exists()) {
+                let cleaned = project_dir.join("microphone-clean.wav");
+                let result = (|| -> Result<ProjectManifest> {
+                    kelios_audio::process_recorded_microphone(microphone, &cleaned, None, self.voice_processing, self.noise_suppression)?;
+                    let mut processed = manifest.clone();
+                    let asset_id = processed.tracks.iter().find(|track| track.kind == TrackKind::Microphone)
+                        .and_then(|track| track.clips.first()).context("microphone track is unavailable")?.asset_id.clone();
+                    let asset = processed.assets.iter_mut().find(|asset| asset.id == asset_id).context("microphone asset is unavailable")?;
+                    asset.relative_path = "microphone-clean.wav".into();
+                    let mut reader = std::io::BufReader::new(std::fs::File::open(&cleaned)?);
+                    if let Ok(waveform) = summarize_float_wav(&mut reader, DEFAULT_WAVEFORM_POINTS_PER_SECOND) { processed.set_track_waveform(TrackKind::Microphone, waveform); }
+                    crate::session::write_recording_manifest(&project_dir, &processed)?;
+                    Ok(processed)
+                })();
+                match result {
+                    Ok(processed) => manifest = processed,
+                    Err(error) => audio_processing_warning = Some(format!("Voice cleanup failed; the original project and microphone audio were kept. {error:#}")),
+                }
+            }
+        }
         Ok(RecordingOutput {
             output_path: project_dir,
             format: screen.format,
@@ -598,6 +636,7 @@ impl EngineHandle {
             has_audio: self.audio_tracks.iter().any(|(_, path)| path.exists()),
             separate_media: true,
             track_count: manifest.tracks.len(),
+            audio_processing_warning,
             project: manifest,
         })
     }

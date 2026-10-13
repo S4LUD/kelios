@@ -247,7 +247,6 @@ impl Mixer {
         self.system_gain = system_gain.clamp(0.0, 2.0);
         self.mic_gain = mic_gain.clamp(0.0, 2.0);
     }
-
     pub fn set_mic_muted(&mut self, muted: bool) {
         self.mic_muted = self.mic_enabled && muted;
     }
@@ -334,6 +333,14 @@ impl Mixer {
         }
         self.limiter_gain = (self.limiter_gain + 0.02).min(1.0);
         Some(out)
+    }
+
+    /// Pops synchronized, unmixed system and microphone stems. Both vectors
+    /// Snapshot raw stems and drain the mix exactly once.
+    pub fn pop_mixed_with_stems(&mut self, frames: usize) -> Option<(Vec<StereoFrame>, Vec<StereoFrame>, Vec<StereoFrame>)> {
+        let system = (0..frames).map(|i| if self.system_enabled && !self.system_muted { self.sys.get(i).copied().unwrap_or([0.0; 2]) } else { [0.0; 2] }).collect();
+        let mic = (0..frames).map(|i| if self.mic_enabled && !self.mic_muted { self.mic.get(i).copied().unwrap_or([0.0; 2]) } else { [0.0; 2] }).collect();
+        self.pop_mixed(frames).map(|mixed| (mixed, system, mic))
     }
 
     /// Pops synchronized, unmixed system and microphone stems. Both vectors

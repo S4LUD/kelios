@@ -245,7 +245,6 @@ pub fn spawn_system_meter(device_id: Option<String>) -> anyhow::Result<MicMeterH
                 stop: worker_stop,
                 paused: Arc::new(AtomicBool::new(false)),
                 level: Some(worker_level),
-                voice_queue: None,
             });
         })
         .context("failed to spawn system audio meter thread")?;

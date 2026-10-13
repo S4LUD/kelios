@@ -36,6 +36,7 @@ pub(super) fn RecorderScreen(
         mic_gain: preferences.mic_gain,
         system_gain: preferences.system_gain,
         voice_processing: preferences.voice_processing,
+        noise_suppression: preferences.noise_suppression,
         corner: preferences.camera_corner,
         separate_media: preferences.separate_media,
         live_preview: preferences.live_preview,
@@ -52,6 +53,7 @@ pub(super) fn RecorderScreen(
         main { class: "recorder-home",
             RecorderOverview {
                 recording: current.recording,
+                saving: current.saving,
                 paused: current.paused,
                 recording_fps: current.fps,
                 elapsed: fmt_duration(current.elapsed_ms),

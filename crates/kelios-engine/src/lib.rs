@@ -34,7 +34,7 @@ use kelios_project::{
 use tracing::info;
 
 /// Audio device listing/selection (surfaced for the settings UI).
-pub use kelios_audio::{AudioDevice, VoiceProcessing, list_devices};
+pub use kelios_audio::{AudioDevice, VoiceProcessing, NoiseSuppression, list_devices};
 /// Camera device listing (surfaced for the settings UI).
 pub use kelios_cam::{CameraDevice, list_cameras};
 /// Native screen/window target discovery and validation for the shell.
@@ -154,6 +154,7 @@ pub struct EngineConfig {
     pub audio_system_device: Option<String>,
     /// Microphone-only cleanup; system audio always bypasses this chain.
     pub voice_processing: VoiceProcessing,
+    pub noise_suppression: NoiseSuppression,
     /// Webcam PiP (`None` = off).
     pub camera: Option<CameraConfig>,
     /// Reuse a camera preview already running in the shell.
@@ -183,6 +184,7 @@ pub struct RecordingOutput {
     pub has_audio: bool,
     pub separate_media: bool,
     pub track_count: usize,
+    pub audio_processing_warning: Option<String>,
     pub project: ProjectManifest,
 }
 

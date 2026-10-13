@@ -3,6 +3,7 @@ use super::*;
 #[component]
 pub(super) fn RecorderOverview(
     recording: bool,
+    saving: bool,
     paused: bool,
     recording_fps: u32,
     elapsed: String,
@@ -15,14 +16,16 @@ pub(super) fn RecorderOverview(
             button {
                 class: "recorder-start-orb",
                 aria_label: "Start recording",
-                disabled: busy() || recording || capture_target.read().is_empty(),
+                disabled: busy() || recording || saving || capture_target.read().is_empty(),
                 onclick: move |_| on_start.call(()),
                 span { class: "recorder-orb-ring", span { class: "recorder-orb-core" } }
             }
             h1 {
-                {if paused { "Recording paused" } else if recording { "Recording in progress" } else { "Start recording" }}
+                {if saving { "Saving recording" } else if paused { "Recording paused" } else if recording { "Recording in progress" } else { "Start recording" }}
             }
-            if paused {
+            if saving {
+                p { role: "status", "Finishing video and processing audio…" }
+            } else if paused {
                 p { "Paused at {elapsed}" }
             } else if recording {
                 p { "{recording_fps} FPS · {elapsed}" }

@@ -74,6 +74,7 @@ pub fn App() -> Element {
     let mut mic = use_signal(|| false);
     let system = use_signal(|| false);
     let voice_processing = use_signal(|| String::from("standard"));
+    let noise_suppression = use_signal(|| String::from("deepfilternet3"));
     let separate_media = use_signal(|| true);
     let live_preview = use_signal(|| false);
     let auto_zoom_enabled = use_signal(|| true);
@@ -130,6 +131,7 @@ pub fn App() -> Element {
         mic_device,
         mic_gain,
         voice_processing,
+        noise_suppression,
         system,
         system_device,
         system_gain,

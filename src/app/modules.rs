@@ -1,6 +1,8 @@
 // Reusable application chrome and settings controls.
 #[path = "components/audio_settings.rs"]
 mod audio_settings;
+#[path = "components/microphone_test.rs"]
+mod microphone_test;
 #[path = "components/brand_logo.rs"]
 mod brand_logo;
 #[path = "components/camera_settings.rs"]

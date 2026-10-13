@@ -1,0 +1,28 @@
+Kelios offline microphone speech enhancement
+===========================================
+
+DeepFilterNet3 model and Rust runtime:
+https://github.com/Rikorose/DeepFilterNet
+Pinned source: d375b2d8309e0935d165700c91da9de862a99c31
+Runtime package: deep_filter 0.5.7-pre
+Selected upstream license: MIT (see DeepFilterNet-MIT.txt).
+
+The upstream default-model feature embeds models/DeepFilterNet3_onnx.tar.gz
+in the native executable; no Python, model download or internet connection
+is required at recording time.
+Model archive SHA-256:
+c94d91f70911001c946e0fabb4aa9adc37045f45a03b56008cb0c8244cb63616
+
+Reference:
+Schroeter, Rosenkranz, Escalante-B. and Maier (2023),
+DeepFilterNet: Perceptually Motivated Real-Time Speech Enhancement.
+https://arxiv.org/abs/2305.08227
+
+Windows Audio settings offer DeepFilterNet3 and RNNoise as independent choices.
+Both process recorded microphone audio after capture stops, not during capture.
+Standard uses the selected suppressor alone; Studio adds voice leveling,
+EQ and compression. No automatic fallback changes the selected model.
+See the separately included nnnoiseless/RNNoise license notice.
+
+Noise reduction is not a guarantee of removing every animal sound or of
+preserving every utterance without artifacts. Evaluate representative audio.

@@ -72,6 +72,7 @@ include!("app/commands/ai_edit_approval.rs");
 include!("app/commands/ai_markdown.rs");
 include!("app/commands/editor_transaction_tests.rs");
 include!("app/commands/recording.rs");
+include!("app/commands/microphone_test.rs");
 include!("app/support/recording_access.rs");
 include!("app/commands/editor_loading.rs");
 include!("app/commands/project_recovery.rs");
@@ -134,6 +135,7 @@ pub fn run() {
         .manage(AppState::default())
         .manage(licensing::Service::default())
         .manage(FeedbackService::default())
+        .manage(MicrophoneTestService::default())
         .on_page_load(|webview, _| {
             // Suppress WebView's browser menu without stopping contextmenu events;
             // components can still handle right-clicks with their own menus.
@@ -234,6 +236,11 @@ pub fn run() {
             update_license,
             start_recording,
             stop_recording,
+            begin_microphone_test,
+            stop_microphone_test,
+            cancel_microphone_test,
+            get_microphone_test,
+            take_microphone_test_audio,
             delete_recording,
             pause_recording,
             resume_recording,

@@ -16,6 +16,7 @@ fn start_recording(
     mic_gain: Option<f32>,
     system_gain: Option<f32>,
     voice_processing: Option<String>,
+    noise_suppression: Option<String>,
     corner: Option<String>,
     separate_media: Option<bool>,
     live_preview: Option<bool>,
@@ -28,6 +29,9 @@ fn start_recording(
     stop_capture_previews_now();
     state.9.lock().unwrap().take();
     let mut guard = state.0.lock().unwrap();
+    if app.state::<MicrophoneTestService>().active() {
+        return OpResult::err("Stop the microphone test before recording.");
+    }
     if guard.is_some() {
         return OpResult::err("already recording");
     }
@@ -63,6 +67,10 @@ fn start_recording(
         Some("studio") => kelios_engine::VoiceProcessing::Studio,
         Some("off") => kelios_engine::VoiceProcessing::Off,
         Some(other) => return OpResult::err(format!("unknown voice processing mode: {other}")),
+    };
+    let noise_suppression = match kelios_engine::NoiseSuppression::from_id(noise_suppression.as_deref().unwrap_or("deepfilternet3")) {
+        Some(backend) => backend,
+        None => return OpResult::err("Choose a supported noise suppression model."),
     };
     let resolved_target = if let Some(region) = capture_region {
         kelios_engine::resolve_region_target(
@@ -199,6 +207,7 @@ fn start_recording(
         audio_mic_device: mic_device.filter(|s| !s.is_empty()),
         audio_system_device: system_device.filter(|s| !s.is_empty()),
         voice_processing,
+        noise_suppression,
         // The camera feed is supplied as an external track/composition so its
         // capture-excluded preview controls never appear in the recording.
         camera: None,
@@ -271,7 +280,8 @@ fn start_recording(
 }
 
 #[tauri::command]
-fn stop_recording(app: tauri::AppHandle, state: State<AppState>) -> OpResult<DoneInfo> {
+async fn stop_recording(app: tauri::AppHandle) -> OpResult<DoneInfo> {
+    let state = app.state::<AppState>();
     *state.16.lock().unwrap() = None;
     hide_recording_preview(&app);
     hide_annotation_overlay(&app, &state);
@@ -282,8 +292,9 @@ fn stop_recording(app: tauri::AppHandle, state: State<AppState>) -> OpResult<Don
     let handle = state.0.lock().unwrap().take();
     let _storage = handle.as_ref().and_then(|_| finish_recording_storage());
     let result = match handle {
-        Some(handle) => match handle.stop() {
-            Ok(output) => OpResult::ok(DoneInfo {
+        Some(handle) => match tauri::async_runtime::spawn_blocking(move || handle.stop()).await {
+            Ok(Ok(output)) => OpResult::ok(DoneInfo {
+                audio_processing_warning: output.audio_processing_warning,
                 output_path: output.output_path.to_string_lossy().into_owned(),
                 format: output.format.to_string(),
                 frames_written: output.frames_written,
@@ -295,7 +306,8 @@ fn stop_recording(app: tauri::AppHandle, state: State<AppState>) -> OpResult<Don
                 track_count: output.track_count,
                 project: output.project,
             }),
-            Err(err) => OpResult::err(format!("recording failed: {err:#}")),
+            Ok(Err(err)) => OpResult::err(format!("recording failed: {err:#}")),
+            Err(err) => OpResult::err(format!("recording finalization failed: {err}")),
         },
         None => OpResult::err("not recording"),
     };
@@ -354,7 +366,7 @@ fn delete_recording(app: tauri::AppHandle, state: State<AppState>) -> OpResult<(
     let handle = state.0.lock().unwrap().take();
     let _storage = handle.as_ref().and_then(|_| finish_recording_storage());
     let result = match handle {
-        Some(handle) => match handle.stop() {
+        Some(handle) => match handle.stop_without_voice_processing() {
             Ok(output) => remove_discarded_recording(&app, &output.output_path),
             Err(error) => Err(format!("could not finalize recording for deletion: {error:#}")),
         },
@@ -418,7 +430,8 @@ fn remove_discarded_recording(
             .map_err(|error| format!("could not delete discarded recording: {error}"))
     } else if metadata.is_file() {
         std::fs::remove_file(&output)
-            .map_err(|error| format!("could not delete discarded recording: {error}"))
+            .map_err(|error| format!("could not delete discarded recording: {error}"))?;
+        remove_combined_audio_companions(&output, &recordings_root)
     } else {
         Err("discarded recording is not a regular file or folder".to_string())
     }

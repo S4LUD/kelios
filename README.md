@@ -38,10 +38,30 @@ media to a hosted service.
 - Selectable microphone and system-audio sources on Windows and macOS
 - Independent microphone and system-audio input levels
 - Live input meters that return to zero during silence
-- Local RNNoise-based microphone noise suppression
-- Automatic voice leveling and optional studio voice enhancement
+- Offline DeepFilterNet3 microphone noise reduction on Windows (model embedded)
+- Choice of RNNoise or DeepFilterNet3, with optional Studio voice enhancement
+- Temporary microphone test recording and playback in Audio settings
 - Runtime microphone muting that writes synchronized silence without stopping
   capture or shifting the timeline
+
+Audio settings offer RNNoise and the pinned DeepFilterNet3 model, both embedded
+and entirely offline. Recording captures raw microphone audio; cleanup runs on
+a background worker after Stop, before the completed project becomes editable.
+Standard applies the chosen noise suppressor alone; Studio adds voice leveling,
+EQ and compression. Off keeps raw audio. The original microphone is retained,
+and system audio is never fed through a speech model. Cleanup writes a separate
+WAV, preserves sample duration and compensates model lookahead. Failed cleanup
+keeps the original project/audio and shows a warning rather than silently
+switching models. For combined recordings, the original MP4/MKV remains raw;
+editor preview/export use the derived audio.
+
+Audio settings can record a temporary, maximum 30-second microphone sample,
+process it with the selected settings, and play it back. No project or disk file
+is created, and leaving Audio settings discards the sample. The test limit does
+not apply to normal recordings. Real voice/animal-noise quality and installed
+Windows A/V testing remain required; noise reduction does not guarantee removal
+of every chicken call. Verify bundled model/notices with
+`node scripts/verify-deepfilternet-distribution.mjs`.
 
 ### Camera and composition
 

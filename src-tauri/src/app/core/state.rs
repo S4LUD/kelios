@@ -413,6 +413,7 @@ struct StartInfo {
 
 #[derive(Serialize, Clone)]
 struct DoneInfo {
+    audio_processing_warning: Option<String>,
     output_path: String,
     format: String,
     frames_written: u64,
@@ -469,6 +470,7 @@ struct EditorRecordingEntry {
 
 #[derive(Serialize, Clone)]
 struct StatusInfo {
+    saving: bool,
     recording: bool,
     paused: bool,
     mic_enabled: bool,

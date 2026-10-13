@@ -1,5 +1,25 @@
 // Developer navigation never permits modifying active recording output.
 static RECORDING_STORAGE: Mutex<Option<(uuid::Uuid, std::path::PathBuf, bool)>> = Mutex::new(None);
+// Only these exact app-generated companions belong to a combined recording.
+fn remove_combined_audio_companions(output: &std::path::Path, recordings_root: &std::path::Path) -> Result<(), String> {
+    let Some(stem) = output.file_stem().and_then(|name| name.to_str()) else { return Ok(()); };
+    if stem.strip_prefix("kelios-").is_none_or(|number| number.parse::<u64>().is_err()) { return Ok(()); }
+    let parent = output.parent().ok_or("Recording directory is unavailable.")?;
+    if parent.canonicalize().map_err(|e| e.to_string())? != recordings_root { return Err("Recording companions are outside the recordings folder.".into()); }
+    for suffix in ["-microphone-raw.wav", "-system-raw.wav", "-audio-clean.wav"] {
+        let path = parent.join(format!("{stem}{suffix}"));
+        match path.symlink_metadata() {
+            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {
+                if path.canonicalize().map_err(|e| e.to_string())?.parent() != Some(recordings_root) { return Err("Audio companion is outside the recordings folder.".into()); }
+                std::fs::remove_file(path).map_err(|e| format!("Could not remove recording audio companion: {e}"))?;
+            }
+            Ok(_) => return Err("Recording audio companion is not a regular file.".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(())
+}
 struct RecordingStorageLease {
     id: uuid::Uuid,
     release_on_drop: bool,

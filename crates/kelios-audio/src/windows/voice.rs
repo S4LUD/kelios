@@ -1,13 +1,13 @@
+use super::deep_filter::{DeepFilter, FRAME_SIZE};
 use super::*;
 
 pub const MIX_RATE: u32 = 48_000;
 /// One stereo frame on the shared 48 kHz media clock.
 pub type StereoFrame = [f32; 2];
-pub(super) const VOICE_QUEUE_CAPACITY: usize = 8;
 
 /// One user-facing voice chain rather than independent filters that can
-/// conflict. Standard enables AI suppression and leveling; Studio adds
-/// speech-focused EQ and compression.
+/// conflict. Standard uses the selected offline suppressor alone; Studio adds leveling,
+/// speech-focused EQ and compression. Neither runs during capture.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum VoiceProcessing {
     Off,
@@ -18,11 +18,15 @@ pub enum VoiceProcessing {
 
 pub(super) struct VoiceProcessor {
     mode: VoiceProcessing,
-    denoiser: Option<Box<nnnoiseless::DenoiseState<'static>>>,
+    deep_filter: Option<DeepFilter>,
+    rnnoise: Option<Box<nnnoiseless::DenoiseState<'static>>>,
+    skip_delay: usize,
+    input_frames: usize,
+    output_frames: usize,
+    finished: bool,
     input: VecDeque<f32>,
     input_frame: Vec<f32>,
     clean_frame: Vec<f32>,
-    primed: bool,
     level_gain: f32,
     high_pass_input: f32,
     high_pass_output: f32,
@@ -32,84 +36,152 @@ pub(super) struct VoiceProcessor {
 }
 
 impl VoiceProcessor {
-    pub(super) fn new(mode: VoiceProcessing) -> Self {
-        Self {
+    #[cfg(test)]
+    pub(super) fn new(mode: VoiceProcessing) -> anyhow::Result<Self> {
+        Self::with_backend(mode, NoiseSuppression::DeepFilterNet3)
+    }
+
+    pub(super) fn with_backend(mode: VoiceProcessing, backend: NoiseSuppression) -> anyhow::Result<Self> {
+        let enabled = mode != VoiceProcessing::Off;
+        let rnnoise = (enabled && backend == NoiseSuppression::Rnnoise).then(nnnoiseless::DenoiseState::new);
+        let deep_filter = if !enabled || backend != NoiseSuppression::DeepFilterNet3 {
+            None
+        } else {
+            Some(DeepFilter::new()?)
+        };
+        let skip_delay = if rnnoise.is_some() { FRAME_SIZE } else { deep_filter.as_ref().map_or(0, DeepFilter::delay_frames) };
+        Ok(Self {
             mode,
-            denoiser: (mode != VoiceProcessing::Off).then(nnnoiseless::DenoiseState::new),
+            deep_filter,
+            rnnoise,
+            skip_delay,
+            input_frames: 0,
+            output_frames: 0,
+            finished: false,
             input: VecDeque::with_capacity(nnnoiseless::DenoiseState::FRAME_SIZE * 2),
             input_frame: Vec::with_capacity(nnnoiseless::DenoiseState::FRAME_SIZE),
             clean_frame: vec![0.0; nnnoiseless::DenoiseState::FRAME_SIZE],
-            primed: false,
             level_gain: 1.0,
             high_pass_input: 0.0,
             high_pass_output: 0.0,
             presence_low: 0.0,
             compressor_envelope: 0.0,
             compressor_gain: 1.0,
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn reset(&mut self) -> anyhow::Result<()> {
+        if let Some(model) = self.deep_filter.as_mut() {
+            model.reset()?;
         }
+        if self.rnnoise.is_some() { self.rnnoise = Some(nnnoiseless::DenoiseState::new()); }
+        self.input.clear();
+        self.input_frames = 0;
+        self.output_frames = 0;
+        self.finished = false;
+        self.skip_delay = if self.rnnoise.is_some() { FRAME_SIZE } else { self.deep_filter.as_ref().map_or(0, DeepFilter::delay_frames) };
+        self.level_gain = 1.0;
+        self.high_pass_input = 0.0;
+        self.high_pass_output = 0.0;
+        self.presence_low = 0.0;
+        self.compressor_envelope = 0.0;
+        self.compressor_gain = 1.0;
+        Ok(())
     }
 
-    pub(super) fn reset(&mut self) {
-        *self = Self::new(self.mode);
-    }
 
-    pub(super) fn process(&mut self, frames: &[StereoFrame]) -> Vec<StereoFrame> {
+    pub(super) fn process(&mut self, frames: &[StereoFrame]) -> anyhow::Result<Vec<StereoFrame>> {
+        anyhow::ensure!(!self.finished, "voice stream must be reset after finishing");
+        self.input_frames += frames.len();
         if self.mode == VoiceProcessing::Off {
-            return frames.to_vec();
+            self.output_frames += frames.len();
+            return Ok(frames.to_vec());
         }
-        self.input.extend(frames.iter().map(|frame| frame[0]));
-        let frame_size = nnnoiseless::DenoiseState::FRAME_SIZE;
+        self.input.extend(frames.iter().map(|frame| {
+            if frame[0].is_finite() {
+                frame[0].clamp(-1.0, 1.0)
+            } else {
+                0.0
+            }
+        }));
+        let frame_size = FRAME_SIZE;
         let mut output = Vec::with_capacity(frames.len());
         while self.input.len() >= frame_size {
-            self.process_frame_into(frame_size, &mut output);
+            self.process_frame_into(&mut output)?;
         }
-        output
+        Ok(output)
     }
 
-    /// Flushes a final partial RNNoise frame without extending media time.
-    pub(super) fn finish(&mut self) -> Vec<StereoFrame> {
-        if self.mode == VoiceProcessing::Off || self.input.is_empty() {
-            return Vec::new();
+    /// Drain model lookahead as well as a partial frame. Never lose the final
+    /// syllables or add samples to the source timeline.
+    pub(super) fn finish(&mut self) -> anyhow::Result<Vec<StereoFrame>> {
+        if self.finished {
+            return Ok(Vec::new());
         }
-        let pending = self.input.len();
-        self.input
-            .resize(nnnoiseless::DenoiseState::FRAME_SIZE, 0.0);
-        let mut output = Vec::with_capacity(pending);
-        self.process_frame_into(pending, &mut output);
-        output
-    }
-
-    fn process_frame_into(&mut self, emitted: usize, output: &mut Vec<StereoFrame>) {
-        let frame_size = nnnoiseless::DenoiseState::FRAME_SIZE;
-        self.input_frame.clear();
-        self.input_frame.extend(
-            self.input
-                .drain(..frame_size)
-                .map(|sample| sample * 32_768.0),
+        if self.mode == VoiceProcessing::Off || self.input_frames == 0 {
+            self.finished = true;
+            return Ok(Vec::new());
+        }
+        let remaining = self.input_frames - self.output_frames;
+        let mut output = Vec::with_capacity(remaining);
+        let budget = (remaining + self.skip_delay).div_ceil(FRAME_SIZE) + 1;
+        for _ in 0..budget {
+            if self.output_frames == self.input_frames {
+                break;
+            }
+            self.input.resize(FRAME_SIZE, 0.0);
+            self.process_frame_into(&mut output)?;
+        }
+        anyhow::ensure!(
+            self.output_frames == self.input_frames,
+            "voice model did not drain its lookahead"
         );
+        self.finished = true;
+        self.input.clear();
+        Ok(output)
+    }
+
+    fn process_frame_into(&mut self, output: &mut Vec<StereoFrame>) -> anyhow::Result<()> {
+        let frame_size = FRAME_SIZE;
+        self.input_frame.clear();
+        self.input_frame.extend(self.input.drain(..frame_size));
         self.clean_frame.fill(0.0);
-        let vad = self
-            .denoiser
-            .as_mut()
-            .expect("enabled voice processing has a denoiser")
-            .process_frame(&mut self.clean_frame, &self.input_frame);
+        let confidence = if let Some(rnnoise) = self.rnnoise.as_mut() {
+            for sample in &mut self.input_frame { *sample *= 32_768.0; }
+            let confidence = rnnoise.process_frame(&mut self.clean_frame, &self.input_frame);
+            for sample in &mut self.clean_frame { *sample /= 32_768.0; }
+            confidence
+        } else {
+            let snr = self
+                .deep_filter
+                .as_mut()
+                .expect("enabled processing has an offline model")
+                .process(&self.input_frame, &mut self.clean_frame)?;
+            // This is an SNR estimate, not a speaker/animal classifier.
+            if snr >= 10.0 { 1.0 } else { 0.0 }
+        };
         let mut clean = std::mem::take(&mut self.clean_frame);
         for sample in &mut clean {
-            *sample = (*sample / 32_768.0).clamp(-1.0, 1.0);
+            *sample = sample.clamp(-1.0, 1.0);
         }
-        // RNNoise's first synthesized frame has no preceding context.
-        // Replace that warm-up artifact with equal-duration silence so
-        // the media timeline never becomes shorter.
-        if !self.primed {
-            clean.fill(0.0);
-            self.primed = true;
-        }
-        self.apply_leveling(&mut clean, vad);
         if self.mode == VoiceProcessing::Studio {
+            self.apply_leveling(&mut clean, confidence);
             self.apply_studio_enhancement(&mut clean);
         }
-        output.extend(clean.iter().take(emitted).map(|sample| [*sample, *sample]));
+        let skip = self.skip_delay.min(frame_size);
+        self.skip_delay -= skip;
+        let emitted = (frame_size - skip).min(self.input_frames - self.output_frames);
+        output.extend(
+            clean
+                .iter()
+                .skip(skip)
+                .take(emitted)
+                .map(|sample| [*sample, *sample]),
+        );
+        self.output_frames += emitted;
         self.clean_frame = clean;
+        Ok(())
     }
 
     fn apply_leveling(&mut self, samples: &mut [f32], vad: f32) {
@@ -119,7 +191,7 @@ impl VoiceProcessor {
         // Adapt only while speech is likely present. This prevents silence
         // and residual room noise from being amplified between sentences.
         if vad >= 0.45 && rms > 0.003 {
-            let desired = (0.10 / rms).clamp(0.5, 4.0);
+            let desired = (0.10 / rms).clamp(0.5, 2.0);
             let smoothing = if desired < self.level_gain {
                 0.35
             } else {

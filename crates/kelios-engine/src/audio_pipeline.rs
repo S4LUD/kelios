@@ -1,5 +1,9 @@
 use super::*;
 
+fn audio_blocks_due(elapsed: Duration) -> u128 {
+    elapsed.as_nanos() / 20_000_000
+}
+
 /// Drains mixed audio into a raw f32le stereo sidecar until `stop`, then
 /// flushes leftovers so the mux sees the full take.
 pub(super) fn run_audio_writer(
@@ -18,25 +22,37 @@ pub(super) fn run_audio_writer(
         }
     };
     const BLOCK_FRAMES: usize = 960; // 20 ms at 48 kHz
+    #[cfg(target_os = "windows")]
+    let (system_path, mic_path, mut system_file, mut mic_file) = {
+        let base = path.with_extension("");
+        let system = base.with_file_name(format!("{}-system-raw.wav", base.file_name().unwrap().to_string_lossy()));
+        let mic = base.with_file_name(format!("{}-microphone-raw.wav", base.file_name().unwrap().to_string_lossy()));
+        let sys_file = create_float_wav(&system).ok();
+        let mic_file = create_float_wav(&mic).ok();
+        (system, mic, sys_file, mic_file)
+    };
     const BLOCK_NANOS: u128 = 20_000_000;
     let mut blocks_written: u128 = 0;
     let mut frames_total: u64 = 0;
     loop {
-        if paused.load(Ordering::Acquire) {
-            if stop.load(Ordering::Relaxed) {
-                break;
-            }
-            mixer.lock().unwrap().clear_queued();
-            std::thread::sleep(Duration::from_millis(10));
-            continue;
-        }
-        let blocks_due = clock.elapsed().as_nanos() / BLOCK_NANOS;
+        let is_paused = paused.load(Ordering::Acquire);
+        let stopping = stop.load(Ordering::Acquire);
+        let blocks_due = audio_blocks_due(clock.elapsed());
         while blocks_written < blocks_due {
+            #[cfg(not(target_os = "windows"))]
             let mono = mixer
                 .lock()
                 .unwrap()
                 .pop_mixed(BLOCK_FRAMES)
                 .unwrap_or_else(|| vec![[0.0; 2]; BLOCK_FRAMES]);
+            #[cfg(target_os = "windows")]
+            let mono = {
+                let (mixed, system, mic) = mixer.lock().unwrap().pop_mixed_with_stems(BLOCK_FRAMES)
+                    .unwrap_or_else(|| (vec![[0.0; 2]; BLOCK_FRAMES], vec![[0.0; 2]; BLOCK_FRAMES], vec![[0.0; 2]; BLOCK_FRAMES]));
+                if let Some(stem) = system_file.as_mut() && stem.write_all(&stereo_f32_bytes(&system)).is_err() { system_file = None; let _ = std::fs::remove_file(&system_path); }
+                if let Some(stem) = mic_file.as_mut() && stem.write_all(&stereo_f32_bytes(&mic)).is_err() { mic_file = None; let _ = std::fs::remove_file(&mic_path); }
+                mixed
+            };
             let mut bytes = Vec::with_capacity(mono.len() * 8);
             for [left, right] in &mono {
                 bytes.extend_from_slice(&left.to_le_bytes());
@@ -49,7 +65,20 @@ pub(super) fn run_audio_writer(
             frames_total += mono.len() as u64;
             blocks_written += 1;
         }
+        if is_paused {
+            mixer.lock().unwrap().clear_queued();
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
         if stop.load(Ordering::Relaxed) {
+            // Stop may arrive after we computed the running horizon.
+            // Re-enter once to drain the full final clock before closing files.
+            if !stopping {
+                continue;
+            }
             break;
         }
         let next_nanos = (blocks_written + 1) * BLOCK_NANOS;
@@ -57,6 +86,11 @@ pub(super) fn run_audio_writer(
         std::thread::sleep(Duration::from_nanos(remaining.min(BLOCK_NANOS) as u64));
     }
     let received = mixer.lock().unwrap().received();
+    #[cfg(target_os = "windows")]
+    {
+        finalize_float_wav(system_file, &system_path, frames_total, received.0);
+        finalize_float_wav(mic_file, &mic_path, frames_total, received.1);
+    }
     if received.0 == 0 && received.1 == 0 {
         drop(file);
         let _ = std::fs::remove_file(&path);
@@ -192,15 +226,9 @@ pub(super) fn run_stem_writer(
     let mut blocks_written = 0u128;
     let mut frames_total = 0u64;
     loop {
-        if paused.load(Ordering::Acquire) {
-            if stop.load(Ordering::Relaxed) {
-                break;
-            }
-            mixer.lock().unwrap().clear_queued();
-            std::thread::sleep(Duration::from_millis(10));
-            continue;
-        }
-        let blocks_due = clock.elapsed().as_nanos() / BLOCK_NANOS;
+        let is_paused = paused.load(Ordering::Acquire);
+        let stopping = stop.load(Ordering::Acquire);
+        let blocks_due = audio_blocks_due(clock.elapsed());
         while blocks_written < blocks_due {
             let (system, mic) = mixer
                 .lock()
@@ -222,11 +250,22 @@ pub(super) fn run_stem_writer(
             frames_total += BLOCK_FRAMES as u64;
             blocks_written += 1;
         }
+        if is_paused {
+            mixer.lock().unwrap().clear_queued();
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
         if stop.load(Ordering::Relaxed) {
+            if !stopping {
+                continue;
+            }
             break;
         }
-        let remaining =
-            ((blocks_written + 1) * BLOCK_NANOS).saturating_sub(clock.elapsed().as_nanos());
+        let remaining = ((blocks_written + 1) * BLOCK_NANOS)
+            .saturating_sub(clock.elapsed().as_nanos());
         std::thread::sleep(Duration::from_nanos(remaining.min(BLOCK_NANOS) as u64));
     }
     let received = mixer.lock().unwrap().received();
@@ -293,6 +332,84 @@ pub(super) fn write_float_wav_header(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn raw_audio_writer_uses_the_full_source_clock() {
+        assert_eq!(audio_blocks_due(Duration::from_millis(60)), 3);
+        assert_eq!(audio_blocks_due(Duration::from_millis(120)), 6);
+    }
+
+    #[test]
+    fn raw_mixed_and_stem_writers_commit_the_full_frozen_timeline() {
+        for stems in [false, true] {
+            let id = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let directory =
+                std::env::temp_dir().join(format!("kelios-dfn-writer-{}-{id}", std::process::id()));
+            std::fs::create_dir(&directory).unwrap();
+            let mixed = directory.join("mixed.pcm");
+            let system = directory.join("system.wav");
+            let mic = directory.join("microphone.wav");
+            let mixer = Arc::new(Mutex::new(kelios_audio::Mixer::new(true, true)));
+            {
+                let mut mix = mixer.lock().unwrap();
+                mix.push_sys(&vec![[0.2; 2]; 9600]);
+                mix.push_mic(&vec![[0.1; 2]; 9600]);
+            }
+            let clock = MediaClock::stopped();
+            clock.start();
+            let stop = Arc::new(AtomicBool::new(false));
+            let worker = {
+                let mixer = mixer.clone();
+                let clock = clock.clone();
+                let stop = stop.clone();
+                let mixed = mixed.clone();
+                let system = system.clone();
+                let mic = mic.clone();
+                std::thread::spawn(move || {
+                    let paused = Arc::new(AtomicBool::new(false));
+                    if stems {
+                        run_stem_writer(system, mic, true, true, mixer, stop, clock, paused);
+                    } else {
+                        run_audio_writer(mixed, mixer, stop, clock, paused);
+                    }
+                })
+            };
+            std::thread::sleep(Duration::from_millis(120));
+            clock.pause();
+            let expected = (clock.elapsed().as_nanos() / 20_000_000) as usize * 960 * 8;
+            stop.store(true, Ordering::Release);
+            worker.join().unwrap();
+            for (path, header, value) in if stems {
+                vec![(&system, 44, 0.2f32), (&mic, 44, 0.1f32)]
+            } else {
+                vec![(&mixed, 0, 0.3f32)]
+            } {
+                let bytes = std::fs::read(path).unwrap();
+                assert_eq!(
+                    bytes.len(),
+                    expected + header,
+                    "lookahead must not truncate the final audio blocks"
+                );
+                let first = f32::from_le_bytes(bytes[header..header + 4].try_into().unwrap());
+                assert!(
+                    (first - value).abs() < 1e-6,
+                    "buffering must not prepend model-delay silence"
+                );
+                std::fs::remove_file(path).unwrap();
+            }
+            if !stems {
+                for name in ["mixed-system-raw.wav", "mixed-microphone-raw.wav"] {
+                    let path = directory.join(name);
+                    let bytes = std::fs::read(&path).unwrap();
+                    assert_eq!(bytes.len(), expected + 44);
+                    std::fs::remove_file(path).unwrap();
+                }
+            }
+            std::fs::remove_dir(directory).unwrap();
+        }
+    }
 
     fn camera_slot(sequence: u64) -> kelios_cam::CamSlot {
         Arc::new(Mutex::new(Some(kelios_cam::CamFrame {
