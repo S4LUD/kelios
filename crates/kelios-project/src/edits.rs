@@ -254,8 +254,11 @@ impl ProjectManifest {
         }
     }
 
-    fn apply_edit_unchecked(&mut self, operation: EditOperation) -> Result<(), ProjectEditError> {
+    pub(super) fn apply_edit_unchecked(&mut self, operation: EditOperation) -> Result<(), ProjectEditError> {
         match operation {
+            EditOperation::TransformSelection { ids, mode, delta_ticks } => {
+                self.transform_selection(&ids, mode, delta_ticks)?;
+            }
             EditOperation::SetZoomOverride { zoom } => {
                 if let Some(existing)=self.zoom_overrides.iter_mut().find(|v|v.id==zoom.id) { *existing=zoom; }
                 else { self.zoom_overrides.push(zoom); }

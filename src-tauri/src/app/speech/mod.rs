@@ -11,9 +11,9 @@ use std::{
     time::{Duration, Instant},
 };
 const MODEL_FILES: [&str; 4] = [
-    "encoder-epoch-99-avg-1.int8.onnx",
-    "decoder-epoch-99-avg-1.int8.onnx",
-    "joiner-epoch-99-avg-1.int8.onnx",
+    "encoder.int8.onnx",
+    "decoder.int8.onnx",
+    "joiner.int8.onnx",
     "tokens.txt",
 ];
 const OUTPUT_LIMIT: u64 = 2 * 1024 * 1024;
@@ -44,19 +44,27 @@ struct Recognition {
     text: String,
     tokens: Vec<String>,
     timestamps: Vec<f64>,
+    #[serde(default)]
+    durations: Vec<f64>,
 }
 
 impl Recognizer {
+    #[cfg(test)]
     pub fn open(root: PathBuf) -> Result<Self, String> {
+        Self::open_cancellable(root, &AtomicBool::new(false))
+    }
+    pub fn open_cancellable(root: PathBuf, cancel: &AtomicBool) -> Result<Self, String> {
         let required = MODEL_FILES
             .iter()
             .map(|f| format!("model/{f}"))
             .chain([
                 "runtime/sherpa-onnx-offline.exe".into(),
                 "runtime/onnxruntime.dll".into(),
+                "runtime/sherpa-onnx-vad.exe".into(),
+                "model/silero_vad.onnx".into(),
             ])
             .collect::<Vec<_>>();
-        verify_bundle(&root, "zipformer-en-2023-06-26-int8", &required)?;
+        verify_bundle_cancellable(&root, "parakeet-tdt-0.6b-v2-int8", &required, Some(cancel))?;
         Ok(Self { root })
     }
     pub fn transcribe(
@@ -73,34 +81,132 @@ impl Recognizer {
         if wav.len() <= 44 || wav.len() > 44 + 16000 * 2 * 120 {
             return Err("Invalid or oversized caption audio chunk.".into());
         }
+        if ticks == 0
+            || source_end <= source_start
+            || &wav[..4] != b"RIFF"
+            || &wav[8..16] != b"WAVEfmt "
+            || &wav[36..40] != b"data"
+            || u16::from_le_bytes(wav[20..22].try_into().unwrap()) != 1
+            || u16::from_le_bytes(wav[22..24].try_into().unwrap()) != 1
+            || u32::from_le_bytes(wav[24..28].try_into().unwrap()) != 16000
+            || u16::from_le_bytes(wav[34..36].try_into().unwrap()) != 16
+            || (wav.len() - 44) % 2 != 0
+            || u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize != wav.len() - 44
+        {
+            return Err("Invalid caption audio format. Expected mono PCM16 at 16 kHz.".into());
+        }
         let scratch = tempfile::Builder::new()
             .prefix("kelios-captions-")
             .tempdir()
             .map_err(|_| "Cannot create private caption working files.")?;
         let input = scratch.path().join("audio.wav");
         std::fs::write(&input, wav).map_err(|_| "Cannot prepare caption audio.")?;
-        let threads = std::thread::available_parallelism()
-            .map_or(1, usize::from)
-            .saturating_sub(1)
-            .clamp(1, 4);
-        let mut command = Command::new(self.root.join("runtime/sherpa-onnx-offline.exe"));
+        // Detect speech on the unmodified source clock; never concatenate
+        // detected regions, which would discard the user's pauses.
+        let mut vad = self.command("sherpa-onnx-vad.exe", scratch.path());
+        vad.arg(path_arg(
+            "--silero-vad-model=",
+            &self.root.join("model/silero_vad.onnx"),
+        ))
+        .args([
+            "--silero-vad-threshold=0.5",
+            "--silero-vad-min-speech-duration=0.15",
+            "--silero-vad-min-silence-duration=0.6",
+            "--silero-vad-max-speech-duration=25",
+        ])
+        .arg(&input)
+        .arg(scratch.path().join("discard.wav"));
+        let detected = run_captured(
+            vad.spawn().map_err(|_| "Cannot start speech detection.")?,
+            cancel,
+        )?;
+        let sample_count = (wav.len() - 44) / 2;
+        let ranges = speech_ranges(&detected.stderr, sample_count)?;
+        if ranges.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut command = self.command("sherpa-onnx-offline.exe", scratch.path());
         for (flag, name) in ["encoder", "decoder", "joiner", "tokens"]
             .into_iter()
             .zip(MODEL_FILES)
         {
-            let mut arg = std::ffi::OsString::from(format!("--{flag}="));
-            arg.push(self.root.join("model").join(name));
-            command.arg(arg);
+            command.arg(path_arg(
+                &format!("--{flag}="),
+                &self.root.join("model").join(name),
+            ));
         }
+        command.args([
+            "--model-type=nemo_transducer",
+            "--decoding-method=greedy_search",
+            "--debug=false",
+        ]);
+        let mut slices = Vec::new();
+        for (i, (start, end)) in ranges.into_iter().enumerate() {
+            if cancel.load(Ordering::Acquire) {
+                return Err("Caption generation canceled.".into());
+            }
+            // Preserve context, then clamp captions to the detected speech span.
+            let first = start.saturating_sub(1920);
+            let last = end.saturating_add(1920).min(sample_count);
+            let path = scratch.path().join(format!("speech-{i}.wav"));
+            let pcm = &wav[44 + first * 2..44 + last * 2];
+            let mut slice = wav[..44].to_vec();
+            slice[4..8].copy_from_slice(&((pcm.len() + 36) as u32).to_le_bytes());
+            slice[40..44].copy_from_slice(&(pcm.len() as u32).to_le_bytes());
+            slice.extend_from_slice(pcm);
+            std::fs::write(&path, slice).map_err(|_| "Cannot prepare speech region.")?;
+            command.arg(path);
+            slices.push((first, last, start, end));
+        }
+        let bytes = run_bounded(
+            command
+                .spawn()
+                .map_err(|_| "Cannot start the packaged speech engine.")?,
+            cancel,
+        )?;
+        let results = std::str::from_utf8(&bytes)
+            .map_err(|_| "Invalid speech result encoding.")?
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .collect::<Vec<_>>();
+        if results.len() != slices.len() {
+            return Err(
+                "Incomplete speech recognition result. Existing captions were kept.".into(),
+            );
+        }
+        let at = |sample: usize| {
+            source_start
+                .saturating_add((sample as u64) * u64::from(ticks) / 16000)
+                .min(source_end)
+        };
+        let mut words = Vec::new();
+        for (result, (first, last, start, end)) in results.into_iter().zip(slices) {
+            for mut word in aligned_words(result.as_bytes(), at(first), at(last), ticks)? {
+                word.start = word.start.max(at(start));
+                word.end = word.end.min(at(end));
+                if word.end > word.start {
+                    words.push(word);
+                }
+            }
+        }
+        Ok(words)
+    }
+
+    fn command(&self, name: &str, directory: &Path) -> Command {
+        let mut command = Command::new(self.root.join("runtime").join(name));
+        let threads = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .saturating_sub(1)
+            .clamp(1, 4);
+        let prefix = if name == "sherpa-onnx-vad.exe" {
+            "vad-"
+        } else {
+            ""
+        };
         command
-            .args([
-                "--provider=cpu",
-                "--decoding-method=greedy_search",
-                "--debug=false",
-            ])
-            .arg(format!("--num-threads={threads}"))
-            .arg(&input)
-            .current_dir(scratch.path())
+            .arg(format!("--{prefix}num-threads={threads}"))
+            .arg(format!("--{prefix}provider=cpu"))
+            .current_dir(directory)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -108,23 +214,30 @@ impl Recognizer {
         {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x0800_0000);
-            // Required DLLs sit beside the executable; never load PATH/CWD DLLs.
             if let Some(system_root) = std::env::var_os("SystemRoot") {
                 command.env("PATH", PathBuf::from(system_root).join("System32"));
             }
         }
-        let child = command
-            .spawn()
-            .map_err(|_| "Cannot start the packaged speech engine.")?;
-        aligned_words(
-            &run_bounded(child, cancel)?,
-            source_start,
-            source_end,
-            ticks,
-        )
+        command
     }
 }
 fn verify_bundle(root: &Path, model: &str, required: &[String]) -> Result<(), String> {
+    verify_bundle_cancellable(root, model, required, None)
+}
+fn verify_bundle_cancellable(
+    root: &Path,
+    model: &str,
+    required: &[String],
+    cancel: Option<&AtomicBool>,
+) -> Result<(), String> {
+    let check_cancel = || {
+        if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+            Err("Caption generation canceled.".to_owned())
+        } else {
+            Ok(())
+        }
+    };
+    check_cancel()?;
     if !cfg!(all(target_os = "windows", target_arch = "x86_64")) {
         return Err("Local captions currently require Windows x64.".into());
     }
@@ -163,6 +276,7 @@ fn verify_bundle(root: &Path, model: &str, required: &[String]) -> Result<(), St
         let mut hash = Sha256::new();
         let mut buffer = [0u8; 65536];
         loop {
+            check_cancel()?;
             let count = file
                 .read(&mut buffer)
                 .map_err(|_| "Cannot read the speech pack.")?;
@@ -223,7 +337,9 @@ impl VoiceSynth {
             return Err("Voice creation canceled.".into());
         }
         // Never silently omit out-of-dictionary words in this lexicon voice.
-        let normalized = text.replace(['-', '—', '\n', '\r'], " ").replace(['’','‘'],"'");
+        let normalized = text
+            .replace(['-', '—', '\n', '\r'], " ")
+            .replace(['’', '‘'], "'");
         for part in normalized.split_whitespace() {
             let word = part
                 .trim_matches(|c: char| !c.is_alphanumeric())
@@ -297,7 +413,14 @@ fn read_bounded(reader: impl Read) -> Result<Vec<u8>, String> {
     }
     Ok(bytes)
 }
+struct Captured {
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
 fn run_bounded(child: Child, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+    Ok(run_captured(child, cancel)?.stdout)
+}
+fn run_captured(child: Child, cancel: &AtomicBool) -> Result<Captured, String> {
     let mut child = ChildGuard(child);
     let stdout = child
         .0
@@ -337,24 +460,71 @@ fn run_bounded(child: Child, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
         let bytes = output
             .join()
             .map_err(|_| "Speech result reader failed.")??;
-        let _ = diagnostics
+        let stderr = diagnostics
             .join()
             .map_err(|_| "Speech diagnostic reader failed.")??;
         if !status.success() {
+            #[cfg(test)]
+            eprintln!("Speech worker failed: {}", String::from_utf8_lossy(&stderr));
             return Err(
                 "Local transcription failed. Check the speech pack and audio source.".into(),
             );
         }
-        Ok(bytes)
+        Ok(Captured {
+            stdout: bytes,
+            stderr,
+        })
     })
 }
+fn path_arg(prefix: &str, path: &Path) -> std::ffi::OsString {
+    let mut arg = std::ffi::OsString::from(prefix);
+    arg.push(path);
+    arg
+}
+
+/// The pinned VAD executable writes only its numeric segment ranges to stderr,
+/// alongside diagnostic text. Validate every range against the actual PCM.
+fn speech_ranges(bytes: &[u8], samples: usize) -> Result<Vec<(usize, usize)>, String> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "Invalid speech detection result.")?;
+    let mut ranges = Vec::new();
+    for line in text.lines() {
+        let Some((a, b)) = line.trim().split_once(" -- ") else {
+            continue;
+        };
+        let (Ok(start), Ok(end)) = (a.parse::<f64>(), b.parse::<f64>()) else {
+            continue;
+        };
+        if !start.is_finite()
+            || !end.is_finite()
+            || start < 0.0
+            || start >= end
+            || end * 16000.0 > samples as f64 + 512.0
+        {
+            return Err("Invalid detected speech range.".into());
+        }
+        let start = (start * 16000.0).round() as usize;
+        let end = ((end * 16000.0).round() as usize).min(samples);
+        if end <= start
+            || ranges.last().is_some_and(|&(_, previous)| start < previous)
+            || ranges.len() >= 1000
+        {
+            return Err("Invalid or excessive speech regions.".into());
+        }
+        ranges.push((start, end));
+    }
+    Ok(ranges)
+}
+
 fn aligned_words(bytes: &[u8], offset: u64, end: u64, ticks: u32) -> Result<Vec<Word>, String> {
     if ticks == 0 || end <= offset {
         return Err("Invalid transcription timebase.".into());
     }
     let result: Recognition =
         serde_json::from_slice(bytes).map_err(|_| "Invalid local transcription result.")?;
-    if result.tokens.len() != result.timestamps.len() || result.tokens.len() > 10000 {
+    if result.tokens.len() != result.timestamps.len()
+        || result.tokens.len() != result.durations.len()
+        || result.tokens.len() > 10000
+    {
         return Err("The speech engine returned invalid token alignment.".into());
     }
     if result.tokens.is_empty() {
@@ -367,11 +537,20 @@ fn aligned_words(bytes: &[u8], offset: u64, end: u64, ticks: u32) -> Result<Vec<
     let duration = (end - offset) as f64 / f64::from(ticks);
     let mut groups: Vec<(String, f64, f64)> = Vec::new();
     let mut previous = 0.0;
-    for (token, time) in result.tokens.iter().zip(&result.timestamps) {
+    let mut boundary = false;
+    for ((token, time), span) in result
+        .tokens
+        .iter()
+        .zip(&result.timestamps)
+        .zip(&result.durations)
+    {
         if !time.is_finite()
+            || !span.is_finite()
             || *time < previous
             || *time < 0.0
-            || *time >= duration
+            || *span < 0.0
+            || *span > duration
+            || *time > duration + 0.5
             || token.is_empty()
             || token.chars().any(char::is_control)
             || token.starts_with('<')
@@ -380,29 +559,41 @@ fn aligned_words(bytes: &[u8], offset: u64, end: u64, ticks: u32) -> Result<Vec<
         }
         previous = *time;
         let normalized = token.replace('▁', " ");
-        let starts_word = normalized.starts_with(' ');
+        let starts_word = normalized.starts_with(' ') || boundary;
         let text = normalized.trim();
         if text.is_empty() {
+            boundary = true;
             continue;
         }
+        let punctuation = !text.chars().any(char::is_alphanumeric);
+        if punctuation {
+            if let Some(last) = groups.last_mut() {
+                last.0.push_str(text);
+            }
+            continue;
+        }
+        boundary = false;
+        if *time >= duration {
+            return Err("Speech word lies outside its audio region.".into());
+        }
+        let finish = (*time + *span).min(duration);
         if starts_word || groups.is_empty() {
-            groups.push((text.into(), *time, *time));
+            groups.push((text.into(), *time, finish));
         } else if let Some(last) = groups.last_mut() {
             last.0.push_str(text);
-            last.2 = *time;
+            last.2 = last.2.max(finish);
         }
     }
     let mut words = Vec::new();
-    for (i, (text, start, last_token)) in groups.iter().enumerate() {
-        // This model reports token onsets, not measured word offsets. Estimate
-        // ends using one 80ms subsampled frame, capped at the next word and EOF.
-        // Never stretch a caption across the following silence.
+    for (i, (text, start, finish)) in groups.iter().enumerate() {
         let next = groups.get(i + 1).map_or(duration, |g| g.1);
-        let finish = (last_token + 0.08).min(next).min(duration);
         let a = offset + (*start * f64::from(ticks)).round() as u64;
-        let b = (offset + (finish * f64::from(ticks)).round() as u64).min(end);
+        let b = (offset + (finish.min(next) * f64::from(ticks)).round() as u64).min(end);
         if b <= a {
-            return Err("The speech engine returned indistinguishable word boundaries. Review a shorter clip.".into());
+            return Err(
+                "The speech engine could not resolve a word boundary. Existing captions were kept."
+                    .into(),
+            );
         }
         words.push(Word {
             text: text.clone(),
@@ -454,7 +645,10 @@ mod tests {
             .transcribe(&wav, 0, duration, 1_000_000, &AtomicBool::new(false))
             .unwrap();
         assert!(words.len() > 10);
-        assert!(words.iter().any(|w| w.text == "AFTER"), "{words:?}");
+        assert!(
+            words.iter().any(|w| w.text.eq_ignore_ascii_case("Well,")),
+            "{words:?}"
+        );
         assert!(words.windows(2).all(|w| w[0].end <= w[1].start));
         assert!(words.last().unwrap().end <= duration);
         assert!(recognizer
@@ -464,8 +658,7 @@ mod tests {
     }
     #[test]
     fn subwords_use_reported_onsets_without_filling_silence() {
-        let json =
-            r#"{"text":"HELLO WORLD","tokens":["▁HE","LLO","▁WORLD"],"timestamps":[0.2,0.4,1.8]}"#;
+        let json = r#"{"text":"HELLO WORLD","tokens":["▁HE","LLO","▁WORLD"],"timestamps":[0.2,0.4,1.8],"durations":[0.2,0.3,0.4]}"#;
         let words = aligned_words(json.as_bytes(), 5_000_000, 8_000_000, 1_000_000).unwrap();
         assert_eq!(
             words,
@@ -473,15 +666,145 @@ mod tests {
                 Word {
                     text: "HELLO".into(),
                     start: 5_200_000,
-                    end: 5_480_000
+                    end: 5_700_000
                 },
                 Word {
                     text: "WORLD".into(),
                     start: 6_800_000,
-                    end: 6_880_000
+                    end: 7_200_000
                 }
             ]
         );
+    }
+    #[test]
+    fn whitespace_boundaries_and_punctuation_preserve_word_durations() {
+        let json=br#"{"text":"Extra editing.","tokens":[" Extra"," ","ed","iting","."],"timestamps":[0.2,0.7,0.8,1.0,1.4],"durations":[0.3,0.1,0.2,0.2,0.0]}"#;
+        let words = aligned_words(json, 0, 2_000_000, 1_000_000).unwrap();
+        assert_eq!(
+            words,
+            vec![
+                Word {
+                    text: "Extra".into(),
+                    start: 200_000,
+                    end: 500_000
+                },
+                Word {
+                    text: "editing.".into(),
+                    start: 800_000,
+                    end: 1_200_000
+                }
+            ]
+        );
+    }
+    #[test]
+    fn speech_ranges_preserve_leading_silence_and_reject_invalid_detection() {
+        assert_eq!(
+            speech_ranges(b"diagnostics\n3.050 -- 3.720\n4.298 -- 11.080\n", 200_000).unwrap(),
+            vec![(48800, 59520), (68768, 177280)]
+        );
+        assert!(speech_ranges(b"diagnostics only", 16000)
+            .unwrap()
+            .is_empty());
+        for bytes in [
+            b"0.900 -- 0.200".as_slice(),
+            b"-1.000 -- 0.400",
+            b"0.000 -- 9.000",
+            b"0.100 -- 0.500\n0.400 -- 0.600",
+        ] {
+            assert!(speech_ranges(bytes, 16000).is_err());
+        }
+    }
+    #[test]
+    fn invalid_durations_are_rejected_without_inventing_word_ends() {
+        for json in [
+            r#"{"text":"X","tokens":[" X"],"timestamps":[0.2]}"#,
+            r#"{"text":"X","tokens":[" X"],"timestamps":[0.2],"durations":[-0.1]}"#,
+            r#"{"text":"X","tokens":[" X"],"timestamps":[0.2],"durations":[0]}"#,
+        ] {
+            assert!(aligned_words(json.as_bytes(), 0, 1_000_000, 1_000_000).is_err());
+        }
+    }
+    #[test]
+    fn cancel_before_pack_validation_never_loads_a_model() {
+        assert!(
+            Recognizer::open_cancellable(PathBuf::from("unused"), &AtomicBool::new(true))
+                .err()
+                .unwrap()
+                .contains("canceled")
+        );
+    }
+
+    #[test]
+    #[ignore = "Requires the local model pack and a user-provided recording; never uploads audio"]
+    fn user_recording_reports_quality_and_preserves_speech_timing() {
+        let path = std::env::var_os("KELIOS_CAPTION_TEST_WAV")
+            .expect("Set KELIOS_CAPTION_TEST_WAV to the original microphone WAV");
+        let cancel = AtomicBool::new(false);
+        let wav = kelios_encode::extract_analysis_audio_wav(Path::new(&path), 0.0, 120.0, &cancel)
+            .unwrap();
+        let duration = ((wav.len() - 44) / 2) as u64 * 1_000_000 / 16000;
+        let recognizer =
+            Recognizer::open(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/speech"))
+                .unwrap();
+        let words = recognizer
+            .transcribe(&wav, 0, duration, 1_000_000, &cancel)
+            .unwrap();
+        assert!(!words.is_empty());
+        assert!(words.windows(2).all(|w| w[0].end <= w[1].start));
+        if let Ok(minimum) = std::env::var("KELIOS_CAPTION_MIN_START") {
+            assert!(
+                words[0].start as f64 / 1e6 >= minimum.parse::<f64>().unwrap(),
+                "Caption appeared before the reference speech onset"
+            );
+        }
+        for word in &words {
+            eprintln!(
+                "{:.3}–{:.3}: {}",
+                word.start as f64 / 1e6,
+                word.end as f64 / 1e6,
+                word.text
+            );
+        }
+        if let Ok(expected) = std::env::var("KELIOS_CAPTION_EXPECTED_TEXT") {
+            let normalize = |text: &str| {
+                text.split_whitespace()
+                    .map(|word| {
+                        word.trim_matches(|c: char| !c.is_alphanumeric())
+                            .to_lowercase()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let text = words
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let reference = normalize(&expected);
+            let actual = normalize(&text);
+            assert!(!reference.is_empty());
+            let mut distance = (0..=reference.len()).collect::<Vec<_>>();
+            for (i, word) in actual.iter().enumerate() {
+                let mut next = vec![i + 1; reference.len() + 1];
+                for (j, reference_word) in reference.iter().enumerate() {
+                    next[j + 1] = (distance[j + 1] + 1)
+                        .min(next[j] + 1)
+                        .min(distance[j] + usize::from(word != reference_word));
+                }
+                distance = next;
+            }
+            let wer = distance[reference.len()] as f64 / reference.len() as f64;
+            let maximum = std::env::var("KELIOS_CAPTION_MAX_WER")
+                .map_or(0.0, |value| value.parse::<f64>().unwrap());
+            assert!(maximum.is_finite() && (0.0..=1.0).contains(&maximum));
+            eprintln!(
+                "Measured word error rate: {:.1}% (reference: {expected}; actual: {text})",
+                wer * 100.0
+            );
+            assert!(
+                wer <= maximum,
+                "Recognition quality gate failed: measured {wer:.3}, allowed {maximum:.3}"
+            );
+        }
     }
     #[test]
     #[ignore = "Requires the verified local English pack"]
@@ -533,6 +856,8 @@ mod tests {
             .chain([
                 "runtime/sherpa-onnx-offline.exe".into(),
                 "runtime/onnxruntime.dll".into(),
+                "runtime/sherpa-onnx-vad.exe".into(),
+                "model/silero_vad.onnx".into(),
             ])
             .collect::<Vec<_>>();
         let mut files = Vec::new();
@@ -543,7 +868,7 @@ mod tests {
             files.push(serde_json::json!({"path":path,"sha256":format!("{:x}",Sha256::digest(b"fixture"))}));
         }
         std::fs::write(fixture.path().join("bundle.json"), serde_json::to_vec(&serde_json::json!({
-            "version":1,"engine":"sherpa-onnx-1.13.8","model":"zipformer-en-2023-06-26-int8","files":files,
+            "version":1,"engine":"sherpa-onnx-1.13.8","model":"parakeet-tdt-0.6b-v2-int8","files":files,
         })).unwrap()).unwrap();
         assert!(Recognizer::open(fixture.path().to_path_buf()).is_ok());
         std::fs::write(fixture.path().join(&paths[0]), b"corrupted").unwrap();

@@ -161,29 +161,41 @@ pub(super) fn AutomaticCaptions(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    let ticks=session.read().as_ref().map_or(1.0,|active|f64::from(active.project.timebase.ticks_per_second.max(1)));
     rsx! {
         button {class:"editor-caption-generate",onclick:move |_|{
             if !pro_ui().access().ai_editing{request_pro("Automatic captions require Pro.");return;}
-            if track().is_empty(){if let Some((id,_))=tracks.first(){track.set(id.clone());}}
+            if track().is_empty(){
+                let mic=session.read().as_ref().and_then(|active|active.project.tracks.iter().find(|t|t.kind==TrackKind::Microphone&&!t.clips.is_empty()).map(|t|t.id.clone()));
+                if let Some(id)=mic.or_else(||tracks.first().map(|(id,_)|id.clone())) {track.set(id);}
+            }
             error.set(String::new());open.set(true);
         },Captions {size:16,stroke_width:2} span {"Generate captions"} span {class:"editor-pro-badge","Pro"}}
         AppDialog {id:"automatic-captions-dialog",title:"Automatic captions",close_disabled:applying(),on_close:close,
-            div {class:"app-dialog-body",
+            div {class:"app-dialog-body automatic-captions-body",
                 if status().state!="ready" {
-                    label {"Audio track",SettingsSelect {aria_label:"Audio track",disabled:busy(),selected:track,
+                    div {class:"voiceover-intro",
+                        span {class:"voiceover-icon",aria_hidden:"true",Captions {size:23,stroke_width:2}}
+                        div {h3 {"English captions"} p {"Turn spoken audio into timed captions."}}
+                    }
+                    label {"Audio to caption",SettingsSelect {aria_label:"Audio track",disabled:busy(),selected:track,
                         options:session.read().as_ref().map(|s|s.project.tracks.iter().filter(|t|matches!(t.kind,TrackKind::Microphone|TrackKind::SystemAudio|TrackKind::GeneratedVoice|TrackKind::Audio|TrackKind::SoundEffects)).map(|t|(t.id.clone(),t.name.clone())).collect::<Vec<_>>()).unwrap_or_default()
                     }}
-                    p {class:"editor-panel-hint","English · On-device transcription"}
-                    p {class:"editor-panel-hint","Your audio stays on this device. No account or upload is needed."}
+                    p {class:"voiceover-note","Your audio stays on this device. No upload needed."}
                 }
-                if busy(){div {role:"status",class:"creator-progress",progress {value:status().completed,max:status().total.max(1)},span {"Creating captions…"}}}
+                if busy(){div {role:"status",aria_live:"polite",class:"voiceover-progress",p {"Creating captions…"}progress {value:status().completed,max:status().total.max(1),aria_label:"Caption generation progress"}}}
                 if status().state=="ready" {
-                    p {"{status().words} words generated. Review the preview, then apply and edit the caption clips on the timeline."}
-                    p {class:"editor-panel-hint","Review the words and timing before saving."}
-                    div {class:"creator-caption-preview",for segment in status().preview {
-                        p {small {"{segment.start_ticks as f64 / 1_000_000.0:.1}s"}span {"{segment.text()}"}}
+                    div {class:"voiceover-intro",
+                        span {class:"voiceover-icon",aria_hidden:"true",Captions {size:23,stroke_width:2}}
+                        div {h3 {"Your captions are ready"} p {"{status().words} words · Review before applying"}}
+                    }
+                    div {class:"voiceover-caption-preview",role:"region",aria_label:"Generated caption preview",tabindex:"0",for segment in status().preview {
+                        div {class:"voiceover-caption-row",key:"{segment.id}",
+                            span {class:"voiceover-caption-time","{fmt_timeline_time(segment.start_ticks as f64/ticks,true)} – {fmt_timeline_time(segment.end_ticks as f64/ticks,true)}"}
+                            p {"{segment.text()}"}
+                        }
                     }}
-                    p {class:"editor-panel-hint","Applying replaces the current caption tracks. Your media is unchanged; Undo restores previous captions."}
+                    p {class:"voiceover-note","Apply to edit the words and timing on the timeline. Existing captions will be replaced; your audio and video stay unchanged."}
                 }
                 if !error().is_empty(){p {role:"alert",class:"editor-caption-form-error","{error}"}}
             }

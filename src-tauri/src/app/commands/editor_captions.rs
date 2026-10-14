@@ -96,7 +96,7 @@ async fn begin_editor_captions(
     tauri::async_runtime::spawn_blocking(move || {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
             || -> Result<TranscriptTrack, String> {
-                let recognizer = local_speech::Recognizer::open(speech_root)?;
+                let recognizer = local_speech::Recognizer::open_cancellable(speech_root,&cancel)?;
                 let state = app.state::<AppState>();
                 let output = Path::new(&session.output_path)
                     .canonicalize()
@@ -153,7 +153,7 @@ async fn begin_editor_captions(
                     leases.push(lease);
                 }
                 let ticks = session.project.timebase.ticks_per_second;
-                let mut words = Vec::new();
+                let mut words:Vec<kelios_project::TranscriptWord> = Vec::new();
                 for chunk in chunks {
                     if cancel.load(Ordering::Acquire) {
                         return Err(
@@ -166,29 +166,46 @@ async fn begin_editor_captions(
                         expected_revision.require_current(&current.edit_revision)?;
                     }
 
+                    let mut context=chunk.clone();
+                    context.start=chunk.start.saturating_sub(u64::from(ticks)*2).max(chunk.clip.source_start_ticks);
+                    context.end=chunk.end.saturating_add(u64::from(ticks)*2)
+                        .min(chunk.clip.source_start_ticks.saturating_add(chunk.clip.source_duration_ticks()));
                     let wav = kelios_encode::extract_analysis_audio_wav(
                         &paths[&chunk.clip.asset_id],
-                        chunk.start as f64 / f64::from(ticks),
-                        (chunk.end - chunk.start) as f64 / f64::from(ticks),
+                        context.start as f64 / f64::from(ticks),
+                        (context.end - context.start) as f64 / f64::from(ticks),
                         &cancel,
                     )
                     .map_err(|_| "Audio decoding failed or was canceled.")?;
-                    let actual_end = chunk
+                    let actual_end = context
                         .start
                         .saturating_add(
                             ((wav.len().saturating_sub(44)) / 2) as u64 * u64::from(ticks) / 16000,
                         )
-                        .min(chunk.end);
+                        .min(context.end);
+                    context.end=actual_end;
                     for word in
-                        recognizer.transcribe(&wav, chunk.start, actual_end, ticks, &cancel)?
+                        recognizer.transcribe(&wav, context.start, actual_end, ticks, &cancel)?
                     {
-                        words.push(kelios_project::caption_word(
-                            &chunk,
+                        // Context may recognize the adjacent window's words.
+                        // Assign by midpoint so a boundary word is kept whole.
+                        let midpoint=word.start+(word.end-word.start)/2;
+                        if midpoint<chunk.start || midpoint>=chunk.end {continue;}
+                        let placed=kelios_project::caption_word(
+                            &context,
                             word.text,
                             word.start,
                             word.end,
                             words.len(),
-                        )?);
+                        )?;
+                        // Neighboring context windows may disagree slightly
+                        // on an offset. Keep the next measured onset and cap
+                        // the preceding caption, never shift source audio.
+                        if let Some(previous)=words.last_mut() {
+                            if placed.start_ticks<=previous.start_ticks {return Err("Could not resolve caption timing. Existing captions were kept.".into());}
+                            previous.end_ticks=previous.end_ticks.min(placed.start_ticks);
+                        }
+                        words.push(placed);
                     }
                     completed.fetch_add(1, Ordering::Release);
                 }

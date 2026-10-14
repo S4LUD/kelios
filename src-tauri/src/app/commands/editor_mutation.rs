@@ -385,6 +385,7 @@ fn persist_editor_project(
 
 fn editor_edit_label(operation: &EditOperation) -> String {
     match operation {
+        EditOperation::TransformSelection { .. } => String::from("Changed selected clips"),
         EditOperation::SetZoomOverride { .. } => String::from("Changed source zoom"),
         EditOperation::RemoveZoomOverride { .. } => String::from("Restored automatic zoom"),
         EditOperation::PatchCameraLayout { .. } => String::from("Changed camera segment layout"),

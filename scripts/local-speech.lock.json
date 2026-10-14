@@ -5,29 +5,114 @@
     "directory": "sherpa-onnx-v1.13.8-win-x64-shared-MT-Release-no-tts"
   },
   "model": {
-    "base_url": "https://huggingface.co/csukuangfj/sherpa-onnx-zipformer-en-2023-06-26/resolve/11a70a47ec5fd969c17b8d0818681d222a147781",
+    "base_url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/1ab9323565ddb038682214b292f588070a538ce2",
     "files": [
-      { "name": "encoder-epoch-99-avg-1.int8.onnx", "sha256": "52a48f46c17b19a36fe3927c4d59479bb16eeb2493313ed82c4bf775c2cb8bc8" },
-      { "name": "decoder-epoch-99-avg-1.int8.onnx", "sha256": "783cd6b23b8db8e14a43804ecf972ae96e71499cce799e334ab95c961800d797" },
-      { "name": "joiner-epoch-99-avg-1.int8.onnx", "sha256": "48de5d6467a2ab1e72cb5c4d828330be06524d877bc458118b6a4198ca031357" },
-      { "name": "tokens.txt", "sha256": "49e3c2646595fd907228b3c6787069658f67b17377c60aeb8619c4551b2316fb" },
-      { "name": "test_wavs/0.wav", "sha256": "6bc58a4efdf20daac252b6b1502632601a71efe0308f6757dc1eda34891a7e4f" }
+      {
+        "name": "encoder.int8.onnx",
+        "sha256": "a32b12d17bbbc309d0686fbbcc2987b5e9b8333a7da83fa6b089f0a2acd651ab"
+      },
+      {
+        "name": "decoder.int8.onnx",
+        "sha256": "b6bb64963457237b900e496ee9994b59294526439fbcc1fecf705b31a15c6b4e"
+      },
+      {
+        "name": "joiner.int8.onnx",
+        "sha256": "7946164367946e7f9f29a122407c3252b680dbae9a51343eb2488d057c3c43d2"
+      },
+      {
+        "name": "tokens.txt",
+        "sha256": "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d"
+      },
+      {
+        "name": "test_wavs/0.wav",
+        "sha256": "5fceacff0315d49cb59fcc505bcecf1ed5f2f35c2897b1e65a59f30e5d922150"
+      }
     ]
   },
   "notices": [
-    { "name": "kissfft-BSD-3-Clause.txt", "url": "https://raw.githubusercontent.com/mborgerding/kissfft/febd4caeed32e33ad8b2e0bb5ea77542c40f18ec/LICENSES/BSD-3-Clause", "sha256": "4d6bcab46f27d6d0c878e8305d4bdcfe040d52bf6656b9771f04c9fb9902c0ed" },
-    { "name": "OpenFst-COPYING.txt", "url": "https://raw.githubusercontent.com/csukuangfj/openfst/v1.8.5-2026-04-10/COPYING", "sha256": "4300529197035fd3452350718a0b8cee984e9412c9932d7f35fcde849fc97a4b" },
-    { "name": "Eigen-COPYING-MPL2.txt", "url": "https://gitlab.com/libeigen/eigen/-/raw/3.4.0/COPYING.MPL2", "sha256": "fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85" },
-    { "name": "kaldi-native-fbank-LICENSE.txt", "url": "https://raw.githubusercontent.com/csukuangfj/kaldi-native-fbank/v1.22.3/LICENSE", "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30" },
-    { "name": "kaldi-decoder-LICENSE.txt", "url": "https://raw.githubusercontent.com/k2-fsa/kaldi-decoder/v0.3.0/LICENSE", "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30" },
-    { "name": "simple-sentencepiece-LICENSE.txt", "url": "https://raw.githubusercontent.com/pkufool/simple-sentencepiece/v0.7/LICENSE", "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4" },
-    { "name": "kissfft-COPYING.txt", "url": "https://raw.githubusercontent.com/mborgerding/kissfft/febd4caeed32e33ad8b2e0bb5ea77542c40f18ec/COPYING", "sha256": "a2840585f8411be8e6826a31ef15ae65c950bd74a2437a73b013398a934ad0c6" },
-    { "name": "nlohmann-json-LICENSE.txt", "url": "https://raw.githubusercontent.com/nlohmann/json/v3.12.0/LICENSE.MIT", "sha256": "46a65cffd1ea955132d95a8dd921640714a8d6b537d2e4e482d31145ae95b603" },
-    { "name": "hclust-cpp-LICENSE.txt", "url": "https://raw.githubusercontent.com/csukuangfj/hclust-cpp/2026-02-25/LICENSE", "sha256": "e361d842da1d290351860ad6dcce2673a1e42e4f873a3ae1ff4eb92c6adaa882" },
-    { "name": "kaldifst-LICENSE.txt", "url": "https://raw.githubusercontent.com/k2-fsa/kaldifst/v1.8.0/LICENSE", "sha256": "a682d6efd1ee5dee08a8e405c233c2c198ea70ae0718129daa83ab58cfe31c5d" },
-    { "name": "sherpa-onnx-LICENSE.txt", "url": "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v1.13.8/LICENSE", "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30" },
-    { "name": "ONNX-Runtime-LICENSE.txt", "url": "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.28.2/LICENSE", "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c" },
-    { "name": "ONNX-Runtime-ThirdPartyNotices.txt", "url": "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.28.2/ThirdPartyNotices.txt", "sha256": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2" },
-    { "name": "English-model-card.txt", "url": "https://huggingface.co/csukuangfj/sherpa-onnx-zipformer-en-2023-06-26/resolve/11a70a47ec5fd969c17b8d0818681d222a147781/README.md", "sha256": "ba3d267ef05e3d1d044eecb1d2d2874793cf0d320b92a602ce1a5880eb6e6b20" }
-  ]
+    {
+      "name": "kissfft-BSD-3-Clause.txt",
+      "url": "https://raw.githubusercontent.com/mborgerding/kissfft/febd4caeed32e33ad8b2e0bb5ea77542c40f18ec/LICENSES/BSD-3-Clause",
+      "sha256": "4d6bcab46f27d6d0c878e8305d4bdcfe040d52bf6656b9771f04c9fb9902c0ed"
+    },
+    {
+      "name": "OpenFst-COPYING.txt",
+      "url": "https://raw.githubusercontent.com/csukuangfj/openfst/v1.8.5-2026-04-10/COPYING",
+      "sha256": "4300529197035fd3452350718a0b8cee984e9412c9932d7f35fcde849fc97a4b"
+    },
+    {
+      "name": "Eigen-COPYING-MPL2.txt",
+      "url": "https://gitlab.com/libeigen/eigen/-/raw/3.4.0/COPYING.MPL2",
+      "sha256": "fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85"
+    },
+    {
+      "name": "kaldi-native-fbank-LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/csukuangfj/kaldi-native-fbank/v1.22.3/LICENSE",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    {
+      "name": "kaldi-decoder-LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/k2-fsa/kaldi-decoder/v0.3.0/LICENSE",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    {
+      "name": "simple-sentencepiece-LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/pkufool/simple-sentencepiece/v0.7/LICENSE",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    },
+    {
+      "name": "kissfft-COPYING.txt",
+      "url": "https://raw.githubusercontent.com/mborgerding/kissfft/febd4caeed32e33ad8b2e0bb5ea77542c40f18ec/COPYING",
+      "sha256": "a2840585f8411be8e6826a31ef15ae65c950bd74a2437a73b013398a934ad0c6"
+    },
+    {
+      "name": "nlohmann-json-LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/nlohmann/json/v3.12.0/LICENSE.MIT",
+      "sha256": "46a65cffd1ea955132d95a8dd921640714a8d6b537d2e4e482d31145ae95b603"
+    },
+    {
+      "name": "hclust-cpp-LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/csukuangfj/hclust-cpp/2026-02-25/LICENSE",
+      "sha256": "e361d842da1d290351860ad6dcce2673a1e42e4f873a3ae1ff4eb92c6adaa882"
+    },
+    {
+      "name": "kaldifst-LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/k2-fsa/kaldifst/v1.8.0/LICENSE",
+      "sha256": "a682d6efd1ee5dee08a8e405c233c2c198ea70ae0718129daa83ab58cfe31c5d"
+    },
+    {
+      "name": "sherpa-onnx-LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v1.13.8/LICENSE",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    {
+      "name": "ONNX-Runtime-LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.28.2/LICENSE",
+      "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+    },
+    {
+      "name": "ONNX-Runtime-ThirdPartyNotices.txt",
+      "url": "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.28.2/ThirdPartyNotices.txt",
+      "sha256": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2"
+    },
+    {
+      "name": "Parakeet-model-card.txt",
+      "url": "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2/resolve/ae9ad07059c7c739ffaf932226a8fe64ae2620b0/README.md",
+      "sha256": "e2d10f955eb14a871092de134d2e82a59f494f001a181111fb95c74805763c65"
+    },
+    {
+      "name": "CC-BY-4.0.txt",
+      "url": "https://creativecommons.org/licenses/by/4.0/legalcode.txt",
+      "sha256": "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411"
+    },
+    {
+      "name": "Silero-VAD-LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/snakers4/silero-vad/be95df9152c0d7618fa1edfeb296fc3dae32376f/LICENSE",
+      "sha256": "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b"
+    }
+  ],
+  "vad": {
+    "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
+    "sha256": "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"
+  }
 }

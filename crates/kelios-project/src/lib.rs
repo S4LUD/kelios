@@ -561,9 +561,14 @@ impl Default for AudioAdjustment {
 
 /// Serializable, deterministic operations shared by the manual editor and
 /// future AI edit planner. All operations preserve the original assets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectionTransform { Move, TrimStart, TrimEnd }
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EditOperation {
+    TransformSelection { ids: Vec<String>, mode: SelectionTransform, delta_ticks: i64 },
     SetZoomOverride { zoom: ZoomOverride },
     RemoveZoomOverride { id: String },
     PatchCameraLayout { clip_id: String, mask: Option<VisualMask>, composition: Option<CompositionRect> },
@@ -1059,6 +1064,7 @@ mod duration;
 mod encoding;
 pub use encoding::*;
 mod edits;
+mod selection;
 mod validation;
 mod waveform;
 

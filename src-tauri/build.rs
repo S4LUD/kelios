@@ -59,14 +59,19 @@ fn verify_speech_bundle(manifest_path: &Path) {
         vec![
             "runtime/sherpa-onnx-offline.exe",
             "runtime/onnxruntime.dll",
-            "model/encoder-epoch-99-avg-1.int8.onnx",
-            "model/decoder-epoch-99-avg-1.int8.onnx",
-            "model/joiner-epoch-99-avg-1.int8.onnx",
+            "runtime/sherpa-onnx-vad.exe",
+            "model/encoder.int8.onnx",
+            "model/decoder.int8.onnx",
+            "model/joiner.int8.onnx",
+            "model/silero_vad.onnx",
             "model/tokens.txt",
             "licenses/sherpa-onnx-LICENSE.txt",
             "licenses/ONNX-Runtime-ThirdPartyNotices.txt",
             "licenses/Eigen-COPYING-MPL2.txt",
             "licenses/Distribution-and-source-information.md",
+            "licenses/CC-BY-4.0.txt",
+            "licenses/Parakeet-model-card.txt",
+            "licenses/Silero-VAD-LICENSE.txt",
         ]
         .into_iter()
         .map(String::from)
@@ -81,6 +86,7 @@ fn verify_speech_bundle(manifest_path: &Path) {
     }
     assert_eq!(manifest["version"], 1);
     assert_eq!(manifest["engine"], "sherpa-onnx-1.13.8");
+    assert!(manifest["model"]=="parakeet-tdt-0.6b-v2-int8" || manifest["model"]=="vits-ljs-int8", "Outdated or unsupported offline speech model");
     for required in required {
         assert!(
             files.iter().any(|entry| entry["path"] == required),

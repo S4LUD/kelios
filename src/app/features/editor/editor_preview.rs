@@ -397,6 +397,11 @@ pub(super) fn EditorPreview(
                         playback_clock.set(false);
                         sync_editor_preview_audio(playback_duration, false, false);
                         if let Some(media)=editor_preview_media() { let _=media.pause(); }
+                    } else {
+                        // The master audio clock suppresses video timeupdate handling.
+                        // Schedule every audio lane from the live clock regardless of
+                        // which media element currently supplies that clock.
+                        sync_editor_preview_audio(timeline, true, false);
                     }
                     sync_editor_playback_readouts(timeline, playback_duration);
                     let camera_layout = session

@@ -113,6 +113,9 @@ pub(super) fn TimelineTracks(
                         class: "timeline-playhead-segment",
                         aria_hidden: "true"
                     }
+                    if let Some(target)=timeline_selection::snap_target() {
+                        span {class:"timeline-snap-guide",style:format!("left:{:.8}%;",target as f64*100.0/duration as f64),aria_hidden:"true"}
+                    }
                     if magnetic_snapping() && let Some(target)=drag_snapshot.as_ref().and_then(|drag|drag.snap_target) {
                         span {class:"timeline-snap-guide",style:format!("left:{:.8}%;",target as f64*100.0/duration as f64),aria_hidden:"true"}
                     }
@@ -161,6 +164,7 @@ pub(super) fn TimelineTracks(
                                 .filter(|drag| drag.clip_id == clip.id)
                                 .map(|drag| drag.proposed_duration_ticks)
                                 .unwrap_or(clip.duration_ticks);
+                            let (displayed_start,displayed_duration)=timeline_selection::preview(&clip.id).unwrap_or((displayed_start,displayed_duration));
                             let left = displayed_start as f64 * 100.0 / duration as f64;
                             let width = displayed_duration as f64 * 100.0 / duration as f64;
                             let asset_name = asset
@@ -204,7 +208,7 @@ pub(super) fn TimelineTracks(
                             let trim_end_element_id = element_id.clone();
                             let trim_start_clip_id = clip.id.clone();
                             let trim_end_clip_id = clip.id.clone();
-                            let selected = selected_clip == clip.id;
+                            let selected = selected_clip == clip.id || timeline_selection::selected(&clip.id);
                             let dragging = directly_dragged;
                             let select_on_drag = on_select;
                             let select_on_click = on_select;
@@ -261,6 +265,8 @@ pub(super) fn TimelineTracks(
                                     },
                                     onclick: move |event| {
                                         event.stop_propagation();
+                                        if event.modifiers().ctrl() && (resizable_element || layer_audio) {timeline_selection::consume_click();return;}
+                                        if timeline_selection::consume_click() {return;}
                                         select_on_click.call(click_clip_id.clone());
                                     },
                                     ondoubleclick:move |event| {
@@ -273,6 +279,7 @@ pub(super) fn TimelineTracks(
                                         }
                                     },
                                     onpointerdown: move |event| {
+                                        if timeline_selection::arm(&drag_clip_id,&pointer_element_id,&event,kelios_project::SelectionTransform::Move) {return;}
                                         if event.data().trigger_button() != Some(dioxus::html::input_data::MouseButton::Primary) { return; }
                                         if busy() {
                                             return;
@@ -309,6 +316,7 @@ pub(super) fn TimelineTracks(
                                         }));
                                     },
                                     onpointermove: move |event| {
+                                        if timeline_selection::move_pointer(&event) {return;}
                                         let Some(mut drag) = dragging_clip.read().as_ref()
                                             .filter(|drag| drag.clip_id == clip_id && !drag.committing && drag.pointer_id == event.data().pointer_id())
                                             .cloned()
@@ -453,18 +461,18 @@ pub(super) fn TimelineTracks(
                                         }
                                         dragging_clip.set(Some(drag));
                                     },
-                                    onpointerup: move |event| finish_timeline_clip_drag(
+                                    onpointerup: move |event| {if timeline_selection::finish(&event,true) {return;} finish_timeline_clip_drag(
                                         dragging_clip, event.data().pointer_id(), true, session, busy, error,
                                         can_undo, can_redo,
-                                    ),
-                                    onpointercancel: move |event| finish_timeline_clip_drag(
+                                    )},
+                                    onpointercancel: move |event| {if timeline_selection::finish(&event,false) {return;} finish_timeline_clip_drag(
                                         dragging_clip, event.data().pointer_id(), false, session, busy, error,
                                         can_undo, can_redo,
-                                    ),
-                                    onlostpointercapture: move |event| finish_timeline_clip_drag(
+                                    )},
+                                    onlostpointercapture: move |event| {if timeline_selection::finish(&event,false) {return;} finish_timeline_clip_drag(
                                         dragging_clip, event.data().pointer_id(), false, session, busy, error,
                                         can_undo, can_redo,
-                                    ),
+                                    )},
                                     if resizable_element {
                                         span { class: "timeline-element-label",
                                             Image { size: 13, stroke_width: 2 }
@@ -497,6 +505,7 @@ pub(super) fn TimelineTracks(
                                             title: "Adjust element start",
                                             aria_hidden: "true",
                                             onpointerdown: move |event| {
+                                                if timeline_selection::arm(&trim_start_clip_id,&trim_start_element_id,&event,kelios_project::SelectionTransform::TrimStart) {return;}
                                                 if event.data().trigger_button() != Some(dioxus::html::input_data::MouseButton::Primary) { return; }
                                                 if busy() { return; }
                                                 event.prevent_default();
@@ -535,6 +544,7 @@ pub(super) fn TimelineTracks(
                                             title: "Adjust element end",
                                             aria_hidden: "true",
                                             onpointerdown: move |event| {
+                                                if timeline_selection::arm(&trim_end_clip_id,&trim_end_element_id,&event,kelios_project::SelectionTransform::TrimEnd) {return;}
                                                 if event.data().trigger_button() != Some(dioxus::html::input_data::MouseButton::Primary) { return; }
                                                 if busy() { return; }
                                                 event.prevent_default();

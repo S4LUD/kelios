@@ -16,6 +16,8 @@ const checks = [
   'test-single-instance.mjs',
   'test-floating-toolbar-bounds.mjs',
   'test-local-captions.mjs',
+  'test-audio-scheduling.mjs',
+  'test-timeline-selection.mjs',
 ];
 const git = args => {
   const result = spawnSync('git', args, {cwd:root, encoding:'utf8', timeout:10000});

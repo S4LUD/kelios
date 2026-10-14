@@ -24,6 +24,15 @@ pub(super) fn TimelineView(
     let mut resume_after_scrub = use_signal(|| false);
     let dragging_clip = use_signal(|| None::<TimelineClipDrag>);
     let mut magnetic_snapping = use_signal(|| true);
+    let mut selection=timeline_selection::use_selection(selected_clip_signal,session,busy,error,can_undo,can_redo,playing,magnetic_snapping,playhead_seconds,on_select);
+    let on_select=use_callback(move |id:String| {
+        if id.is_empty() {selection.ids.set(Vec::new());}
+        else if !selection.ids.peek().contains(&id) {
+            let allowed=session.peek().as_ref().is_some_and(|s|s.project.selectable_timeline_ids().contains(&id));
+            selection.ids.set(if allowed {vec![id.clone()]}else{Vec::new()});
+        }
+        on_select.call(id);
+    });
     let zoom_index = use_signal(|| 0usize);
     let timeline_scroll_left = use_signal(|| 0.0f64);
     let timeline_viewport_width = use_signal(|| 820.0f64);
@@ -73,6 +82,8 @@ pub(super) fn TimelineView(
                     .saturating_add(clip.duration_ticks)
     });
     let split_clip_id = split_target.map(|clip| clip.id.clone()).unwrap_or_default();
+    let selection_count=selection.ids.read().len();
+    let can_split=can_split && selection_count<=1;
     let video_track = project
         .tracks
         .iter()
@@ -106,6 +117,7 @@ pub(super) fn TimelineView(
         .any(|track| track.clips.iter().any(|clip| clip.id == selected_clip))
         || project.transcripts.iter().flat_map(|t|&t.segments).any(|s|format!("caption-segment:{}",s.id)==selected_clip);
     let delete_clip_id = selected_clip.clone();
+    let can_delete_selected=can_delete_selected && selection_count<=1;
     let drag_snapshot = dragging_clip.read().clone().filter(|drag| drag.active);
     let drag_positions = timeline_drag_positions(&project, drag_snapshot.as_ref());
     let zoom = TIMELINE_ZOOM_LEVELS[zoom_index().min(TIMELINE_ZOOM_LEVELS.len() - 1)];
@@ -166,10 +178,14 @@ pub(super) fn TimelineView(
             id: "editor-timeline",
             style: "--playhead-position: {playhead_percent:.5}%;",
             onclick: move |_| on_select.call(String::new()),
+            onkeydown:move |event| {if event.key()==Key::Escape {event.stop_propagation();timeline_selection::cancel();}},
             div {
                 class: "panel-heading timeline-heading",
                 onclick: move |event| event.stop_propagation(),
                 div { class: "timeline-toolbar-group timeline-toolbar-start",
+                    if selection_count>1 {
+                        span {class:"timeline-selection-count",role:"status",title:"Drag a selected clip to move the group, or drag an edge to resize. Ctrl-click to change the selection. Escape clears it.","{selection_count} selected"}
+                    }
                     button {
                         class: "timeline-tool-button",
                         title: "Undo",

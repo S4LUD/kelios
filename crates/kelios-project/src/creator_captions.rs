@@ -70,7 +70,9 @@ pub fn caption_chunks(
     if track.muted {
         return Err("Unmute the selected audio track before generating captions.".into());
     }
-    let step = u64::from(project.timebase.ticks_per_second) * 120;
+    // Short model windows bound CPU attention memory. The native decoder adds
+    // source context around each window without changing its owned time span.
+    let step = u64::from(project.timebase.ticks_per_second) * 25;
     let mut chunks = Vec::new();
     let mut clips = track.clips.clone();
     clips.sort_by_key(|clip| clip.timeline_start_ticks);
@@ -283,7 +285,9 @@ mod tests {
         p.add_recording_track(TrackKind::Microphone, "mic.wav");
         p.add_recording_track(TrackKind::Screen, "screen.mp4");
         let chunks = caption_chunks(&p, "track-microphone").unwrap();
-        assert_eq!(chunks.len(), 33);
+        assert_eq!(chunks.len(), 156);
+        assert!(chunks.windows(2).all(|pair|pair[0].end==pair[1].start));
+        assert!(chunks.iter().all(|chunk|chunk.end-chunk.start<=25_000_000));
         assert_eq!(chunks.last().unwrap().end, p.duration_ticks);
         p.apply_edit(EditOperation::SetTrackSpeed {
             track_id: "track-screen".into(),

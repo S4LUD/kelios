@@ -5,6 +5,7 @@ impl EditOperation {
         matches!(
             self,
             Self::TrimStart { .. }
+                | Self::TransformSelection { .. }
                 | Self::TrimEnd { .. }
                 | Self::TrimAudioToVideoEnd { .. }
                 | Self::DeleteClip { .. }

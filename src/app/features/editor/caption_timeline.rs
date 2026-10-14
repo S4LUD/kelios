@@ -69,6 +69,9 @@ pub(super) fn CaptionTimeline(
                 div {class:"timeline-track-label",title:"Captions",aria_label:"Captions",Captions {size:18,stroke_width:2}}
                 div {class:"timeline-lane",id:"caption-lane-{transcript.id}",onclick:move |_|on_select.call(String::new()),
                     span {class:"timeline-playhead-segment",aria_hidden:"true"}
+                    if let Some(target)=timeline_selection::snap_target() {
+                        span {class:"timeline-snap-guide",style:format!("left:{:.8}%;",target as f64*100.0/duration),aria_hidden:"true"}
+                    }
                     if let Some(snap)=dragging().filter(|d|transcript.segments.iter().any(|s|s.id==d.id)).and_then(|d|d.snap) {
                         span {class:"timeline-snap-guide",style:format!("left:{:.8}%;",snap as f64*100.0/duration),aria_hidden:"true"}
                     }
@@ -84,6 +87,8 @@ pub(super) fn CaptionTimeline(
                             let arm_id=id.clone();
                             let drag_id=segment.id.clone();
                             let arm=move |event:PointerEvent,mode:u8| {
+                                let transform=match mode {0=>kelios_project::SelectionTransform::Move,1=>kelios_project::SelectionTransform::TrimStart,_=>kelios_project::SelectionTransform::TrimEnd};
+                                if timeline_selection::arm(&arm_id,&arm_id,&event,transform) {return;}
                                 if busy() || event.data().trigger_button()!=Some(dioxus::html::input_data::MouseButton::Primary) {return;}
                                 let Some(document)=web_sys::window().and_then(|w|w.document()) else {return;};
                                 let Some(lane)=document.get_element_by_id(&lane_id) else {return;};
@@ -107,6 +112,8 @@ pub(super) fn CaptionTimeline(
                                 .chain([0,project.duration_ticks]).collect::<Vec<_>>());
                             let occupied=std::rc::Rc::new(transcript.segments.iter().filter(|s|s.id!=segment.id).map(|s|(s.start_ticks,s.end_ticks)).collect::<Vec<_>>());
                             let preview=dragging.read().as_ref().filter(|d|d.id==segment.id && d.active).map(|d|(d.next_start,d.next_end)).unwrap_or((start,end));
+                            let preview=timeline_selection::preview(&id).map(|(start,len)|(start,start+len)).unwrap_or(preview);
+                            let selected=selected_clip==id || timeline_selection::selected(&id);
                             let choose=move |edit:bool,position:Option<(f64,f64)>| {
                                 if busy() {return;}
                                 let id=caption_selection_id(&segment_id);
@@ -125,11 +132,13 @@ pub(super) fn CaptionTimeline(
                             rsx! {
                                 button {
                                     id:"{id}",key:"{segment.id}",
-                                    class:if dragging.read().as_ref().is_some_and(|d|d.id==segment.id && d.active && !d.valid) {"timeline-clip timeline-caption-clip invalid"}else if selected_clip==id {"timeline-clip timeline-caption-clip selected"}else if !project.captions_enabled {"timeline-clip timeline-caption-clip muted"}else{"timeline-clip timeline-caption-clip"},
+                                    class:if dragging.read().as_ref().is_some_and(|d|d.id==segment.id && d.active && !d.valid) {"timeline-clip timeline-caption-clip invalid"}else if selected {"timeline-clip timeline-caption-clip selected"}else if !project.captions_enabled {"timeline-clip timeline-caption-clip muted"}else{"timeline-clip timeline-caption-clip"},
                                     style:format!("left:{:.8}%;width:{:.8}%;",preview.0 as f64*100.0/duration,(preview.1-preview.0) as f64*100.0/duration),
                                     title:format!("{} · {:.2}–{:.2}s · Double-click to edit",segment.text(),start as f64/ticks,end as f64/ticks),
-                                    aria_label:format!("Caption: {}",segment.text()),aria_pressed:selected_clip==id,disabled:busy(),
+                                    aria_label:format!("Caption: {}",segment.text()),aria_pressed:selected,disabled:busy(),
                                     onclick:move |event| {
+                                        if event.modifiers().ctrl() {timeline_selection::consume_click();event.stop_propagation();return;}
+                                        if timeline_selection::consume_click() {event.stop_propagation();return;}
                                         if suppress_click() {suppress_click.set(false);event.stop_propagation();return;}
                                         event.stop_propagation(); choose_click(false,None);
                                         playing.set(false); let seconds=start as f64/ticks; playhead_seconds.set(seconds);
@@ -138,6 +147,7 @@ pub(super) fn CaptionTimeline(
                                     },
                                     onpointerdown:move |event|arm_move(event,0),
                                     onpointermove:move |event| {
+                                        if timeline_selection::move_pointer(&event) {return;}
                                         let Some(mut drag)=dragging() else {return;};
                                         if drag.id!=pointer_id || drag.pointer!=event.data().pointer_id() {return;}
                                         if session.read().as_ref().and_then(|s|s.edit_revision.clone())!=drag.revision {dragging.set(None);return;}
@@ -167,6 +177,7 @@ pub(super) fn CaptionTimeline(
                                         dragging.set(Some(drag));
                                     },
                                     onpointerup:move |event| {
+                                        if timeline_selection::finish(&event,true) {return;}
                                         let Some(drag)=dragging() else {return;};
                                         if drag.pointer!=event.data().pointer_id() {return;}
                                         dragging.set(None);
@@ -179,8 +190,8 @@ pub(super) fn CaptionTimeline(
                                             submit_editor_edit(EditOperation::SetCaptionTiming{segment_id:drag.id,start_ticks:drag.next_start,end_ticks:drag.next_end},session,busy,error,can_undo,can_redo);
                                         }
                                     },
-                                    onpointercancel:move |_|{if dragging.read().as_ref().is_some_and(|d|d.id==cancel_id) {dragging.set(None);}},
-                                    onlostpointercapture:move |_|{if dragging.read().as_ref().is_some_and(|d|d.id==lost_id) {dragging.set(None);}},
+                                    onpointercancel:move |event|{if timeline_selection::finish(&event,false) {return;} if dragging.read().as_ref().is_some_and(|d|d.id==cancel_id) {dragging.set(None);}},
+                                    onlostpointercapture:move |event|{if timeline_selection::finish(&event,false) {return;} if dragging.read().as_ref().is_some_and(|d|d.id==lost_id) {dragging.set(None);}},
                                     ondoubleclick:move |event| {event.stop_propagation();choose_edit(true,None);},
                                     oncontextmenu:move |event| {event.prevent_default();event.stop_propagation();
                                         let point=event.data().client_coordinates();choose_menu(false,Some((point.x,point.y)));
@@ -189,7 +200,7 @@ pub(super) fn CaptionTimeline(
                                         if event.key()==Key::Enter {event.prevent_default();event.stop_propagation();choose_keyboard(true,None);}
                                     },
                                     span {class:"timeline-caption-label","{segment.text()}"}
-                                    if selected_clip==id {
+                                    if selected {
                                         span {class:"timeline-clip-resize-handle start",title:"Adjust caption start",onpointerdown:move |event|arm_start(event,1)}
                                         span {class:"timeline-clip-resize-handle end",title:"Adjust caption end",onpointerdown:move |event|arm_end(event,2)}
                                     }

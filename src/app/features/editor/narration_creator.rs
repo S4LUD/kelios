@@ -145,46 +145,96 @@ pub(super) fn NarrationCreator(
             }
         }
     });
+    let transcript = session
+        .read()
+        .as_ref()
+        .and_then(|active| {
+            active
+                .project
+                .transcripts
+                .iter()
+                .find(|track| caption_track().as_deref() == Some(track.id.as_str()))
+        })
+        .cloned();
+    let has_captions = session.read().as_ref().is_some_and(|active| {
+        active
+            .project
+            .transcripts
+            .iter()
+            .any(|track| !track.segments.is_empty())
+    });
+    let ticks = session.read().as_ref().map_or(1.0, |active| {
+        f64::from(active.project.timebase.ticks_per_second.max(1))
+    });
+    let ready = if caption_track().is_some() {
+        transcript
+            .as_ref()
+            .is_some_and(|track| !track.segments.is_empty())
+    } else {
+        !text().trim().is_empty()
+    };
     rsx! {
         button {class:"editor-caption-generate",onclick:move |_|{
             if !pro_ui().access().ai_editing {request_pro("Voice creation requires Pro.");return;}
-            if let Some(transcript)=session.read().as_ref().and_then(|s|s.project.transcripts.first()).filter(|t|!t.segments.is_empty()) {
+            if let Some(transcript)=session.read().as_ref().and_then(|s|s.project.transcripts.iter().find(|t|!t.segments.is_empty())) {
                 caption_track.set(Some(transcript.id.clone()));
-                text.set(transcript.segments.iter().map(|s|s.text()).collect::<Vec<_>>().join("\n"));
             } else {caption_track.set(None);}
             error.set(String::new());open.set(true);
         },Volume2 {size:16},span {"Create voiceover"},span {class:"editor-pro-badge","Pro"}}
         AppDialog {id:"create-voice-dialog",title:"Create voiceover",close_disabled:applying(),
             on_close:move |_|{cancel.call(());open.set(false);},
-            div {class:"app-dialog-body editor-tools-body",
-                label {if caption_track().is_some() {"Caption text"}else{"Text to read"},
-                    textarea {class:"app-text-field",aria_label:"Voiceover text",rows:"6",maxlength:"4000",value:"{text}",readonly:caption_track().is_some(),disabled:busy()||applying(),placeholder:"Write what you want the voice to say…",oninput:move |event|text.set(event.value())}}
-                button {class:"secondary compact",disabled:busy()||applying()||!session.read().as_ref().is_some_and(|s|!s.project.transcripts.is_empty()),
+            div {class:"app-dialog-body editor-tools-body voiceover-body",
+                div {class:"voiceover-intro",
+                    span {class:"voiceover-icon",aria_hidden:"true",AudioLines {size:23,stroke_width:2}}
+                    div {h3 {"English narrator"} p {"Create a voiceover on your device."}}
+                }
+                div {class:"segmented app-choice-switch voiceover-source-switch",role:"group",aria_label:"Voiceover source",
+                button {class:if caption_track().is_some(){"seg active"}else{"seg"},aria_pressed:caption_track().is_some(),disabled:busy()||applying()||!has_captions,
                     onclick:move |_|{
                         if let Some(active)=session.read().as_ref() {
-                            if let Some(transcript)=active.project.transcripts.first() {
+                            if let Some(transcript)=active.project.transcripts.iter().find(|t|!t.segments.is_empty()) {
                                 caption_track.set(Some(transcript.id.clone()));
-                                text.set(transcript.segments.iter().map(|s|s.text()).collect::<Vec<_>>().join("\n"));
                                 error.set(String::new());
                             }
                         }
-                    },"Use captions"}
+                    },Captions {size:16},"Use captions"}
+                button {class:if caption_track().is_none(){"seg active"}else{"seg"},aria_pressed:caption_track().is_none(),disabled:busy()||applying(),
+                    onclick:move |_|{caption_track.set(None);error.set(String::new());},"Write text instead"}
+                }
                 if caption_track().is_some() {
-                    button {class:"secondary compact",disabled:busy()||applying(),onclick:move |_|{caption_track.set(None);text.set(String::new());},"Write text instead"}
-                    p {class:"editor-panel-hint","English voice · Matches caption timing"}
-                    p {class:"editor-panel-hint","Edit the words on the caption track."}
-                } else {p {class:"editor-panel-hint","English voice · Added at the playhead"}}
-                if busy() {p {role:"status",if caption_track().is_some() && total()>0 {"Creating voice… {completed} / {total}"}else{"Creating your voice…"}}}
+                    if let Some(transcript)=transcript {
+                        div {class:"voiceover-preview-heading",span {"Caption preview"} span {"{transcript.segments.len()} clips · Matches caption timing"}}
+                        div {class:"voiceover-caption-preview",role:"region",aria_label:"Timed caption preview",tabindex:"0",
+                            for segment in transcript.segments.iter().take(50) {
+                                div {class:"voiceover-caption-row",key:"{segment.id}",
+                                    span {class:"voiceover-caption-time",title:"Caption start and end", "{fmt_timeline_time(segment.start_ticks as f64/ticks,true)} – {fmt_timeline_time(segment.end_ticks as f64/ticks,true)}"}
+                                    p {"{segment.text()}"}
+                                }
+                            }
+                            if transcript.segments.len()>50 {p {class:"voiceover-note","Showing the first 50 clips. All captions will be used."}}
+                        }
+                    }
+                    p {class:"voiceover-note","Words and pauses follow your captions. Edit them on the timeline before creating the voice."}
+                } else {
+                    label {class:"voiceover-script-label","Your script",
+                        textarea {class:"app-text-field",aria_label:"Voiceover text",rows:"5",maxlength:"4000",value:"{text}",disabled:busy()||applying(),placeholder:"What would you like the narrator to say?",oninput:move |event|text.set(event.value())}}
+                    div {class:"voiceover-script-meta",span {"Starts at {fmt_timeline_time(playhead_seconds(),true)}"} span {"{text().chars().count()} / 4,000"}}
+                }
+                if busy() {div {class:"voiceover-progress",role:"status",aria_live:"polite",
+                    p {if caption_track().is_some() && total()>0 {"Creating voice… {completed} / {total}"}else{"Preparing your voiceover…"}}
+                    if total()>0 {progress {max:"{total}",value:"{completed().min(total())}",aria_label:"Voiceover creation progress"}}
+                }}
                 if applying() {p {role:"status","Adding voiceover…"}}
                 if !error().is_empty() {p {role:"alert",class:"editor-caption-form-error","{error}"}}
             }
             footer {
                 button {class:"secondary compact",disabled:applying(),onclick:move |_|{cancel.call(());open.set(false);},"Cancel"}
-                button {class:"app-primary-action",disabled:busy()||applying()||text().trim().is_empty(),onclick:move |_|{
+                button {class:"app-primary-action",disabled:busy()||applying()||!ready,onclick:move |_|{
                     let Some(active)=session.read().as_ref().cloned() else {return;};
                     let Some(revision)=active.edit_revision else {return;};
                     let start=if caption_track().is_some(){0}else{(playhead_seconds().max(0.0)*f64::from(active.project.timebase.ticks_per_second)).round() as u64};
                     owner.set(Some(revision.clone()));busy.set(true);error.set(String::new());
+                    completed.set(0);total.set(0);
                     let started=epoch();
                     let caption_id=caption_track();
                     let voice_text=if caption_id.is_some(){String::new()}else{text()};
@@ -197,7 +247,7 @@ pub(super) fn NarrationCreator(
                             _=>{}
                         }
                     });
-                },"Create voice"}
+                },if busy()||applying(){"Creating…"}else{"Create voiceover"}}
             }
         }
     }

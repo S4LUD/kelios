@@ -1,8 +1,8 @@
 # Local English captions
 
 Automatic captions use the packaged sherpa-onnx 1.13.8 Windows x64
-speech-recognition-only runtime and the int8 English Zipformer model from
-csukuangfj/sherpa-onnx-zipformer-en-2023-06-26. Captions have no cloud provider,
+speech-recognition-only runtime, English Parakeet-TDT 0.6B v2 int8 ONNX
+export, and Silero VAD. The model consumes the original, unenhanced audio. Captions have no cloud provider,
 API key, upload approval or inference charges. Pro authorization remains
 unchanged (CreatorTools), independent of AI provider configuration.
 
@@ -11,7 +11,7 @@ unchanged (CreatorTools), independent of AI provider configuration.
 Run from the repository root using PowerShell 7:
 
     pwsh -NoProfile -File scripts/prepare-local-speech.ps1
-    cargo test -p kelios --lib local_speech -- --include-ignored
+    cargo test -p kelios --lib local_speech -- --include-ignored --skip user_recording_reports_quality_and_preserves_speech_timing
 
 The preparation step downloads fixed releases/revisions and checks SHA-256
 against scripts/local-speech.lock.json. Generated runtime DLLs, the English
@@ -22,7 +22,8 @@ never downloads a model or sends audio over the network. Other platforms
 return an explicit unsupported-platform error; they do not fall back to cloud.
 
 The runtime uses CPU inference with at most four worker threads, bounded
-120-second source chunks and serial jobs. Inference runs in a hidden child
+25-second source windows, up to two seconds of original context per side,
+and serial jobs. Inference runs in a hidden child
 process off the UI thread, with bounded output, a per-chunk deadline and
 cancellation that terminates/reaps the child. Temporary audio is removed when
 the chunk completes, fails or is canceled. A process crash or OS power loss
@@ -32,18 +33,46 @@ reviewed, undoable and does not modify media.
 
 ## Timing and recognition limitations
 
-Word starts come from model-reported token timestamps. SentencePiece subwords
-are grouped into words. This Zipformer model does not measure word ends:
-ends are estimated using one 80ms subsampled frame after the final token,
-bounded by the next word and decoded audio end. These are not forced-aligned
-or human-verified timestamps. Review wording and timing before export.
-The selected English model produces uppercase text and no automatic
-punctuation. Silence does not overwrite existing captions.
+Silero detects speech spans before recognition. Each span keeps its original
+sample offset and gets 120 ms of decoding context on each side. Pauses are
+never removed from the project clock. Recognition input is bounded to 29
+seconds. Boundary words belong to the source window containing their midpoint,
+so the two-second overlapping context is not published twice.
+
+Parakeet supplies token starts and durations. Whitespace-only boundary tokens
+must separate words; punctuation attaches to the preceding word without
+extending its audible duration. Word ends use reported durations, bounded by
+the next word, speech region, and source EOF: there is no fixed 80 ms estimate.
+These are model-predicted boundaries, not forced alignment or guaranteed
+human accuracy. Existing edited clip source offsets and speed map the result
+onto the project clock.
+
+Recognition quality must be checked on real recordings, independently of
+build/schema tests. The ONNX CPU export is not the same execution path as the
+NVIDIA NeMo/GPU demo; parity is not assumed. The supplied 2026-10-14 sample
+has improved numbers and speech placement, but still has recognition errors.
+Do not report perfect wording or demo-equivalent accuracy from unit tests.
+The higher-precision ONNX export was also evaluated and did not resolve this
+sample's word errors; shipping it would increase size without proven benefit.
+
+The ignored user-sample regression reads KELIOS_CAPTION_TEST_WAV locally;
+the private recording is not committed, uploaded, or downloaded by CI.
+Set KELIOS_CAPTION_EXPECTED_TEXT to report measured word error rate against
+the known reference. The default threshold is exact matching (0.0);
+KELIOS_CAPTION_MAX_WER sets an explicit tolerance for a test corpus.
+The supplied sample passes a 0.35 tolerance, not exact matching. This is
+sample-specific evidence, not a general accuracy claim. Set
+KELIOS_CAPTION_MIN_START to reject captions before an annotated speech onset.
+Cancellation, invalid timestamps, and empty speech never replace existing
+captions. One failed speech region fails the complete job rather than
+publishing a partial transcript.
 
 ## Distribution notices and provenance
 
-Engine and model are Apache-2.0; model provenance and the pinned model card
-are shipped with the runtime. The pack includes ONNX Runtime's MIT license
+The engine is Apache-2.0, Parakeet weights are CC-BY-4.0, and Silero VAD
+is MIT. NVIDIA attribution, model card, CC-BY-4.0 legal text and Silero notice
+are shipped with the runtime. This distribution converts the model to ONNX
+and int8; the conversion is attributed to csukuangfj/sherpa-onnx. The pack includes ONNX Runtime's MIT license
 and third-party notices, plus licenses for the pinned native dependencies
 (Kaldi feature extraction/decoder, Kaldifst/OpenFst, simple-sentencepiece,
 KISS FFT, JSON, hierarchical clustering and Eigen).
@@ -70,16 +99,19 @@ Signing and installer qualification are separate from checksum verification.
 Sources:
 
 - https://github.com/k2-fsa/sherpa-onnx/releases/tag/v1.13.8
-- https://huggingface.co/csukuangfj/sherpa-onnx-zipformer-en-2023-06-26
+- https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2
+- https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8
+- https://github.com/snakers4/silero-vad
 - https://github.com/k2-fsa/sherpa-onnx/blob/v1.13.8/sherpa-onnx/csrc/sherpa-onnx-offline.cc
-- https://github.com/k2-fsa/sherpa-onnx/blob/v1.13.8/sherpa-onnx/csrc/offline-recognizer-transducer-impl.h
+- https://github.com/k2-fsa/sherpa-onnx/blob/v1.13.8/sherpa-onnx/csrc/offline-recognizer-transducer-nemo-impl.h
 
 ## Voice generation
 
 The caption bundle contains no TTS/eSpeak component. Voice creation has its
 own English model, runtime and accompanying source archives; see
 local-voice.md. Audio → Create voiceover accepts text or existing captions,
-then adds the created voice at the playhead as an editable audio clip.
+then adds caption-aligned clips, or an editable clip at the playhead in
+freeform-text mode.
 Caption text/timing edits never regenerate speech implicitly.
 
 Captions are displayed as timed clips. Drag moves a caption; edge handles

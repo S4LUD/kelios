@@ -940,13 +940,15 @@ fn TranscriptEditorPanel(
     let mut caption_end = use_signal(|| String::from("3.0"));
     let mut caption_error = use_signal(String::new);
     let has_transcript = transcript.is_some();
+    let caption_count=transcript.as_ref().map_or(0,|track|track.segments.len());
+    let captions_enabled=session.read().as_ref().is_some_and(|active|active.project.captions_enabled);
     rsx! {
         div { class: "editor-transcript-panel",
             automatic_captions::AutomaticCaptions {session,can_undo,can_redo}
             div { class: "editor-transcript-toolbar",
                 div {
-                    strong { "Caption track" }
-                    small { "Generate or import captions, then edit their clips on the timeline." }
+                    strong { if has_transcript {"{caption_count} captions"}else{"Your captions"} }
+                    small { if has_transcript {"Edit text and timing on the timeline."}else{"Import a file or add a caption below."} }
                 }
                 button {
                     class: "editor-transcript-import",
@@ -954,13 +956,14 @@ fn TranscriptEditorPanel(
                     onclick: move |_| submit_editor_transcript_import(
                         session, import_busy, error, can_undo, can_redo,
                     ),
-                    if transcript.is_some() { "Replace" } else { "Import SRT/VTT" }
+                    title:"Import SRT/VTT captions. Importing replaces existing captions.",
+                    if transcript.is_some() { "Replace file" } else { "Import file" }
                 }
             }
             details { class: "editor-caption-create", open: !has_transcript,
-                summary { "New caption" }
+                summary { "Add a caption" }
             div { class: "editor-manual-caption-form",
-                label { "Caption text",
+                label { "Text",
                     input {
                         r#type: "text",
                         maxlength: "1000",
@@ -970,14 +973,14 @@ fn TranscriptEditorPanel(
                     }
                 }
                 div { class: "editor-manual-caption-timing",
-                    label { "Start (s)",
+                    label { "Start (seconds)",
                         input {
                             r#type: "number", min: "0", step: "0.1",
                             value: "{caption_start}",
                             oninput: move |event| caption_start.set(event.value()),
                         }
                     }
-                    label { "End (s)",
+                    label { "End (seconds)",
                         input {
                             r#type: "number", min: "0", step: "0.1",
                             value: "{caption_end}",
@@ -999,7 +1002,7 @@ fn TranscriptEditorPanel(
                     }
                     button {
                         class: "app-primary-action",
-                        disabled: false,
+                        disabled: busy()||caption_text().trim().is_empty(),
                         onclick: move |_| {
                             let start = caption_start().parse::<f64>().ok();
                             let end = caption_end().parse::<f64>().ok();
@@ -1032,31 +1035,25 @@ fn TranscriptEditorPanel(
             }
             if has_transcript {
                 div { class: "editor-caption-output-row",
-                    span { "Show captions in video" }
-                    button {
-                        class: if session.read().as_ref().is_some_and(|active| active.project.captions_enabled) { "editor-caption-output-toggle enabled" } else { "editor-caption-output-toggle" },
-                        aria_pressed: session.read().as_ref().is_some_and(|active| active.project.captions_enabled),
-                        disabled: false,
-                        onclick: move |_| {
-                            let enabled = session.read().as_ref().is_some_and(|active| active.project.captions_enabled);
-                            submit_editor_edit(
-                                EditOperation::SetCaptionsEnabled { enabled: !enabled },
-                                session, busy, error, can_undo, can_redo,
-                            );
-                        },
-                        if session.read().as_ref().is_some_and(|active| active.project.captions_enabled) { "On" } else { "Off" }
+                    span { "Show in video" }
+                    div {class:"segmented app-choice-switch",role:"group",aria_label:"Show captions in video",
+                        for (enabled,label) in [(true,"On"),(false,"Off")] {
+                            button {class:if captions_enabled==enabled {"seg active"}else{"seg"},aria_pressed:captions_enabled==enabled,disabled:busy(),
+                                onclick:move |_|submit_editor_edit(EditOperation::SetCaptionsEnabled{enabled},session,busy,error,can_undo,can_redo),"{label}"}
+                        }
                     }
                 }
-                div { class: "editor-caption-style-picker", aria_label: "Caption style",
+                span {class:"editor-caption-style-label","Caption style"}
+                div { class: "segmented app-choice-switch editor-caption-style-picker", role:"group", aria_label: "Caption style",
                     for (style, label) in [
                         (kelios_project::CaptionStyle::Box, "Box"),
                         (kelios_project::CaptionStyle::Outline, "Outline"),
                         (kelios_project::CaptionStyle::Minimal, "Minimal"),
                     ] {
                         button {
-                            class: if session.read().as_ref().is_some_and(|active| active.project.caption_style == style) { "selected" } else { "" },
+                            class: if session.read().as_ref().is_some_and(|active| active.project.caption_style == style) { "seg active" } else { "seg" },
                             aria_pressed: session.read().as_ref().is_some_and(|active| active.project.caption_style == style),
-                            disabled: false,
+                            disabled: busy(),
                             onclick: move |_| submit_editor_edit(
                                 EditOperation::SetCaptionStyle { style },
                                 session, busy, error, can_undo, can_redo,
@@ -1065,7 +1062,7 @@ fn TranscriptEditorPanel(
                         }
                     }
                 }
-                p {class:"editor-panel-hint","Captions are on the timeline. Double-click a caption clip, or right-click and choose Edit caption, to correct its text."}
+                p {class:"editor-panel-hint","Double-click a caption on the timeline to edit its words or timing."}
             } else {
                 p { class: "editor-panel-hint", "Manual captions appear in the preview and export." }
             }

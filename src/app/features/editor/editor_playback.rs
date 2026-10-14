@@ -913,6 +913,7 @@ pub(super) fn sync_editor_preview_audio(timeline_seconds: f64, playing: bool, fo
         );
         audio.set_muted(muted);
         let active = timeline_seconds >= timeline_start && timeline_seconds < timeline_end;
+        let was_active = audio.get_attribute("data-active").as_deref() == Some("true");
         let _ = audio.set_attribute("data-active", if active { "true" } else { "false" });
         if !active {
             audio.set_playback_rate(1.0);
@@ -923,7 +924,13 @@ pub(super) fn sync_editor_preview_audio(timeline_seconds: f64, playing: bool, fo
             / (timeline_end - timeline_start).max(0.000_001))
         .max(0.001);
         let desired_time = number("data-source-start") + (timeline_seconds - timeline_start) * rate;
-        if force_seek {
+        if should_seek_preview_audio(
+            force_seek,
+            was_active,
+            audio.seeking(),
+            audio.current_time(),
+            desired_time,
+        ) {
             audio.set_current_time(desired_time.max(0.0));
         }
         audio.set_playback_rate(rate);
@@ -935,6 +942,50 @@ pub(super) fn sync_editor_preview_audio(timeline_seconds: f64, playing: bool, fo
         } else {
             let _ = audio.pause();
         }
+    }
+}
+
+fn should_seek_preview_audio(
+    force_seek: bool,
+    was_active: bool,
+    seeking: bool,
+    current_time: f64,
+    desired_time: f64,
+) -> bool {
+    // Re-entering a clip must rewind an ended element and account for any
+    // frame overshoot. During continuous playback, leave synchronized media
+    // alone; repeatedly seeking would prevent decoding and audible playback.
+    force_seek || !was_active || (!seeking && (current_time - desired_time).abs() > 0.2)
+}
+
+#[cfg(test)]
+mod audio_scheduling_tests {
+    use super::should_seek_preview_audio;
+
+    #[test]
+    fn entering_a_later_clip_aligns_to_the_live_clock() {
+        assert!(should_seek_preview_audio(false, false, false, 0.0, 0.08));
+    }
+
+    #[test]
+    fn replay_rewinds_an_ended_clip() {
+        assert!(should_seek_preview_audio(false, false, false, 3.52, 0.0));
+    }
+
+    #[test]
+    fn explicit_seeks_apply_even_with_a_pending_seek() {
+        assert!(should_seek_preview_audio(true, true, true, 1.0, 2.0));
+    }
+
+    #[test]
+    fn continuous_playback_does_not_seek_every_frame() {
+        assert!(!should_seek_preview_audio(false, true, false, 1.0, 1.03));
+        assert!(!should_seek_preview_audio(false, true, true, 1.0, 1.5));
+    }
+
+    #[test]
+    fn late_or_stalled_audio_is_realigned() {
+        assert!(should_seek_preview_audio(false, true, false, 1.0, 1.5));
     }
 }
 

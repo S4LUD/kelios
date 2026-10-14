@@ -3,6 +3,27 @@ mod editor_transaction_tests {
     use super::*;
 
     #[test]
+    fn multi_selection_commit_is_one_durable_undo_redo_step() {
+        let mut fixture=Fixture::new();
+        for (start,end) in [(1_000_000,2_000_000),(2_000_000,3_000_000)] {
+            fixture.original.apply_edit(EditOperation::AddCaption {start_ticks:start,end_ticks:end,text:"Hello".into()}).unwrap();
+        }
+        editor_atomic_write(&fixture.store.manifest,&serde_json::to_vec(&fixture.original).unwrap()).unwrap();
+        let mut candidate=fixture.original.clone();
+        let ids=candidate.transcripts.iter().flat_map(|track|&track.segments).map(|segment|format!("caption-segment:{}",segment.id)).collect();
+        candidate.apply_edit(EditOperation::TransformSelection {ids,mode:kelios_project::SelectionTransform::Move,delta_ticks:1_000_000}).unwrap();
+        let base=fixture.store.fingerprint(&fixture.original,&AtomicBool::new(false),false).unwrap().0;
+        fixture.store.commit(&uuid::Uuid::new_v4().to_string(),&fixture.original,&candidate,&base,&editor_digest(b"manual-selection"),
+            serde_json::to_vec(&candidate).unwrap(),&[],&AtomicBool::new(false),|_|Ok(())).unwrap();
+        assert_eq!(fixture.read(),candidate);
+        let mut history=EditorHistory::default();
+        history.push_undo(EditorHistoryEntry {project:fixture.original.clone(),label:"Changed selected clips".into()});
+        let undone=history.restore_steps(candidate.clone(),true,1).unwrap();assert_eq!(undone,fixture.original);
+        let redone=history.restore_steps(undone,false,1).unwrap();assert_eq!(redone,candidate);
+        assert_eq!(std::fs::read(fixture.store.assets.join("screen.mp4")).unwrap(),b"immutable source data");
+    }
+
+    #[test]
     fn legacy_manifest_larger_than_asset_budget_can_be_edited_and_recovered() {
         let fixture = Fixture::new();
         let mut legacy = serde_json::to_vec_pretty(&fixture.original).unwrap();

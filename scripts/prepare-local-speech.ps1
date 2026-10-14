@@ -28,12 +28,14 @@ try {
     $bundle = Join-Path $speechStage 'bundle'
     New-Item -ItemType Directory -Path "$bundle/runtime", "$bundle/model", "$bundle/licenses" | Out-Null
     Copy-Item -LiteralPath "$runtime/bin/sherpa-onnx-offline.exe" -Destination "$bundle/runtime/"
+    Copy-Item -LiteralPath "$runtime/bin/sherpa-onnx-vad.exe" -Destination "$bundle/runtime/"
     Get-ChildItem -LiteralPath "$runtime/lib" -Filter '*.dll' | Copy-Item -Destination "$bundle/runtime/"
     foreach ($file in $speechLock.model.files) {
         $modelDestination = Join-Path "$bundle/model" $file.name
         New-Item -ItemType Directory -Path (Split-Path $modelDestination -Parent) -Force | Out-Null
         Get-VerifiedSpeechFile ($speechLock.model.base_url + '/' + $file.name) $file.sha256 $modelDestination
     }
+    Get-VerifiedSpeechFile $speechLock.vad.url $speechLock.vad.sha256 "$bundle/model/silero_vad.onnx"
     # Keep the runtime's complete notices, in addition to the upstream project,
     # model and ONNX Runtime licenses. No TTS/eSpeak binary is in this bundle.
     Get-ChildItem -LiteralPath $runtime -Recurse -File | Where-Object { $_.Name -match '^(LICENSE|COPYING|NOTICE)' } | ForEach-Object {
@@ -44,13 +46,22 @@ try {
         Get-VerifiedSpeechFile $notice.url $notice.sha256 (Join-Path "$bundle/licenses" $notice.name)
     }
     Copy-Item -LiteralPath (Join-Path $speechRepo 'docs/local-speech.md') -Destination "$bundle/licenses/Distribution-and-source-information.md"
-    $manifest = @{ version = 1; engine = 'sherpa-onnx-1.13.8'; model = 'zipformer-en-2023-06-26-int8'; files = @() }
+    $manifest = @{ version = 1; engine = 'sherpa-onnx-1.13.8'; model = 'parakeet-tdt-0.6b-v2-int8'; files = @() }
     Get-ChildItem -LiteralPath $bundle -Recurse -File | ForEach-Object {
         $manifest.files += @{ path = $_.FullName.Substring($bundle.Length + 1).Replace('\', '/'); sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
     }
     # Generated deployment artifact, not hand-authored source code.
     $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$bundle/bundle.json" -Encoding utf8
     New-Item -ItemType Directory -Path $Destination -Force | Out-Null
+    # Remove only known obsolete generated model files, never source recordings
+    # or the destination directory. They are recoverable from upstream downloads.
+    foreach ($obsolete in @('model/encoder-epoch-99-avg-1.int8.onnx', 'model/decoder-epoch-99-avg-1.int8.onnx',
+        'model/joiner-epoch-99-avg-1.int8.onnx', 'model/encoder.fp16.onnx', 'model/decoder.fp16.onnx',
+        'model/joiner.fp16.onnx', 'model/README.md', 'licenses/English-model-card.txt')) {
+        $obsoletePath = [IO.Path]::GetFullPath((Join-Path $Destination $obsolete))
+        if (-not $obsoletePath.StartsWith($Destination + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw 'Unsafe generated asset cleanup path.' }
+        if (Test-Path -LiteralPath $obsoletePath -PathType Leaf) { Remove-Item -LiteralPath $obsoletePath }
+    }
     Copy-Item -Path "$bundle/*" -Destination $Destination -Recurse -Force
     Write-Output "Verified English offline caption bundle prepared at $Destination"
 } finally {
