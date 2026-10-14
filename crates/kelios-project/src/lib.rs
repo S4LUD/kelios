@@ -11,7 +11,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 18;
+pub const CURRENT_SCHEMA_VERSION: u32 = 19;
 pub const MIN_CURSOR_SIZE_PERCENT: u16 = 50;
 pub const MAX_CURSOR_SIZE_PERCENT: u16 = 200;
 pub const fn default_cursor_size_percent() -> u16 {
@@ -59,6 +59,14 @@ pub struct ProjectManifest {
     /// source of truth.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transcripts: Vec<TranscriptTrack>,
+    /// Derived voice assets retain an explicit reference to untouched audio.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub original_audio_assets: std::collections::HashMap<String,String>,
+    /// The last caption-derived voice lane, replaced only by explicit creation.
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub caption_voice_track_id:Option<String>,
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub caption_voice_clip_ids:Vec<String>,
     /// Whether the first edited transcript is rendered as on-video captions.
     /// Transcript editing remains available when this is false.
     #[serde(default)]
@@ -199,8 +207,8 @@ pub struct ProjectAsset {
     /// general Media library. Asset kind alone cannot express that distinction.
     #[serde(default)]
     pub is_element: bool,
-    /// Generated shape rasters back timeline elements but are not reusable
-    /// library entries alongside images explicitly imported by the user.
+    /// App-owned shape rasters or derived audio, not reusable library entries.
+    /// Shapes must be elements; generated audio uses normal audio tracks.
     #[serde(default)]
     pub generated: bool,
     /// Portable path relative to the project directory, always using `/`.
@@ -691,6 +699,18 @@ pub enum EditOperation {
     RemoveCaption {
         segment_id: String,
     },
+    SetCaptionTiming {
+        segment_id: String,
+        start_ticks: u64,
+        end_ticks: u64,
+    },
+    UpdateCaption {
+        transcript_id: String,
+        segment_id: String,
+        text: String,
+        start_ticks: u64,
+        end_ticks: u64,
+    },
     SetOutputCanvas {
         canvas: OutputCanvas,
     },
@@ -721,6 +741,9 @@ impl ProjectManifest {
             tracks: Vec::new(),
             recording_source_asset_id: None,
             transcripts: Vec::new(),
+            original_audio_assets: Default::default(),
+            caption_voice_track_id:None,
+            caption_voice_clip_ids:Vec::new(),
             captions_enabled: false,
             caption_style: CaptionStyle::default(),
             output_canvas: OutputCanvas::default(),

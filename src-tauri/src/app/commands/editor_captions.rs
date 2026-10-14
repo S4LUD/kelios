@@ -1,4 +1,4 @@
-// Whole edited-track captions: explicit upload consent, bounded source chunks,
+// Whole edited-track captions: local English recognition, bounded source chunks,
 // cancellation, immutable revision ownership and review before publication.
 struct CaptionJob {
     id: String,
@@ -26,23 +26,18 @@ struct CaptionJobStatus {
 #[tauri::command]
 async fn begin_editor_captions(
     track_id: String,
-    model: String,
-    approve_cloud_audio: bool,
     expected_revision: EditorRevision,
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
 ) -> OpResult<String> {
-    if !editor_proposal_caller_allowed(&window) || !approve_cloud_audio {
-        return OpResult::err("Approve audio upload from the editor before generating captions.");
+    if !editor_proposal_caller_allowed(&window) {
+        return OpResult::err("Trusted editor required.");
     }
     if let Err(e) = native_feature_access(&app)
         .await
-        .require(licensing::policy::Feature::AiEditing)
+        .require(licensing::policy::Feature::CreatorTools)
     {
         return OpResult::err(e);
-    }
-    if ai_connection::provider::validate_model(&model).is_err() {
-        return OpResult::err("Choose a valid transcription model.");
     }
     let state = app.state::<AppState>();
     let session = {
@@ -59,24 +54,23 @@ async fn begin_editor_captions(
         Ok(c) => c,
         Err(e) => return OpResult::err(e),
     };
-    let (config, credential_target, generation) = {
-        let runtime = state.24.lock().unwrap();
-        if runtime.config.protocol == ai_connection::profiles::Protocol::Anthropic
-            || !runtime.has_key
-        {
-            return OpResult::err(
-                "Configure an OpenAI-compatible transcription provider and your own key in AI settings.",
-            );
+    let speech_root = match app.path().resource_dir() {
+        Ok(root) => {
+            let packaged = root.join("resources/speech");
+            #[cfg(debug_assertions)]
+            if !packaged.join("bundle.json").is_file() {
+                // Plain cargo development builds do not materialize Tauri
+                // resources. Only the fixed repository pack is a fallback.
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/speech")
+            } else {
+                packaged
+            }
+            #[cfg(not(debug_assertions))]
+            {
+                packaged
+            }
         }
-        (
-            runtime.config.clone(),
-            runtime.credential_target(),
-            runtime.generation,
-        )
-    };
-    let key = match ai_connection::credentials::read(&credential_target) {
-        Ok(Some(k)) => k,
-        _ => return OpResult::err("The transcription key is unavailable in secure storage."),
+        Err(_) => return OpResult::err("The application speech resources are unavailable."),
     };
     let id = uuid::Uuid::new_v4().to_string();
     let cancel = Arc::new(AtomicBool::new(false));
@@ -102,6 +96,7 @@ async fn begin_editor_captions(
     tauri::async_runtime::spawn_blocking(move || {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
             || -> Result<TranscriptTrack, String> {
+                let recognizer = local_speech::Recognizer::open(speech_root)?;
                 let state = app.state::<AppState>();
                 let output = Path::new(&session.output_path)
                     .canonicalize()
@@ -126,7 +121,18 @@ async fn begin_editor_captions(
                         .iter()
                         .find(|a| a.id == chunk.clip.asset_id)
                         .ok_or("Audio asset is missing.")?;
-                    let path = editor_scoped_path(&root, &asset.relative_path, false)?;
+                    let asset=session.project.original_audio_asset(&asset.id)?;
+                    let mic=session.project.tracks.iter().any(|t|t.id==track_id && t.kind==TrackKind::Microphone);
+                    let source_path=if mic && asset.relative_path=="microphone-clean.wav" {
+                        // Older recordings predate explicit source provenance.
+                        "microphone.wav"
+                    } else {
+                        if mic && asset.display_name.as_deref()==Some("Enhanced voice") {
+                            return Err("The original microphone audio is unavailable for this older enhanced clip.".into());
+                        }
+                        &asset.relative_path
+                    };
+                    let path = editor_scoped_path(&root, source_path, false)?;
                     let mut options = OpenOptions::new();
                     options.read(true);
                     #[cfg(windows)]
@@ -159,9 +165,7 @@ async fn begin_editor_captions(
                         let current = active.as_ref().ok_or("The editor was closed.")?;
                         expected_revision.require_current(&current.edit_revision)?;
                     }
-                    if state.24.lock().unwrap().generation != generation {
-                        return Err("The transcription provider changed. Start again.".into());
-                    }
+
                     let wav = kelios_encode::extract_analysis_audio_wav(
                         &paths[&chunk.clip.asset_id],
                         chunk.start as f64 / f64::from(ticks),
@@ -175,38 +179,14 @@ async fn begin_editor_captions(
                             ((wav.len().saturating_sub(44)) / 2) as u64 * u64::from(ticks) / 16000,
                         )
                         .min(chunk.end);
-                    let response =
-                        tauri::async_runtime::block_on(ai_connection::transcription::transcribe(
-                            &config,
-                            &key,
-                            &model,
-                            wav,
-                            chunk.start,
-                            actual_end,
-                            ticks,
-                            &cancel,
-                        ))
-                        .map_err(|e| e.message().to_owned())?;
-                    for word in response["words"]
-                        .as_array()
-                        .ok_or("The provider did not return word timestamps.")?
+                    for word in
+                        recognizer.transcribe(&wav, chunk.start, actual_end, ticks, &cancel)?
                     {
-                        let a = word["source_start"]
-                            .as_str()
-                            .and_then(|v| v.parse().ok())
-                            .ok_or("Invalid word timestamp.")?;
-                        let b = word["source_end"]
-                            .as_str()
-                            .and_then(|v| v.parse().ok())
-                            .ok_or("Invalid word timestamp.")?;
                         words.push(kelios_project::caption_word(
                             &chunk,
-                            word["text"]
-                                .as_str()
-                                .ok_or("Invalid transcription text.")?
-                                .into(),
-                            a,
-                            b,
+                            word.text,
+                            word.start,
+                            word.end,
                             words.len(),
                         )?);
                     }
@@ -215,7 +195,9 @@ async fn begin_editor_captions(
                 if cancel.load(Ordering::Acquire) {
                     return Err("Caption generation canceled.".into());
                 }
-                kelios_project::generated_captions(track_id, words, ticks)
+                let mut transcript = kelios_project::generated_captions(track_id, words, ticks)?;
+                transcript.language = "en".into();
+                Ok(transcript)
             },
         ))
         .unwrap_or_else(|_| {

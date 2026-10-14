@@ -2,6 +2,45 @@
 //! into the edited timeline. No provider, credentials or project mutation.
 use super::*;
 
+impl ProjectManifest {
+    /// Each voice asset was fitted to its caption's exact timeline span.
+    /// Replaces only the explicitly owned caption voice lane; music and other
+    /// imported audio remain untouched. Publication remains caller-transactional.
+    pub fn install_caption_voice(&mut self,transcript_id:&str,track_id:String,asset_ids:&[String])->Result<(),String> {
+        let transcript=self.transcripts.iter().find(|t|t.id==transcript_id).ok_or("Captions are unavailable.")?.clone();
+        if transcript.segments.len()!=asset_ids.len() || asset_ids.is_empty() {return Err("Created voice does not match these captions.".into());}
+        let mut candidate=self.clone();
+        let owned=std::mem::take(&mut candidate.caption_voice_clip_ids).into_iter().collect::<HashSet<_>>();
+        let generated_audio=candidate.assets.iter().filter(|a|a.kind==AssetKind::Audio && a.generated).map(|a|a.id.as_str()).collect::<HashSet<_>>();
+        for track in &mut candidate.tracks {track.clips.retain(|clip|!owned.contains(&clip.id) || !generated_audio.contains(clip.asset_id.as_str()));}
+        candidate.tracks.retain(|track|track.kind!=TrackKind::Audio || !track.clips.is_empty());
+        candidate.caption_voice_track_id=None;
+        if candidate.tracks.iter().any(|t|t.id==track_id) {return Err("Voice track already exists.".into());}
+        let mut clips=Vec::new();
+        for (segment,asset_id) in transcript.segments.iter().zip(asset_ids) {
+            let asset=candidate.assets.iter().find(|a|&a.id==asset_id).ok_or("Created voice is missing.")?;
+            let duration=segment.end_ticks-segment.start_ticks;
+            if asset.kind!=AssetKind::Audio || !asset.generated || asset.duration_ticks!=duration {return Err("Created voice has incorrect timing.".into());}
+            clips.push(TimelineClip{id:format!("clip-{asset_id}"),asset_id:asset_id.clone(),timeline_start_ticks:segment.start_ticks,
+                source_start_ticks:0,duration_ticks:duration,source_duration_ticks:None,speed_milli:1000,
+                visual:Default::default(),audio:Default::default(),transition_out:None});
+        }
+        candidate.caption_voice_track_id=Some(track_id.clone());
+        candidate.caption_voice_clip_ids=clips.iter().map(|clip|clip.id.clone()).collect();
+        candidate.tracks.push(ProjectTrack{id:track_id,kind:TrackKind::Audio,name:"Caption voice".into(),muted:false,clips});
+        candidate.validate().map_err(|e|e.to_string())?;*self=candidate;Ok(())
+    }
+    pub fn original_audio_asset(&self,id:&str)->Result<&ProjectAsset,String> {
+        let mut current=id;
+        let mut seen=HashSet::new();
+        while let Some(original)=self.original_audio_assets.get(current) {
+            if !seen.insert(current) {return Err("Original audio reference is invalid.".into());}
+            current=original;
+        }
+        self.assets.iter().find(|asset|asset.id==current).ok_or_else(||"Original audio is unavailable.".into())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct CaptionChunk {
     pub clip: TimelineClip,
@@ -137,6 +176,107 @@ pub fn generated_captions(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn previous_projects_migrate_without_changing_caption_times() {
+        let mut p=ProjectManifest::new("upgrade",10.0,30);
+        p.add_recording_track(TrackKind::Screen,"screen.mp4");
+        p.apply_edit(EditOperation::AddCaption{start_ticks:2_000_000,end_ticks:3_000_000,text:"Hello".into()}).unwrap();
+        let captions=p.transcripts.clone();p.schema_version=18;
+        let migrated=decode_manifest(&serde_json::to_vec(&p).unwrap(),"upgrade").unwrap();
+        assert_eq!(migrated.schema_version,CURRENT_SCHEMA_VERSION);
+        assert_eq!(migrated.transcripts,captions);
+        assert_eq!(migrated.duration_ticks,p.duration_ticks);
+    }
+    #[test]
+    fn caption_voice_preserves_cue_positions_gaps_and_other_audio_on_regeneration() {
+        let mut p=ProjectManifest::new("dub",10.0,30);
+        p.add_recording_track(TrackKind::Screen,"screen.mp4");
+        p.apply_edit(EditOperation::AddCaption{start_ticks:2_000_000,end_ticks:3_000_000,text:"Hello".into()}).unwrap();
+        p.apply_edit(EditOperation::AddCaption{start_ticks:5_000_000,end_ticks:7_000_000,text:"Next line".into()}).unwrap();
+        let transcript=p.transcripts[0].id.clone();
+        let add=|p:&mut ProjectManifest,id:&str,duration:u64,generated:bool| {
+            p.assets.push(ProjectAsset{id:id.into(),kind:AssetKind::Audio,display_name:None,is_element:false,generated,
+                relative_path:format!("{id}.wav"),duration_ticks:duration,waveform:None});
+        };
+        add(&mut p,"a",1_000_000,true);add(&mut p,"b",2_000_000,true);
+        p.install_caption_voice(&transcript,"voice-1".into(),&["a".into(),"b".into()]).unwrap();
+        let track=p.tracks.iter().find(|t|t.id=="voice-1").unwrap();
+        assert_eq!(track.clips.iter().map(|c|(c.timeline_start_ticks,c.duration_ticks)).collect::<Vec<_>>(),vec![(2_000_000,1_000_000),(5_000_000,2_000_000)]);
+        assert_eq!(p.duration_ticks,10_000_000);
+        add(&mut p,"music",1_000_000,false);
+        p.apply_edit(EditOperation::AddAssetToTimeline{asset_id:"music".into(),timeline_start_ticks:0,as_element:false}).unwrap();
+        add(&mut p,"c",1_000_000,true);add(&mut p,"d",2_000_000,true);
+        p.install_caption_voice(&transcript,"voice-2".into(),&["c".into(),"d".into()]).unwrap();
+        assert!(p.tracks.iter().flat_map(|t|&t.clips).any(|c|c.asset_id=="music"));
+        assert!(!p.tracks.iter().flat_map(|t|&t.clips).any(|c|c.asset_id=="a" || c.asset_id=="b"));
+        assert_eq!(p.caption_voice_track_id.as_deref(),Some("voice-2"));
+        let before=p.clone();
+        assert!(p.install_caption_voice(&transcript,"bad".into(),&["a".into()]).is_err());
+        assert_eq!(p,before);p.validate().unwrap();
+    }
+    #[test]
+    fn caption_timing_moves_resizes_and_rejects_overlap_transactionally() {
+        let mut p=ProjectManifest::new("timing",10.0,30);
+        p.add_recording_track(TrackKind::Screen,"screen.mp4");
+        p.apply_edit(EditOperation::AddCaption{start_ticks:1_000_000,end_ticks:3_000_000,text:"Hello world".into()}).unwrap();
+        let id=p.transcripts[0].segments[0].id.clone();
+        let media=p.tracks.clone();
+        let old=p.transcripts[0].segments[0].words.clone();
+        p.apply_edit(EditOperation::SetCaptionTiming{segment_id:id.clone(),start_ticks:4_000_000,end_ticks:6_000_000}).unwrap();
+        for (a,b) in old.iter().zip(&p.transcripts[0].segments[0].words) {
+            assert_eq!(b.start_ticks,a.start_ticks+3_000_000);assert_eq!(b.end_ticks,a.end_ticks+3_000_000);
+        }
+        p.apply_edit(EditOperation::SetCaptionTiming{segment_id:id.clone(),start_ticks:4_000_000,end_ticks:8_000_000}).unwrap();
+        assert_eq!(p.transcripts[0].segments[0].words.last().unwrap().end_ticks,8_000_000);
+        p.apply_edit(EditOperation::AddCaption{start_ticks:8_000_000,end_ticks:9_000_000,text:"Next".into()}).unwrap();
+        let before=p.clone();
+        assert!(p.apply_edit(EditOperation::UpdateCaption{transcript_id:p.transcripts[0].id.clone(),segment_id:id,
+            text:"Wrong update".into(),start_ticks:7_000_000,end_ticks:9_000_000}).is_err());
+        assert_eq!(p,before);assert_eq!(p.tracks,media);p.validate().unwrap();
+    }
+    #[test]
+    fn captions_follow_original_audio_through_enhancement_and_roundtrip() {
+        let mut p=ProjectManifest::new("raw",10.0,30);
+        p.add_recording_track(TrackKind::Microphone,"microphone.wav");
+        let original=p.assets[0].id.clone();
+        let mut clean=p.assets[0].clone();clean.id="clean".into();clean.relative_path="microphone-clean.wav".into();
+        p.assets.push(clean.clone());clean.id="enhanced".into();clean.relative_path="derived-audio/voice.wav".into();p.assets.push(clean);
+        p.original_audio_assets.insert("clean".into(),original.clone());p.original_audio_assets.insert("enhanced".into(),"clean".into());
+        p.validate().unwrap();
+        let roundtrip:ProjectManifest=serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
+        assert_eq!(roundtrip.original_audio_asset("enhanced").unwrap().relative_path,"microphone.wav");
+        p.original_audio_assets.insert(original,"enhanced".into());assert!(p.validate().is_err());assert!(p.original_audio_asset("enhanced").is_err());
+    }
+    #[test]
+    fn caption_corrections_keep_word_alignment() {
+        let mut p=ProjectManifest::new("caption",5.0,30);
+        p.add_recording_track(TrackKind::Screen,"screen.mp4");
+        p.apply_edit(EditOperation::AddCaption{start_ticks:1_000_000,end_ticks:3_000_000,text:"Hello world".into()}).unwrap();
+        let original=p.transcripts[0].segments[0].clone();
+        p.apply_edit(EditOperation::SetTranscriptSegmentText{
+            transcript_id:p.transcripts[0].id.clone(),segment_id:original.id.clone(),text:"Hello corrected".into(),
+        }).unwrap();
+        let corrected=&p.transcripts[0].segments[0];
+        assert_eq!(corrected.text(),"Hello corrected");
+        for (a,b) in original.words.iter().zip(&corrected.words) {
+            assert_eq!((&a.id,a.start_ticks,a.end_ticks),(&b.id,b.start_ticks,b.end_ticks));
+        }
+    }
+    #[test]
+    fn deleting_caption_in_another_lane_never_cuts_media() {
+        let mut p=ProjectManifest::new("caption",5.0,30);
+        p.add_recording_track(TrackKind::Screen,"screen.mp4");
+        p.apply_edit(EditOperation::AddCaption{start_ticks:1_000_000,end_ticks:3_000_000,text:"Hello world".into()}).unwrap();
+        let first=p.transcripts[0].clone();
+        let mut other=first.clone();
+        other.id="second".into();other.segments[0].id="second-segment".into();
+        for word in &mut other.segments[0].words {word.id=format!("second-{}",word.id);}
+        p.transcripts.push(other);
+        let tracks=p.tracks.clone();
+        p.apply_edit(EditOperation::RemoveCaption{segment_id:"second-segment".into()}).unwrap();
+        assert_eq!(p.transcripts,vec![first]);assert_eq!(p.tracks,tracks);
+        assert!(p.captions_enabled);assert_eq!(p.duration_ticks,5_000_000);p.validate().unwrap();
+    }
     #[test]
     fn long_clips_are_chunked_and_retimed_without_filling_deleted_gaps() {
         let mut p = ProjectManifest::new("long", 3900., 75);

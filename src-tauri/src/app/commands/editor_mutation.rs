@@ -445,6 +445,8 @@ fn editor_edit_label(operation: &EditOperation) -> String {
         EditOperation::SetCaptionStyle { .. } => String::from("Changed caption style"),
         EditOperation::AddCaption { .. } => String::from("Added caption"),
         EditOperation::RemoveCaption { .. } => String::from("Removed caption"),
+        EditOperation::SetCaptionTiming { .. } => String::from("Changed caption timing"),
+        EditOperation::UpdateCaption { .. } => String::from("Changed caption"),
         EditOperation::SetVideoAdjustment { property, .. } => format!("Changed video {property:?}"),
         EditOperation::ResetVideoAdjustments => String::from("Reset video adjustments"),
         EditOperation::SetOutputCanvas { .. } | EditOperation::PatchOutputCanvas { .. } => String::from("Changed output canvas"),

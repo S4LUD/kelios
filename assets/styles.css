@@ -45,6 +45,8 @@
 html { background: var(--bg); }
 
 :where(button, input, select, textarea, a[href]):focus { outline: 0; }
+.app-text-field { box-sizing:border-box; width:100%; min-height:36px; padding:9px 10px; border:1px solid var(--dropdown-border); border-radius:9px; background:var(--dropdown-trigger); color:var(--text); font:inherit; line-height:1.5; }
+textarea.app-text-field { min-height:100px; resize:vertical; }
 :where(button, input, select, textarea, a[href]):focus-visible {
     outline: 0 !important;
     outline-offset: 0 !important;

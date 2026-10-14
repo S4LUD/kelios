@@ -10,7 +10,9 @@ pub(super) struct ElementActionContext {
 
 pub(super) fn request_element_menu(clip_id: String, x: f64, y: f64) {
     if let Some(mut actions) = try_consume_context::<ElementActionContext>() {
-        if (actions.text_busy)() {return;}
+        if (actions.text_busy)() {
+            return;
+        }
         actions.settings_open.set(false);
         actions.menu.set(Some((clip_id, x, y)));
     }
@@ -32,81 +34,185 @@ pub(super) fn SelectedElementEditor(
     let mut fonts_loading = use_signal(|| false);
     use_effect(move || {
         let selected = selected_clip();
-        let exists = session.read().as_ref().is_some_and(|active| active.project.tracks.iter()
-            .filter(|track| matches!(track.kind,TrackKind::Stickers|TrackKind::Audio)).flat_map(|track| &track.clips)
-            .any(|clip| clip.id == selected));
-        if !exists { open.set(false); }
-        if !exists || open() || actions.menu.peek().as_ref().is_some_and(|(id,..)| id != &selected) { actions.menu.set(None); }
+        let exists = session.read().as_ref().is_some_and(|active| {
+            active
+                .project
+                .tracks
+                .iter()
+                .filter(|track| matches!(track.kind, TrackKind::Stickers | TrackKind::Audio))
+                .flat_map(|track| &track.clips)
+                .any(|clip| clip.id == selected)
+                || active
+                    .project
+                    .transcripts
+                    .iter()
+                    .flat_map(|t| &t.segments)
+                    .any(|segment| format!("caption-segment:{}", segment.id) == selected)
+        });
+        if !exists {
+            open.set(false);
+        }
+        if !exists
+            || open()
+            || actions
+                .menu
+                .peek()
+                .as_ref()
+                .is_some_and(|(id, ..)| id != &selected)
+        {
+            actions.menu.set(None);
+        }
     });
     use_effect(move || {
-        let current_selection=selected_clip();
-        if !open() || !fonts.peek().is_empty() || *fonts_loading.peek() { return; }
-        if !session.peek().as_ref().is_some_and(|active|active.project.tracks.iter().filter(|track|track.kind==TrackKind::Stickers).flat_map(|track|&track.clips).any(|clip|clip.id==current_selection)) {return;}
+        let current_selection = selected_clip();
+        if !open() || !fonts.peek().is_empty() || *fonts_loading.peek() {
+            return;
+        }
+        if !session.peek().as_ref().is_some_and(|active| {
+            active
+                .project
+                .tracks
+                .iter()
+                .filter(|track| track.kind == TrackKind::Stickers)
+                .flat_map(|track| &track.clips)
+                .any(|clip| clip.id == current_selection)
+        }) {
+            return;
+        }
         fonts_loading.set(true);
         spawn(async move {
-            match automatic_captions::caption_call::<Vec<String>>("list_editor_fonts", serde_json::json!({})).await {
+            match automatic_captions::caption_call::<Vec<String>>(
+                "list_editor_fonts",
+                serde_json::json!({}),
+            )
+            .await
+            {
                 Ok(list) => fonts.set(list),
-                Err(message) => { let mut error = error; error.set(message); }
+                Err(message) => {
+                    let mut error = error;
+                    error.set(message);
+                }
             }
             fonts_loading.set(false);
         });
     });
     let selected = session.read().as_ref().and_then(|active| {
-        let track=active.project.tracks.iter().filter(|track|matches!(track.kind,TrackKind::Stickers|TrackKind::Audio))
-            .find(|track|track.clips.iter().any(|clip|clip.id==selected_clip()))?;
-        let clip=track.clips.iter().find(|clip|clip.id==selected_clip())?.clone();
+        let track = active
+            .project
+            .tracks
+            .iter()
+            .filter(|track| matches!(track.kind, TrackKind::Stickers | TrackKind::Audio))
+            .find(|track| track.clips.iter().any(|clip| clip.id == selected_clip()))?;
+        let clip = track
+            .clips
+            .iter()
+            .find(|clip| clip.id == selected_clip())?
+            .clone();
         let design = active.project.element_designs.get(&clip.asset_id).cloned();
-        let text = active.project.assets.iter().find(|asset| asset.id == clip.asset_id && asset.generated)
-            .and_then(|asset| asset.display_name.as_deref()).and_then(|name| name.strip_prefix("Text: ")).map(str::to_owned);
-        Some((clip, design, text, track.kind==TrackKind::Audio))
+        let text = active
+            .project
+            .assets
+            .iter()
+            .find(|asset| asset.id == clip.asset_id && asset.generated)
+            .and_then(|asset| asset.display_name.as_deref())
+            .and_then(|name| name.strip_prefix("Text: "))
+            .map(str::to_owned);
+        Some((clip, design, text, track.kind == TrackKind::Audio))
     });
     let duplicate = use_callback(move |()| {
-        let audio=session.peek().as_ref().is_some_and(|active|active.project.tracks.iter().any(|track|track.kind==TrackKind::Audio && track.clips.iter().any(|clip|clip.id==*selected_clip.peek())));
-        let operation=if audio {EditOperation::DuplicateAudio{clip_id:selected_clip()}}else{EditOperation::DuplicateElement{clip_id:selected_clip()}};
-        submit_editor_edit(operation,session,busy,error,can_undo,can_redo);
-    });
-    let delete = use_callback(move |()| submit_editor_edit(EditOperation::DeleteClip { clip_id: selected_clip() }, session, busy, error, can_undo, can_redo));
-    let Some((clip, design, selected_text, audio)) = selected else { return rsx! {}; };
-    let can_trim=audio && session.read().as_ref().is_some_and(|active|active.project.audio_duration_trimmed_to_video(&clip.id).is_ok_and(|duration|duration<clip.duration_ticks));
-    let title = if audio {"Audio"}else{match design.as_ref().map(|design| design.kind.as_str()) {
-        Some("text") => "Text", Some("rectangle") => "Rectangle", Some("circle") => "Circle",
-        Some("arrow") => "Arrow", Some("star") => "Star", Some("callout") => "Callout",
-        _ if selected_text.is_some() => "Text", _ => "Image",
-    }};
-    let close = move |()| {
-        open.set(false);
-        spawn(async move {
-            next_animation_frame().await;
-            if let Some(button) = web_sys::window().and_then(|w|w.document())
-                .and_then(|d|d.get_element_by_id(&editor_timeline_support::timeline_clip_element_id(&selected_clip())))
-                .and_then(|e|e.dyn_into::<web_sys::HtmlElement>().ok()) { let _ = button.focus(); }
+        let audio = session.peek().as_ref().is_some_and(|active| {
+            active.project.tracks.iter().any(|track| {
+                track.kind == TrackKind::Audio
+                    && track
+                        .clips
+                        .iter()
+                        .any(|clip| clip.id == *selected_clip.peek())
+            })
         });
-    };
-    rsx! {
-        if !open() {
-            if let Some((id,x,y)) = (actions.menu)().filter(|(id,..)| id == &clip.id) {
-                ElementContextMenu { key:"{id}", x,y,busy,audio,can_trim,
-                    on_trim:move |_|{actions.menu.set(None);submit_editor_edit(EditOperation::TrimAudioToVideoEnd{clip_id:selected_clip()},session,busy,error,can_undo,can_redo);},
-                    on_close:move |_|actions.menu.set(None),
-                    on_edit:move |_|{actions.menu.set(None);open.set(true);},
-                    on_duplicate:move |_|{actions.menu.set(None);duplicate.call(());},
-                    on_delete:move |_|{actions.menu.set(None);delete.call(());},
-                }
+        let operation = if audio {
+            EditOperation::DuplicateAudio {
+                clip_id: selected_clip(),
             }
         } else {
-            AppDialog {
-                id: "editor-element-settings-dialog", title: format!("{title} settings"),
-                floating: true, close_disabled: text_busy(), on_close: close,
+            EditOperation::DuplicateElement {
+                clip_id: selected_clip(),
+            }
+        };
+        submit_editor_edit(operation, session, busy, error, can_undo, can_redo);
+    });
+    let delete = use_callback(move |()| {
+        submit_editor_edit(
+            EditOperation::DeleteClip {
+                clip_id: selected_clip(),
+            },
+            session,
+            busy,
+            error,
+            can_undo,
+            can_redo,
+        )
+    });
+    let caption = session.read().as_ref().and_then(|active| {
+        active.project.transcripts.iter().find_map(|transcript| {
+            transcript
+                .segments
+                .iter()
+                .find(|segment| format!("caption-segment:{}", segment.id) == selected_clip())
+                .map(|segment| {
+                    (
+                        transcript.id.clone(),
+                        segment.clone(),
+                        f64::from(active.project.timebase.ticks_per_second.max(1)),
+                    )
+                })
+        })
+    });
+    if let Some((transcript_id, segment, ticks)) = caption {
+        let id = format!("caption-segment:{}", segment.id);
+        let segment_id = segment.id.clone();
+        return rsx! {
+            ClipSettings {key:"{id}",selected_id:id,title:"Caption settings",open,busy,
+                close_disabled:busy(),caption:true,audio:false,can_trim:false,
+                on_duplicate:None,
+                on_delete:move |_|submit_editor_edit(EditOperation::RemoveCaption{segment_id:segment_id.clone()},session,busy,error,can_undo,can_redo),
+                on_trim:move |_|{},
+                caption_timeline::CaptionControls {
+                    transcript_id,segment,ticks,session,busy,error,can_undo,can_redo,
+                }
+            }
+        };
+    }
+    let Some((clip, design, selected_text, audio)) = selected else {
+        return rsx! {};
+    };
+    let can_trim = audio
+        && session.read().as_ref().is_some_and(|active| {
+            active
+                .project
+                .audio_duration_trimmed_to_video(&clip.id)
+                .is_ok_and(|duration| duration < clip.duration_ticks)
+        });
+    let title = if audio {
+        "Audio"
+    } else {
+        match design.as_ref().map(|design| design.kind.as_str()) {
+            Some("text") => "Text",
+            Some("rectangle") => "Rectangle",
+            Some("circle") => "Circle",
+            Some("arrow") => "Arrow",
+            Some("star") => "Star",
+            Some("callout") => "Callout",
+            _ if selected_text.is_some() => "Text",
+            _ => "Image",
+        }
+    };
+    rsx! {
+        ClipSettings {key:"{clip.id}",selected_id:clip.id.clone(),title:format!("{title} settings"),open,busy,
+            close_disabled:text_busy(),audio,caption:false,can_trim,
+            on_duplicate:Some(duplicate),on_delete:delete,
+            on_trim:move |_|submit_editor_edit(EditOperation::TrimAudioToVideoEnd{clip_id:selected_clip()},session,busy,error,can_undo,can_redo),
                 div { class: "app-dialog-body editor-tools-body element-settings-body",
                     id:"editor-element-settings-body", role:"region", aria_label:if audio {"Audio settings controls"}else{"Element settings controls"}, tabindex:"0",
-                    onmounted: move |_| {
-                        spawn(async move {
-                            next_animation_frame().await;
-                            if let Some(dialog) = web_sys::window().and_then(|w|w.document())
-                                .and_then(|d|d.get_element_by_id("editor-element-settings-body"))
-                                .and_then(|e|e.dyn_into::<web_sys::HtmlElement>().ok()) { let _=dialog.focus(); }
-                        });
-                    },
                     p { class: "editor-panel-hint", if audio {"Drag the title bar to move this window. Changes apply to playback and export."}else{"Drag the title bar to move this window. Changes appear in the preview."} }
                     if audio {
                         editor_tools_panel::AudioClipControls {key:"{clip.id}",clip,session,busy,error,can_undo,can_redo}
@@ -117,6 +223,81 @@ pub(super) fn SelectedElementEditor(
                     }
                     }
                 }
+        }
+    }
+}
+
+/// One inspector lifecycle and menu for elements, audio and captions. It lives
+/// beside the preview, outside the timeline's deselection/gesture surface.
+#[component]
+fn ClipSettings(
+    selected_id: String,
+    title: String,
+    mut open: Signal<bool>,
+    busy: Signal<bool>,
+    close_disabled: bool,
+    audio: bool,
+    caption: bool,
+    can_trim: bool,
+    on_duplicate: Option<EventHandler<()>>,
+    on_delete: EventHandler<()>,
+    on_trim: EventHandler<()>,
+    children: Element,
+) -> Element {
+    let mut actions = consume_context::<ElementActionContext>();
+    use_effect(move || {
+        if !open() {
+            return;
+        }
+        spawn(async move {
+            next_animation_frame().await;
+            if let Some(body) = web_sys::window()
+                .and_then(|w| w.document())
+                .and_then(|d| {
+                    d.query_selector("#editor-element-settings-dialog .app-dialog-body")
+                        .ok()
+                        .flatten()
+                })
+                .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
+            {
+                let _ = body.focus();
+            }
+        });
+    });
+    let focus_id = if caption {
+        selected_id.clone()
+    } else {
+        editor_timeline_support::timeline_clip_element_id(&selected_id)
+    };
+    let close = move |()| {
+        open.set(false);
+        let focus_id = focus_id.clone();
+        spawn(async move {
+            next_animation_frame().await;
+            if let Some(button) = web_sys::window()
+                .and_then(|w| w.document())
+                .and_then(|d| d.get_element_by_id(&focus_id))
+                .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
+            {
+                let _ = button.focus();
+            }
+        });
+    };
+    rsx! {
+        if !open() {
+            if let Some((id,x,y))=(actions.menu)().filter(|(id,..)|id==&selected_id) {
+                ElementContextMenu {key:"{id}",x,y,busy,audio,caption,can_trim,
+                    on_close:move |_|actions.menu.set(None),
+                    on_edit:move |_|{actions.menu.set(None);open.set(true);},
+                    on_duplicate,
+                    on_delete:move |_|{actions.menu.set(None);on_delete.call(());},
+                    on_trim:move |_|{actions.menu.set(None);on_trim.call(());},
+                }
+            }
+        } else {
+            AppDialog {
+                id:"editor-element-settings-dialog",title,floating:true,close_disabled,on_close:close,
+                {children}
             }
         }
     }
@@ -124,21 +305,30 @@ pub(super) fn SelectedElementEditor(
 
 #[component]
 fn ElementContextMenu(
-    x: f64, y: f64, busy: Signal<bool>, on_close: EventHandler<()>,
-    on_edit: EventHandler<()>, on_duplicate: EventHandler<()>, on_delete: EventHandler<()>,
-    audio:bool, can_trim:bool, on_trim:EventHandler<()>,
+    x: f64,
+    y: f64,
+    busy: Signal<bool>,
+    on_close: EventHandler<()>,
+    on_edit: EventHandler<()>,
+    on_duplicate: Option<EventHandler<()>>,
+    on_delete: EventHandler<()>,
+    audio: bool,
+    caption: bool,
+    can_trim: bool,
+    on_trim: EventHandler<()>,
 ) -> Element {
     rsx! {
         button { class:"element-context-dismiss", aria_label:"Dismiss clip menu", tabindex:"-1",
-            onclick:move |_|on_close.call(()),
-            oncontextmenu:move |event|{event.prevent_default();on_close.call(());},
+            onclick:move |event|{event.stop_propagation();on_close.call(());},
+            oncontextmenu:move |event|{event.prevent_default();event.stop_propagation();on_close.call(());},
         }
-        div { id:"editor-element-context-menu", class:"dropdown-menu element-context-menu", role:"menu", aria_label:if audio {"Audio clip actions"}else{"Element actions"},
-            style:format!("left:clamp(8px,{x}px,calc(100vw - 198px));top:clamp(8px,{y}px,calc(100dvh - {}px));",if audio {180}else{140}),
+        div { id:"editor-element-context-menu", class:"dropdown-menu element-context-menu", role:"menu", aria_label:if caption {"Caption actions"}else if audio {"Audio clip actions"}else{"Element actions"},
+            style:format!("left:clamp(8px,{x}px,calc(100vw - 198px));top:clamp(8px,{y}px,calc(100dvh - {}px));",if caption {100}else if audio && can_trim {180}else{140}),
             onmounted:move |_| {
                 spawn(async move { next_animation_frame().await; focus_element_menu_item(0); });
             },
             onclick:move |event|event.stop_propagation(),
+            onpointerdown:move |event|event.stop_propagation(),
             oncontextmenu:move |event|{event.prevent_default();event.stop_propagation();},
             onkeydown:move |event| {
                 event.stop_propagation();
@@ -149,16 +339,18 @@ fn ElementContextMenu(
                         event.prevent_default();
                         let active = web_sys::window().and_then(|w|w.document()).and_then(|d|d.active_element())
                             .and_then(|e|e.get_attribute("data-menu-index")).and_then(|v|v.parse::<i32>().ok()).unwrap_or(0);
-                        let count=if audio && can_trim {4}else{3};
+                        let count=if on_duplicate.is_none() {2}else if audio && can_trim {4}else{3};
                         let next = match event.key() {Key::Home=>0,Key::End=>count-1,Key::ArrowUp=>(active+count-1)%count,_=>(active+1)%count};
                         focus_element_menu_item(next);
                     },
                     _=>{}
                 }
             },
-            button { class:"dropdown-option", role:"menuitem", "data-menu-index":"0", disabled:busy(), onclick:move |_|on_edit.call(()), Pencil {size:15} if audio {"Edit audio"}else{"Edit element"} }
-            button { class:"dropdown-option", role:"menuitem", "data-menu-index":"1", disabled:busy(), onclick:move |_|on_duplicate.call(()), Copy {size:15} "Duplicate" }
-            button { class:"dropdown-option", role:"menuitem", "data-menu-index":"2", disabled:busy(), onclick:move |_|on_delete.call(()), Trash {size:15} "Delete" }
+            button { class:"dropdown-option", role:"menuitem", "data-menu-index":"0", disabled:busy(), onclick:move |event|{event.stop_propagation();on_edit.call(());}, Pencil {size:15} if caption {"Edit caption"}else if audio {"Edit audio"}else{"Edit element"} }
+            if let Some(on_duplicate)=on_duplicate {
+                button { class:"dropdown-option", role:"menuitem", "data-menu-index":"1", disabled:busy(), onclick:move |_|on_duplicate.call(()), Copy {size:15} "Duplicate" }
+            }
+            button { class:"dropdown-option", role:"menuitem", "data-menu-index":if on_duplicate.is_some() {"2"}else{"1"}, disabled:busy(), onclick:move |_|on_delete.call(()), Trash {size:15} "Delete" }
             if audio && can_trim {
                 button {class:"dropdown-option",role:"menuitem","data-menu-index":"3",disabled:busy(),onclick:move |_|on_trim.call(()), Scissors {size:15} "Trim to video end"}
             }
@@ -167,8 +359,65 @@ fn ElementContextMenu(
 }
 
 fn focus_element_menu_item(index: i32) {
-    if let Some(button) = web_sys::window().and_then(|w|w.document())
-        .and_then(|d|d.query_selector(&format!("#editor-element-context-menu [data-menu-index='{index}']")).ok().flatten())
-        .and_then(|e|e.dyn_into::<web_sys::HtmlElement>().ok()) { let _=button.focus(); }
+    if let Some(button) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| {
+            d.query_selector(&format!(
+                "#editor-element-context-menu [data-menu-index='{index}']"
+            ))
+            .ok()
+            .flatten()
+        })
+        .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
+    {
+        let _ = button.focus();
+    }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dioxus::dioxus_core::{Mutation, VirtualDom};
+
+    fn caption_menu() -> Element {
+        let busy = use_signal(|| false);
+        rsx! {ElementContextMenu {x:0.0,y:0.0,busy,caption:true,audio:false,can_trim:false,
+        on_close:move |_|{},on_edit:move |_|{},on_duplicate:None,
+        on_delete:move |_|{},on_trim:move |_|{},}}
+    }
+    fn element_menu() -> Element {
+        let busy = use_signal(|| false);
+        rsx! {ElementContextMenu {x:0.0,y:0.0,busy,caption:false,audio:false,can_trim:false,
+        on_close:move |_|{},on_edit:move |_|{},on_duplicate:Some(EventHandler::new(move |_|{})),
+        on_delete:move |_|{},on_trim:move |_|{},}}
+    }
+    fn audio_menu() -> Element {
+        let busy = use_signal(|| false);
+        rsx! {ElementContextMenu {x:0.0,y:0.0,busy,caption:false,audio:true,can_trim:true,
+        on_close:move |_|{},on_edit:move |_|{},on_duplicate:Some(EventHandler::new(move |_|{})),
+        on_delete:move |_|{},on_trim:move |_|{},}}
+    }
+
+    #[test]
+    fn shared_clip_menu_exposes_only_supported_actions() {
+        // Dismiss + Edit + Delete; elements also Duplicate, audio also Trim.
+        for (fixture, expected) in [
+            (caption_menu as fn() -> Element, 3),
+            (element_menu, 4),
+            (audio_menu, 5),
+        ] {
+            let mut dom = VirtualDom::new(fixture);
+            let mutations = dom.rebuild_to_vec();
+            let clicks = mutations
+                .edits
+                .iter()
+                .filter(|edit| {
+                    matches!(edit,
+                Mutation::NewEventListener {name,..} if name=="click")
+                })
+                .count();
+            // The menu surface itself also intercepts clicks.
+            assert_eq!(clicks, expected + 1);
+        }
+    }
+}

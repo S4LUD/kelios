@@ -943,6 +943,9 @@ button.timeline-add-button:hover .timeline-add-icon { background: rgba(255, 255,
 }
 
 .timeline-clip:hover { filter: brightness(1.12); transform: none; }
+.timeline-caption-clip { cursor: grab; }
+.timeline-caption-clip.invalid { border-color:#df6579; opacity:.7; }
+.timeline-caption-label { padding: 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .timeline-clip.selected { border-color: rgba(168, 229, 244, 0.92); box-shadow: inset 0 0 0 1px rgba(168, 229, 244, 0.3); }
 .timeline-clip.dragging { z-index: 45; cursor: grabbing; filter: brightness(1.16); opacity: 0.92; }
 .timeline-clip.muted { opacity: 0.48; }
@@ -965,6 +968,13 @@ button.timeline-add-button:hover .timeline-add-icon { background: rgba(255, 255,
 .timeline-clip-resize-handle.end::after { right: 3px; }
 .timeline-waveform { position: absolute; inset: 3px 5px; width: calc(100% - 10px); height: calc(100% - 6px); opacity: 0.82; pointer-events: none; }
 .timeline-waveform path { fill: currentColor; stroke: none; }
+
+/* Recorded stems are compact waveform references, not editable audio clips. */
+.timeline-recorded-audio-row :is(.timeline-track-label, .timeline-lane, .timeline-add-spacer) { height:32px; min-height:32px; }
+.timeline-recorded-audio-row .timeline-track-label svg { width:16px; height:16px; }
+.timeline-recorded-audio-row .timeline-track-icon { width:26px; height:26px; flex-basis:26px; }
+.timeline-recorded-audio-clip { top:3px; bottom:3px; border-radius:4px; cursor:default; touch-action:pan-y; pointer-events:none; }
+.timeline-recorded-audio-clip:hover { filter:none; }
 .timeline-clip-name { position: relative; z-index: 1; overflow: hidden; padding: 2px 8px; font-size: var(--type-metadata); font-weight: 560; text-overflow: ellipsis; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85); white-space: nowrap; }
 .timeline-clip-screen:has(.timeline-clip-frames),
 .timeline-clip-media:has(.timeline-clip-frames),

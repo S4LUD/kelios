@@ -15,6 +15,7 @@ const checks = [
   'test-lockfile-audit.mjs',
   'test-single-instance.mjs',
   'test-floating-toolbar-bounds.mjs',
+  'test-local-captions.mjs',
 ];
 const git = args => {
   const result = spawnSync('git', args, {cwd:root, encoding:'utf8', timeout:10000});

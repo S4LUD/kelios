@@ -103,7 +103,8 @@ pub(super) fn TimelineView(
     let can_delete_selected = project
         .tracks
         .iter()
-        .any(|track| track.clips.iter().any(|clip| clip.id == selected_clip));
+        .any(|track| track.clips.iter().any(|clip| clip.id == selected_clip))
+        || project.transcripts.iter().flat_map(|t|&t.segments).any(|s|format!("caption-segment:{}",s.id)==selected_clip);
     let delete_clip_id = selected_clip.clone();
     let drag_snapshot = dragging_clip.read().clone().filter(|drag| drag.active);
     let drag_positions = timeline_drag_positions(&project, drag_snapshot.as_ref());
@@ -362,9 +363,11 @@ pub(super) fn TimelineView(
                                 return;
                             }
                             submit_editor_edit(
-                                EditOperation::DeleteClip {
+                                if let Some(id)=delete_clip_id.strip_prefix("caption-segment:") {
+                                    EditOperation::RemoveCaption{segment_id:id.to_owned()}
+                                } else {EditOperation::DeleteClip {
                                     clip_id: delete_clip_id.clone(),
-                                },
+                                }},
                                 session, busy, error, can_undo, can_redo,
                             );
                             let mut selected_clip_signal = selected_clip_signal;
@@ -555,6 +558,11 @@ pub(super) fn TimelineView(
                         duration_seconds,
                         frame_rate_numerator,
                         frame_rate_denominator,
+                    }
+                    caption_timeline::CaptionTimeline {
+                        magnetic_snapping,
+                        project: project.clone(), selected_clip: selected_clip.clone(), on_select,
+                        session, busy, error, can_undo, can_redo, playing, playhead_seconds,
                     }
                 }
             }

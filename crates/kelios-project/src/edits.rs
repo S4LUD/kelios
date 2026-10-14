@@ -58,7 +58,7 @@ impl ProjectManifest {
     pub fn apply_edit(&mut self, operation: EditOperation) -> Result<(), ProjectEditError> {
         let audio_position_edit=match &operation {
             EditOperation::TrimStart{clip_id,..}|EditOperation::TrimEnd{clip_id,..}|EditOperation::Move{clip_id,..}
-                if self.clip_position(clip_id).is_ok_and(|(track,_)|self.tracks[track].kind==TrackKind::Audio)=>Some(clip_id.clone()),
+                if self.clip_position(clip_id).is_ok_and(|(track,_)|self.tracks[track].kind == TrackKind::Audio)=>Some(clip_id.clone()),
             _=>None,
         };
         let trim_audio=audio_position_edit.is_some() && matches!(&operation,EditOperation::TrimStart{..}|EditOperation::TrimEnd{..});
@@ -89,6 +89,9 @@ impl ProjectManifest {
         edited.tracks.retain(|track| {
             !matches!(track.kind, TrackKind::Stickers | TrackKind::Audio) || !track.clips.is_empty()
         });
+        if edited.caption_voice_track_id.as_ref().is_some_and(|id|!edited.tracks.iter().any(|t|&t.id==id)) {edited.caption_voice_track_id=None;}
+        let active_ids=edited.tracks.iter().flat_map(|t|&t.clips).map(|c|c.id.as_str()).collect::<HashSet<_>>();
+        edited.caption_voice_clip_ids.retain(|id|active_ids.contains(id.as_str()));
         if changes_extent { edited.refresh_edited_duration()?; }
         edited.validate().map_err(ProjectEditError::InvalidResult)?;
         *self = edited;
@@ -923,6 +926,13 @@ impl ProjectManifest {
             EditOperation::RemoveCaption { segment_id } => {
                 self.remove_caption(&segment_id)?;
             }
+            EditOperation::SetCaptionTiming { segment_id, start_ticks, end_ticks } => {
+                self.set_caption_timing(&segment_id,start_ticks,end_ticks)?;
+            }
+            EditOperation::UpdateCaption { transcript_id,segment_id,text,start_ticks,end_ticks } => {
+                self.set_transcript_segment_text(&transcript_id,&segment_id,&text)?;
+                self.set_caption_timing(&segment_id,start_ticks,end_ticks)?;
+            }
             EditOperation::SetVideoAdjustment { property, value } => self.video_adjustments.set(property, value),
             EditOperation::ResetVideoAdjustments => self.video_adjustments = VideoAdjustments::default(),
             EditOperation::SetOutputCanvas { canvas } => self.output_canvas = canvas,
@@ -1087,10 +1097,9 @@ impl ProjectManifest {
     }
 
     fn remove_caption(&mut self, segment_id: &str) -> Result<(), ProjectEditError> {
-        let transcript = self
-            .transcripts
-            .first_mut()
-            .ok_or(ProjectEditError::TranscriptNotFound)?;
+        let index = self.transcripts.iter().position(|t|t.segments.iter().any(|s|s.id==segment_id))
+            .ok_or(ProjectEditError::TranscriptSegmentNotFound)?;
+        let transcript = &mut self.transcripts[index];
         let before = transcript.segments.len();
         transcript
             .segments
@@ -1099,9 +1108,32 @@ impl ProjectManifest {
             return Err(ProjectEditError::TranscriptSegmentNotFound);
         }
         if transcript.segments.is_empty() {
-            self.transcripts.remove(0);
-            self.captions_enabled = false;
+            self.transcripts.remove(index);
+            if self.transcripts.is_empty() { self.captions_enabled = false; }
         }
+        Ok(())
+    }
+
+    fn set_caption_timing(&mut self,id:&str,start:u64,end:u64)->Result<(),ProjectEditError> {
+        if start>=end || end>self.duration_ticks {return Err(ProjectEditError::InvalidTranscriptText);}
+        let transcript=self.transcripts.iter_mut().find(|t|t.segments.iter().any(|s|s.id==id))
+            .ok_or(ProjectEditError::TranscriptSegmentNotFound)?;
+        if transcript.segments.iter().any(|s|s.id!=id && start<s.end_ticks && end>s.start_ticks) {
+            return Err(ProjectEditError::InvalidTranscriptText);
+        }
+        let segment=transcript.segments.iter_mut().find(|s|s.id==id).unwrap();
+        let old_start=segment.start_ticks;
+        let old_duration=segment.end_ticks-old_start;
+        let duration=end-start;
+        let map=|v:u64| start+(((v-old_start) as u128 * duration as u128)/old_duration as u128) as u64;
+        let mut words=segment.words.clone();
+        for word in &mut words {
+            word.start_ticks=map(word.start_ticks);word.end_ticks=map(word.end_ticks);
+            if word.start_ticks>=word.end_ticks {return Err(ProjectEditError::InvalidTranscriptText);}
+        }
+        segment.start_ticks=start;segment.end_ticks=end;segment.words=words;
+        segment.linked_media=false; // Caption timing never alters or cuts source media.
+        transcript.segments.sort_by_key(|s|s.start_ticks);
         Ok(())
     }
 
@@ -1193,6 +1225,13 @@ impl ProjectManifest {
             return Err(ProjectEditError::InvalidTranscriptText);
         }
         let existing = segment.words.clone();
+        // Correcting the same number of words preserves model-reported timing.
+        if tokens.len() == existing.len() {
+            for (word, token) in self.transcripts[transcript_index].segments[segment_index].words.iter_mut().zip(tokens) {
+                word.text = token.to_owned();
+            }
+            return Ok(());
+        }
         let existing_ids = self.transcripts[transcript_index]
             .segments
             .iter()

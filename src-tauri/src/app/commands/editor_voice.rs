@@ -317,6 +317,8 @@ async fn apply_editor_voice(
         asset.relative_path = relative;
         asset.display_name = Some("Enhanced voice".into());
         asset.generated = true;
+        let original=current.project.original_audio_assets.get(&job.asset).cloned().unwrap_or_else(||job.asset.clone());
+        candidate.original_audio_assets.insert(id.clone(),original);
         asset.waveform = kelios_encode::summarize_media_audio(&destination).unwrap_or(None);
         candidate.assets.push(asset);
         for track in candidate.tracks.iter_mut().filter(|t| t.id == job.track) {

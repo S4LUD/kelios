@@ -7,7 +7,115 @@ use std::{
 fn main() {
     println!("cargo:rerun-if-env-changed=KELIOS_FFMPEG");
     package_ffmpeg();
+    // A production Windows installer must actually include the offline pack.
+    // Ordinary development/CI builds may compile without downloading models.
+    if std::env::var_os("CARGO_FEATURE_CUSTOM_PROTOCOL").is_some()
+        && std::env::var("TARGET").unwrap_or_default() == "x86_64-pc-windows-msvc"
+    {
+        let pack = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
+            .join("resources/speech/bundle.json");
+        assert!(pack.is_file(), "Offline captions require the packaged English speech pack: run pwsh -File scripts/prepare-local-speech.ps1 before building the installer");
+        verify_speech_bundle(&pack);
+        let voice_pack = pack
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("voice/bundle.json");
+        assert!(voice_pack.is_file(),"Prepare offline voice generation with scripts/prepare-local-voice.ps1 before building the installer");
+        verify_speech_bundle(&voice_pack);
+        println!("cargo:rerun-if-changed={}", pack.display());
+    }
     tauri_build::build()
+}
+
+fn verify_speech_bundle(manifest_path: &Path) {
+    use sha2::{Digest, Sha256};
+    let manifest: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(manifest_path).expect("Cannot read offline speech manifest"),
+    )
+    .expect("Invalid offline speech manifest");
+    let root = manifest_path.parent().unwrap();
+    let files = manifest["files"]
+        .as_array()
+        .expect("Missing speech asset inventory");
+    let mut required = if manifest["model"] == "vits-ljs-int8" {
+        vec![
+            "runtime/sherpa-onnx-offline-tts.exe",
+            "runtime/onnxruntime.dll",
+            "model/vits-ljs.int8.onnx",
+            "model/tokens.txt",
+            "model/lexicon.txt",
+            "licenses/GPL-3.0.txt",
+            "licenses/Voice-model-card.txt",
+            "licenses/CMU-dictionary-LICENSE.txt",
+            "licenses/Distribution-and-build-information.md",
+            "sources/asset-inventory.json",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<_>>()
+    } else {
+        vec![
+            "runtime/sherpa-onnx-offline.exe",
+            "runtime/onnxruntime.dll",
+            "model/encoder-epoch-99-avg-1.int8.onnx",
+            "model/decoder-epoch-99-avg-1.int8.onnx",
+            "model/joiner-epoch-99-avg-1.int8.onnx",
+            "model/tokens.txt",
+            "licenses/sherpa-onnx-LICENSE.txt",
+            "licenses/ONNX-Runtime-ThirdPartyNotices.txt",
+            "licenses/Eigen-COPYING-MPL2.txt",
+            "licenses/Distribution-and-source-information.md",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<_>>()
+    };
+    if manifest["model"] == "vits-ljs-int8" {
+        let lock: serde_json::Value =
+            serde_json::from_str(include_str!("../scripts/local-voice.lock.json")).unwrap();
+        for source in lock["sources"].as_array().unwrap() {
+            required.push(format!("sources/{}", source["name"].as_str().unwrap()));
+        }
+    }
+    assert_eq!(manifest["version"], 1);
+    assert_eq!(manifest["engine"], "sherpa-onnx-1.13.8");
+    for required in required {
+        assert!(
+            files.iter().any(|entry| entry["path"] == required),
+            "Required speech asset/notice missing: {required}"
+        );
+    }
+    for entry in files {
+        let relative = Path::new(entry["path"].as_str().expect("Invalid speech asset path"));
+        assert!(
+            relative
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_))),
+            "Unsafe speech asset path"
+        );
+        let path = root.join(relative);
+        let mut file = File::open(&path).expect("Missing offline speech asset");
+        let mut hash = Sha256::new();
+        let mut buffer = [0u8; 65536];
+        loop {
+            let count = file
+                .read(&mut buffer)
+                .expect("Cannot read offline speech asset");
+            if count == 0 {
+                break;
+            }
+            hash.update(&buffer[..count]);
+        }
+        assert_eq!(
+            format!("{:x}", hash.finalize()),
+            entry["sha256"].as_str().unwrap(),
+            "Speech asset failed integrity check: {}",
+            path.display()
+        );
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
 }
 
 /// Materializes Tauri's platform-suffixed sidecar at build time. Distribution

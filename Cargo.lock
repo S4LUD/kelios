@@ -4340,6 +4340,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
  "tauri-winrt-notification",
+ "tempfile",
  "tokio",
  "uuid",
  "windows 0.62.2",

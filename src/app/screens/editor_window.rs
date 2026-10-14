@@ -254,7 +254,8 @@ pub(super) fn EditorWindow(
                                 .clips
                                 .iter()
                                 .any(|clip| clip.id == *selected_clip.read())
-                        });
+                        }) || next.project.transcripts.iter().flat_map(|t|&t.segments)
+                            .any(|segment|format!("caption-segment:{}",segment.id)==*selected_clip.read());
                         if !selected_exists {
                             selected_clip.set(String::new());
                         }

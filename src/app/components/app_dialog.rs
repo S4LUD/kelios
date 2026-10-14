@@ -24,6 +24,15 @@ pub(super) fn AppDialog(
             tabindex: "-1",
             style: position().map(|(x,y)| format!("left:clamp(12px,{x}px,calc(100vw - min(420px,100vw - 24px) - 12px));top:clamp(12px,{y}px,calc(100dvh - 64px));max-height:calc(100dvh - clamp(12px,{y}px,calc(100dvh - 64px)) - 12px);right:auto;")),
             aria_labelledby: heading_id.clone(),
+            // Inspectors can be nested in selectable editor surfaces. Their
+            // controls must not deselect clips or start gestures underneath.
+            onclick: move |event| event.stop_propagation(),
+            ondoubleclick: move |event| event.stop_propagation(),
+            oncontextmenu: move |event| event.stop_propagation(),
+            onpointerdown: move |event| event.stop_propagation(),
+            onpointermove: move |event| event.stop_propagation(),
+            onpointerup: move |event| event.stop_propagation(),
+            onpointercancel: move |event| event.stop_propagation(),
             onkeydown: move |event| {
                 event.stop_propagation();
                 if floating && event.key() == Key::Escape && !close_disabled { event.prevent_default(); on_close.call(()); }

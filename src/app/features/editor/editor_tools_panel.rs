@@ -152,7 +152,10 @@ pub(super) fn EditorToolsPanel(
                         playhead_seconds,
                     }
                 } else if matches!(active_tool().as_str(), "media" | "audio") {
-                    if active_tool()=="audio" {voice_enhancement::VoiceEnhancement {session,can_undo,can_redo}}
+                    if active_tool()=="audio" {
+                        narration_creator::NarrationCreator {session,can_undo,can_redo,playhead_seconds}
+                        voice_enhancement::VoiceEnhancement {session,can_undo,can_redo}
+                    }
                     EditorAssetLibrary {
                         kind: active_tool(),
                         session,
@@ -920,20 +923,6 @@ pub(super) fn AudioClipControls(
     } }
 }
 
-fn seek_to_transcript_time(
-    ticks: u64,
-    mut playing: Signal<bool>,
-    mut playhead_seconds: Signal<f64>,
-) {
-    let seconds = ticks as f64 / f64::from(kelios_project::TIMELINE_TICKS_PER_SECOND);
-    playing.set(false);
-    playhead_seconds.set(seconds);
-    if let Some(media) = editor_preview_media() {
-        let _ = media.pause();
-    }
-    seek_editor_media_to_timeline(seconds, false);
-}
-
 #[component]
 fn TranscriptEditorPanel(
     transcript: Option<TranscriptTrack>,
@@ -945,28 +934,19 @@ fn TranscriptEditorPanel(
     playing: Signal<bool>,
     playhead_seconds: Signal<f64>,
 ) -> Element {
-    let mut selected_word = use_signal(String::new);
     let import_busy = use_signal(|| false);
     let mut caption_text = use_signal(String::new);
     let mut caption_start = use_signal(|| String::from("0.0"));
     let mut caption_end = use_signal(|| String::from("3.0"));
     let mut caption_error = use_signal(String::new);
     let has_transcript = transcript.is_some();
-    let selected = transcript.as_ref().and_then(|transcript| {
-        transcript
-            .segments
-            .iter()
-            .find_map(|segment| segment.words.iter()
-                .find(|word| word.id == selected_word())
-                .map(|word| (transcript.id.clone(), word.clone(), segment.linked_media)))
-    });
     rsx! {
         div { class: "editor-transcript-panel",
             automatic_captions::AutomaticCaptions {session,can_undo,can_redo}
             div { class: "editor-transcript-toolbar",
                 div {
-                    strong { "Timed transcript" }
-                    small { "Corrections keep timing. Deletions remove linked media." }
+                    strong { "Caption track" }
+                    small { "Generate or import captions, then edit their clips on the timeline." }
                 }
                 button {
                     class: "editor-transcript-import",
@@ -1050,7 +1030,7 @@ fn TranscriptEditorPanel(
                 }
             }
             }
-            if let Some(transcript) = transcript {
+            if has_transcript {
                 div { class: "editor-caption-output-row",
                     span { "Show captions in video" }
                     button {
@@ -1085,159 +1065,7 @@ fn TranscriptEditorPanel(
                         }
                     }
                 }
-                div { class: "editor-transcript-list",
-                    for segment in transcript.segments.iter() {
-                        {
-                            let transcript_id = transcript.id.clone();
-                            let delete_transcript_id = transcript_id.clone();
-                            let segment_id = segment.id.clone();
-                            let delete_segment_id = segment_id.clone();
-                            let segment_text = segment.text();
-                            let sentence_word_ids = segment
-                                .words
-                                .iter()
-                                .map(|word| word.id.clone())
-                                .collect::<Vec<_>>();
-                            let segment_start = segment.start_ticks;
-                            let linked_media = segment.linked_media;
-                            rsx! {
-                                article { class: "editor-transcript-segment", key: "{segment.id}",
-                                    div { class: "editor-transcript-segment-heading",
-                                        button {
-                                            class: "editor-transcript-time",
-                                            title: "Seek to sentence",
-                                            onclick: move |_| seek_to_transcript_time(
-                                                segment_start, playing, playhead_seconds,
-                                            ),
-                                            {fmt_timeline_time(
-                                                segment_start as f64
-                                                    / f64::from(kelios_project::TIMELINE_TICKS_PER_SECOND),
-                                                true,
-                                            )}
-                                        }
-                                        button {
-                                            class: "editor-transcript-delete-sentence",
-                                            title: if linked_media { "Remove sentence and linked media" } else { "Remove caption" },
-                                            aria_label: if linked_media { "Remove sentence and linked media" } else { "Remove caption" },
-                                            disabled: false,
-                                            onclick: move |_| submit_editor_edit(
-                                                if linked_media { EditOperation::DeleteTranscriptWords {
-                                                    transcript_id: delete_transcript_id.clone(),
-                                                    word_ids: sentence_word_ids.clone(),
-                                                }} else { EditOperation::RemoveCaption { segment_id: delete_segment_id.clone() } },
-                                                session, busy, error, can_undo, can_redo,
-                                            ),
-                                            Trash { size: 14, stroke_width: 2 }
-                                        }
-                                    }
-                                    input {
-                                        class: "editor-transcript-sentence",
-                                        aria_label: "Transcript sentence",
-                                        value: "{segment_text}",
-                                        disabled: false,
-                                        onchange: move |event| {
-                                            let next = event.value();
-                                            if next.split_whitespace().collect::<Vec<_>>().join(" ")
-                                                != segment_text
-                                            {
-                                                submit_editor_edit(
-                                                    EditOperation::SetTranscriptSegmentText {
-                                                        transcript_id: transcript_id.clone(),
-                                                        segment_id: segment_id.clone(),
-                                                        text: next,
-                                                    },
-                                                    session, busy, error, can_undo, can_redo,
-                                                );
-                                            }
-                                        }
-                                    }
-                                    div { class: "editor-transcript-words", aria_label: "Timed words",
-                                        for word in segment.words.iter() {
-                                            {
-                                                let word_id = word.id.clone();
-                                                let word_start = word.start_ticks;
-                                                rsx! {
-                                                    button {
-                                                        class: if selected_word() == word.id { "editor-transcript-word selected" } else { "editor-transcript-word" },
-                                                        key: "{word.id}",
-                                                        title: "Select timed word",
-                                                        aria_pressed: selected_word() == word.id,
-                                                        onclick: move |_| {
-                                                            selected_word.set(word_id.clone());
-                                                            seek_to_transcript_time(
-                                                                word_start, playing, playhead_seconds,
-                                                            );
-                                                        },
-                                                        "{word.text}"
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if let Some((transcript_id, word, linked_media)) = selected {
-                    div { class: "editor-transcript-selection",
-                        div {
-                            input {
-                                aria_label: "Selected transcript word",
-                                value: "{word.text}",
-                                disabled: false,
-                                onchange: {
-                                    let transcript_id = transcript_id.clone();
-                                    let word_id = word.id.clone();
-                                    let original = word.text.clone();
-                                    move |event| {
-                                        let next = event.value();
-                                        if next.trim() != original {
-                                            submit_editor_edit(
-                                                EditOperation::SetTranscriptWordText {
-                                                    transcript_id: transcript_id.clone(),
-                                                    word_id: word_id.clone(),
-                                                    text: next,
-                                                },
-                                                session, busy, error, can_undo, can_redo,
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-                            small {
-                                {format!(
-                                    "{}–{}",
-                                    fmt_timeline_time(
-                                        word.start_ticks as f64
-                                            / f64::from(kelios_project::TIMELINE_TICKS_PER_SECOND),
-                                        true,
-                                    ),
-                                    fmt_timeline_time(
-                                        word.end_ticks as f64
-                                            / f64::from(kelios_project::TIMELINE_TICKS_PER_SECOND),
-                                        true,
-                                    ),
-                                )}
-                            }
-                        }
-                        button {
-                            disabled: false,
-                            onclick: move |_| {
-                                selected_word.set(String::new());
-                                submit_editor_edit(
-                                    EditOperation::DeleteTranscriptWords {
-                                        transcript_id: transcript_id.clone(),
-                                        word_ids: vec![word.id.clone()],
-                                    },
-                                    session, busy, error, can_undo, can_redo,
-                                );
-                            },
-                            Trash { size: 14, stroke_width: 2 }
-                            span { if linked_media { "Remove from video" } else { "Remove word" } }
-                        }
-                    }
-                }
+                p {class:"editor-panel-hint","Captions are on the timeline. Double-click a caption clip, or right-click and choose Edit caption, to correct its text."}
             } else {
                 p { class: "editor-panel-hint", "Manual captions appear in the preview and export." }
             }

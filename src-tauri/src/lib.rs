@@ -56,6 +56,8 @@ include!("app/core/state.rs");
 mod ai_connection;
 #[path = "app/licensing/mod.rs"]
 mod licensing;
+#[path = "app/speech/mod.rs"]
+mod local_speech;
 
 // Commands exposed to the Dioxus frontend.
 include!("app/commands/settings.rs");
@@ -82,6 +84,7 @@ include!("app/commands/editor_transcript.rs");
 include!("app/commands/editor_captions.rs");
 include!("app/commands/editor_creator_tools.rs");
 include!("app/commands/editor_voice.rs");
+include!("app/commands/editor_narration.rs");
 include!("app/commands/editor_export.rs");
 include!("app/commands/editor_batch_export.rs");
 include!("app/commands/editor_creator_tests.rs");
@@ -345,6 +348,10 @@ pub fn run() {
             cancel_editor_cleanup,
             apply_editor_cleanup,
             begin_editor_voice,
+            begin_editor_narration,
+            get_editor_narration_status,
+            cancel_editor_narration,
+            apply_editor_narration,
             get_editor_voice_status,
             get_editor_voice_preview,
             cancel_editor_voice,

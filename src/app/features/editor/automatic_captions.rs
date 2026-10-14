@@ -21,9 +21,9 @@ pub(super) async fn caption_call<T: serde::de::DeserializeOwned>(
     args: serde_json::Value,
 ) -> Result<T, String> {
     let args =
-        serde_wasm_bindgen::to_value(&args).map_err(|_| "Could not prepare caption settings.")?;
+        serde_wasm_bindgen::to_value(&args).map_err(|_| "Could not prepare this action.")?;
     let reply: CaptionResponse<T> = serde_wasm_bindgen::from_value(invoke(name, args).await)
-        .map_err(|_| "Unexpected caption response.")?;
+        .map_err(|_| "Could not read the app's response. Please try again.")?;
     if reply.ok {
         reply.data.ok_or_else(|| "Empty caption response.".into())
     } else {
@@ -40,8 +40,6 @@ pub(super) fn AutomaticCaptions(
 ) -> Element {
     let mut open = use_signal(|| false);
     let mut track = use_signal(String::new);
-    let mut model = use_signal(String::new);
-    let mut approved = use_signal(|| false);
     let mut busy = use_signal(|| false);
     let mut applying = use_signal(|| false);
     let mut request = use_signal(String::new);
@@ -167,7 +165,7 @@ pub(super) fn AutomaticCaptions(
         button {class:"editor-caption-generate",onclick:move |_|{
             if !pro_ui().access().ai_editing{request_pro("Automatic captions require Pro.");return;}
             if track().is_empty(){if let Some((id,_))=tracks.first(){track.set(id.clone());}}
-            approved.set(false);error.set(String::new());open.set(true);
+            error.set(String::new());open.set(true);
         },Captions {size:16,stroke_width:2} span {"Generate captions"} span {class:"editor-pro-badge","Pro"}}
         AppDialog {id:"automatic-captions-dialog",title:"Automatic captions",close_disabled:applying(),on_close:close,
             div {class:"app-dialog-body",
@@ -175,13 +173,13 @@ pub(super) fn AutomaticCaptions(
                     label {"Audio track",SettingsSelect {aria_label:"Audio track",disabled:busy(),selected:track,
                         options:session.read().as_ref().map(|s|s.project.tracks.iter().filter(|t|matches!(t.kind,TrackKind::Microphone|TrackKind::SystemAudio|TrackKind::GeneratedVoice|TrackKind::Audio|TrackKind::SoundEffects)).map(|t|(t.id.clone(),t.name.clone())).collect::<Vec<_>>()).unwrap_or_default()
                     }}
-                    label {"Transcription model",input {value:"{model}",disabled:busy(),placeholder:"e.g. whisper-1",oninput:move|e|model.set(e.value())}}
-                    p {class:"editor-panel-hint","Uses the provider and key in AI settings. The selected track is uploaded in chunks; provider charges apply. No local transcription engine is installed."}
-                    label {class:"creator-consent",input {r#type:"checkbox",checked:approved(),disabled:busy(),onchange:move|e|approved.set(e.checked())},span {"I approve uploading this audio to my selected provider."}}
+                    p {class:"editor-panel-hint","English · On-device transcription"}
+                    p {class:"editor-panel-hint","Your audio stays on this device. No account or upload is needed."}
                 }
-                if busy(){div {role:"status",class:"creator-progress",progress {value:status().completed,max:status().total.max(1)},span {"Generating… {status().completed} / {status().total} chunks"}}}
+                if busy(){div {role:"status",class:"creator-progress",progress {value:status().completed,max:status().total.max(1)},span {"Creating captions…"}}}
                 if status().state=="ready" {
-                    p {"{status().words} words generated. Review the preview, then apply and correct captions in the editor."}
+                    p {"{status().words} words generated. Review the preview, then apply and edit the caption clips on the timeline."}
+                    p {class:"editor-panel-hint","Review the words and timing before saving."}
                     div {class:"creator-caption-preview",for segment in status().preview {
                         p {small {"{segment.start_ticks as f64 / 1_000_000.0:.1}s"}span {"{segment.text()}"}}
                     }}
@@ -202,11 +200,11 @@ pub(super) fn AutomaticCaptions(
                         }applying.set(false);
                     });},if applying(){"Applying…"}else{"Apply captions"}}
                 } else {
-                    button {class:"app-primary-action",disabled:busy()||!approved()||model().trim().is_empty()||track().is_empty(),onclick:move |_|{
+                    button {class:"app-primary-action",disabled:busy()||track().is_empty(),onclick:move |_|{
                         let Some(revision)=session.read().as_ref().and_then(|s|s.edit_revision.clone())else{return;};
                         owner.set(Some(revision.clone()));busy.set(true);error.set(String::new());status.set(Default::default());
                         let started_epoch=epoch();
-                        spawn(async move{match caption_call::<String>("begin_editor_captions",serde_json::json!({"trackId":track(),"model":model().trim(),"approveCloudAudio":approved(),"expectedRevision":revision})).await {
+                        spawn(async move{match caption_call::<String>("begin_editor_captions",serde_json::json!({"trackId":track(),"expectedRevision":revision})).await {
                             Ok(id) if epoch.try_read().ok().is_some_and(|v|*v==started_epoch) && open.try_read().ok().is_some_and(|v|*v)=>request.set(id),
                             Ok(id)=>{let _=caption_call::<serde_json::Value>("cancel_editor_captions",serde_json::json!({"requestId":id})).await;},
                             Err(e) if epoch.try_read().ok().is_some_and(|v|*v==started_epoch)=>{busy.set(false);error.set(e);},_=>{}

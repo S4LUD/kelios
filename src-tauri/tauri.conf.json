@@ -270,7 +270,7 @@
     "category": "Utility",
     "targets": "all",
     "externalBin": ["binaries/ffmpeg"],
-    "resources": ["resources/licenses/*"],
+    "resources": ["resources/licenses/*", "resources/speech/**/*", "resources/voice/**/*"],
     "windows": {
       "webviewInstallMode": {
         "type": "offlineInstaller",

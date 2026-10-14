@@ -613,6 +613,10 @@ impl EngineHandle {
                     let mut processed = manifest.clone();
                     let asset_id = processed.tracks.iter().find(|track| track.kind == TrackKind::Microphone)
                         .and_then(|track| track.clips.first()).context("microphone track is unavailable")?.asset_id.clone();
+                    let mut original = processed.assets.iter().find(|asset|asset.id==asset_id).context("microphone asset is unavailable")?.clone();
+                    original.id=format!("{asset_id}-original"); original.generated=true;
+                    processed.original_audio_assets.insert(asset_id.clone(),original.id.clone());
+                    processed.assets.push(original);
                     let asset = processed.assets.iter_mut().find(|asset| asset.id == asset_id).context("microphone asset is unavailable")?;
                     asset.relative_path = "microphone-clean.wav".into();
                     let mut reader = std::io::BufReader::new(std::fs::File::open(&cleaned)?);

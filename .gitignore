@@ -9,3 +9,7 @@
 **/.env.*
 !**/.env.example
 **/node_modules/
+/src-tauri/resources/speech/*
+!/src-tauri/resources/speech/README.txt
+/src-tauri/resources/voice/*
+!/src-tauri/resources/voice/README.txt

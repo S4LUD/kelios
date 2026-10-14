@@ -68,6 +68,8 @@ mod editor_timeline;
 mod editor_timeline_support;
 #[path = "features/editor/editor_timeline_tracks.rs"]
 mod editor_timeline_tracks;
+#[path = "features/editor/caption_timeline.rs"]
+mod caption_timeline;
 #[path = "features/editor/editor_tools_panel.rs"]
 mod editor_tools_panel;
 #[path = "features/editor/element_editor.rs"]
@@ -80,6 +82,8 @@ mod creator_tools;
 mod batch_export;
 #[path = "features/editor/voice_enhancement.rs"]
 mod voice_enhancement;
+#[path = "features/editor/narration_creator.rs"]
+mod narration_creator;
 #[path = "components/microphone_sample_player.rs"]
 mod creator_audio_player;
 #[path = "features/editor/editor_video_slot.rs"]

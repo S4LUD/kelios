@@ -104,7 +104,7 @@ impl ProjectManifest {
                 ));
             }
             if (asset.is_element && asset.kind != AssetKind::Image)
-                || (asset.generated && !asset.is_element)
+                || (asset.generated && !asset.is_element && asset.kind!=AssetKind::Audio)
             {
                 return Err(ProjectValidationError::InvalidElementAsset(
                     asset.id.clone(),
@@ -127,6 +127,17 @@ impl ProjectManifest {
         }
 
         let mut track_ids = HashSet::new();
+        for (derived,original) in &self.original_audio_assets {
+            if derived==original || !asset_ids.contains(derived.as_str()) || !asset_ids.contains(original.as_str()) {
+                return Err(ProjectValidationError::InvalidRecordingSource);
+            }
+            let mut seen=HashSet::new();
+            let mut current=derived;
+            while let Some(next)=self.original_audio_assets.get(current) {
+                if !seen.insert(current) {return Err(ProjectValidationError::InvalidRecordingSource);}
+                current=next;
+            }
+        }
         let mut clip_ids = HashSet::new();
         for track in &self.tracks {
             if track.id.is_empty() || !track_ids.insert(track.id.as_str()) {

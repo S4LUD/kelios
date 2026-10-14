@@ -39,6 +39,21 @@ jobs:
       - name: Build
         run: cargo build --locked --verbose
 
+      - name: Cache verified local speech packs
+        uses: actions/cache@v5.1.0
+        with:
+          path: |
+            src-tauri/resources/speech
+            src-tauri/resources/voice
+          key: windows-local-speech-${{ hashFiles('scripts/local-*.lock.json', 'scripts/prepare-local-*.ps1', 'docs/local-speech.md', 'docs/local-voice.md') }}
+
+      - name: Prepare and qualify offline English captions and voice
+        shell: pwsh
+        run: |
+          ./scripts/prepare-local-speech.ps1
+          ./scripts/prepare-local-voice.ps1
+          cargo test --locked -p kelios --lib local_speech -- --include-ignored
+
       - name: Run tests
         run: cargo test --workspace --locked --verbose
 

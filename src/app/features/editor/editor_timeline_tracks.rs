@@ -43,20 +43,12 @@ pub(super) fn TimelineTracks(
     let mute_busy = use_signal(|| false);
     let mut clip_speed_menu = use_signal(|| None::<ClipSpeedMenu>);
     let drag_project = std::rc::Rc::new(project.clone());
-    let microphone_track = project
-        .tracks
-        .iter()
-        .find(|track| track.kind == TrackKind::Microphone);
-    let system_audio_track = project
-        .tracks
-        .iter()
-        .find(|track| track.kind == TrackKind::SystemAudio);
     rsx! {
         for track in project.tracks.iter().filter(|track| !matches!(
             track.kind,
-            TrackKind::Camera | TrackKind::Annotations | TrackKind::Microphone | TrackKind::SystemAudio
+            TrackKind::Camera | TrackKind::Annotations
         ) && !(matches!(track.kind,TrackKind::Stickers|TrackKind::Audio) && track.clips.is_empty())) {
-            div { class: "timeline-track-row", key: "{track.id}",
+            div { class: if matches!(track.kind,TrackKind::Microphone|TrackKind::SystemAudio) {"timeline-track-row timeline-recorded-audio-row"}else{"timeline-track-row"}, key: "{track.id}",
                 if matches!(
                     track.kind,
                     TrackKind::Audio
@@ -98,60 +90,6 @@ pub(super) fn TimelineTracks(
                             }
                         },
                         {timeline_track_icon(track.kind, track.muted)}
-                    }
-                } else if track.kind == TrackKind::Screen {
-                    div {
-                        class: "timeline-track-label timeline-recorded-audio-controls",
-                        for (audio_track, is_microphone) in [(microphone_track, true), (system_audio_track, false)] {
-                            {
-                                let track_id = audio_track.map(|audio_track| audio_track.id.clone()).unwrap_or_default();
-                                let muted = audio_track.map_or(true, |audio_track| audio_track.muted);
-                                let source_name = if is_microphone { "Microphone" } else { "System audio" };
-                                rsx! { button {
-                                    class: if audio_track.is_none() {
-                                        "timeline-recorded-audio-toggle unavailable"
-                                    } else if muted {
-                                        "timeline-recorded-audio-toggle muted"
-                                    } else {
-                                        "timeline-recorded-audio-toggle"
-                                    },
-                                    title: if audio_track.is_none() {
-                                        format!("No separate {source_name} in this recording")
-                                    } else if muted {
-                                        format!("Turn on {source_name}")
-                                    } else {
-                                        format!("Turn off {source_name}")
-                                    },
-                                    aria_label: if audio_track.is_none() {
-                                        format!("No separate {source_name} in this recording")
-                                    } else if muted {
-                                        format!("Turn on {source_name}")
-                                    } else {
-                                        format!("Turn off {source_name}")
-                                    },
-                                    aria_pressed: !muted,
-                                    disabled: busy() || mute_busy() || audio_track.is_none(),
-                                    onclick: move |_| {
-                                        if !busy() && !track_id.is_empty() {
-                                            submit_editor_track_mute(
-                                                track_id.clone(), !muted, EditorTrackMuteSignals {
-                                                    session, busy: mute_busy, error, can_undo, can_redo,
-                                                    playing, playhead_seconds,
-                                                },
-                                            );
-                                        }
-                                    },
-                                    if is_microphone {
-                                        if muted { MicOff { size: 14, stroke_width: 2 } }
-                                        else { Mic { size: 14, stroke_width: 2 } }
-                                    } else if muted {
-                                        VolumeX { size: 14, stroke_width: 2 }
-                                    } else {
-                                        Volume2 { size: 14, stroke_width: 2 }
-                                    }
-                                } }
-                            }
-                        }
                     }
                 } else {
                     div {
@@ -271,6 +209,20 @@ pub(super) fn TimelineTracks(
                             let select_on_drag = on_select;
                             let select_on_click = on_select;
                             rsx! {
+                                if matches!(track.kind,TrackKind::Microphone|TrackKind::SystemAudio) {
+                                    div {
+                                        class:if track.muted || clip.audio.muted {"timeline-clip timeline-recorded-audio-clip muted"}else{"timeline-clip timeline-recorded-audio-clip"},
+                                        key:"{clip.id}",
+                                        style:format!("left:{left:.5}%;width:{width:.5}%;"),
+                                        title:format!("{} · Follows video timing",track.name),
+                                        role:"img",aria_label:format!("{} waveform",track.name),
+                                        if !waveform_path.is_empty() {
+                                            svg {class:"timeline-waveform",view_box:"0 0 1000 100",preserve_aspect_ratio:"none","aria-hidden":"true",
+                                                path {d:"{waveform_path}"}
+                                            }
+                                        }
+                                    }
+                                } else {
                                 button {
                                     id: "{element_id}",
                                     class: format!(
@@ -455,6 +407,9 @@ pub(super) fn TimelineTracks(
                                             let video_end=pointer_project.tracks.iter().filter(|track|track.kind==TrackKind::Screen)
                                                 .flat_map(|track|&track.clips).map(|clip|clip.timeline_start_ticks.saturating_add(clip.duration_ticks)).max().unwrap_or(duration);
                                             let mut targets=vec![playhead,video_end,duration,0];
+                                            for segment in pointer_project.transcripts.iter().flat_map(|t|&t.segments) {
+                                                targets.push(segment.start_ticks);targets.push(segment.end_ticks);
+                                            }
                                             for clip in pointer_project.tracks.iter().flat_map(|track|&track.clips).filter(|clip|clip.id!=drag.clip_id) {
                                                 targets.push(clip.timeline_start_ticks);
                                                 targets.push(clip.timeline_start_ticks.saturating_add(clip.duration_ticks));
@@ -614,6 +569,7 @@ pub(super) fn TimelineTracks(
                                             }
                                         }
                                     }
+                                }
                                 }
                             }
                         }
