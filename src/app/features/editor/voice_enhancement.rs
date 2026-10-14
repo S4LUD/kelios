@@ -12,9 +12,9 @@ pub(super) fn VoiceEnhancement(
     mut can_undo: Signal<bool>,
     mut can_redo: Signal<bool>,
 ) -> Element {
-    let mut track = use_signal(String::new);
-    let mut backend = use_signal(|| "deepfilternet3".to_owned());
-    let mut mode = use_signal(|| "standard".to_owned());
+    let track = use_signal(String::new);
+    let backend = use_signal(|| "deepfilternet3".to_owned());
+    let mode = use_signal(|| "standard".to_owned());
     let mut request = use_signal(String::new);
     let mut busy = use_signal(|| false);
     let mut applying = use_signal(|| false);
@@ -88,16 +88,16 @@ pub(super) fn VoiceEnhancement(
         }
     });
     rsx! {section {class:"creator-voice-panel",
-        h3 {"Enhance voice · Pro"}
+        h3 {span {"Enhance voice"}span {class:"editor-pro-badge","Pro"}}
         p {class:"editor-panel-hint","Process existing/imported voice locally. Original audio stays intact. Compare a sample before applying; Undo restores the raw asset. Not for music or system audio."}
-        label {"Voice track",select {disabled:busy()||applying(),value:"{track}",onchange:move|e|{cancel.call(());track.set(e.value());},option {value:"",disabled:true,"Choose voice audio"}
-            for (id,name) in session.read().as_ref().map(|s|s.project.tracks.iter().filter(|t|matches!(t.kind,TrackKind::Microphone|TrackKind::Audio|TrackKind::GeneratedVoice)).map(|t|(t.id.clone(),t.name.clone())).collect::<Vec<_>>()).unwrap_or_default(){option {value:"{id}","{name}"}}
+        label {"Voice track",SettingsSelect {disabled:busy()||applying(),aria_label:"Voice track",selected:track,on_change:move |_|cancel.call(()),
+            options:session.read().as_ref().map(|s|s.project.tracks.iter().filter(|t|matches!(t.kind,TrackKind::Microphone|TrackKind::Audio|TrackKind::GeneratedVoice)).map(|t|(t.id.clone(),t.name.clone())).collect::<Vec<_>>()).unwrap_or_default()
         }}
-        label {"Noise model",select {disabled:busy()||applying(),value:"{backend}",onchange:move|e|{cancel.call(());backend.set(e.value());},option {value:"deepfilternet3","DeepFilterNet3"}option {value:"rnnoise","RNNoise"}}}
-        label {"Processing",select {disabled:busy()||applying(),value:"{mode}",onchange:move|e|{cancel.call(());mode.set(e.value());},option {value:"standard","Noise suppression"}option {value:"studio","Suppression + Studio leveling"}}}
+        label {"Noise model",SettingsSelect {disabled:busy()||applying(),aria_label:"Noise model",selected:backend,on_change:move |_|cancel.call(()),options:vec![("deepfilternet3".into(),"DeepFilterNet3".into()),("rnnoise".into(),"RNNoise".into())]}}
+        label {"Processing",SettingsSelect {disabled:busy()||applying(),aria_label:"Processing",selected:mode,on_change:move |_|cancel.call(()),options:vec![("standard".into(),"Noise suppression".into()),("studio".into(),"Suppression + Studio leveling".into())]}}
         if busy(){div {role:"status",class:"creator-progress",progress {value:status().progress,max:1000},span {"Processing…"}}button {onclick:move |_|cancel.call(()),"Cancel"}}
         else if status().state=="ready" {
-            div {class:"creator-tool-tabs",for (value,label) in [("original","Original"),("processed","Processed")] {button {disabled:loading_sample()||applying(),aria_pressed:comparison()==value,onclick:move |_|{comparison.set(value.into());loading_sample.set(true);sample.set(None);let id=request();let version=epoch();spawn(async move {
+            div {class:"app-segmented-switch",for (value,label) in [("original","Original"),("processed","Processed")] {button {class:if comparison()==value{"active"}else{""},disabled:loading_sample()||applying(),aria_pressed:comparison()==value,onclick:move |_|{comparison.set(value.into());loading_sample.set(true);sample.set(None);let id=request();let version=epoch();spawn(async move {
                 match caption_call::<String>("get_editor_voice_preview",serde_json::json!({"requestId":id,"processed":value=="processed"})).await{Ok(encoded) if epoch.try_read().ok().is_some_and(|v|*v==version)=>sample.set(Some(format!("data:audio/wav;base64,{encoded}"))),Err(e) if epoch.try_read().ok().is_some_and(|v|*v==version)=>error.set(e),_=>{}}if loading_sample.try_read().is_ok(){loading_sample.set(false);}
             });},"{label}"}}}
             if loading_sample(){p {role:"status","Loading comparison…"}}

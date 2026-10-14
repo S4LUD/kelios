@@ -394,6 +394,7 @@ fn editor_edit_label(operation: &EditOperation) -> String {
         EditOperation::TrimEnd { .. } => String::from("Trimmed clip end"),
         EditOperation::Split { .. } => String::from("Split clip"),
         EditOperation::Move { .. } => String::from("Moved clip"),
+        EditOperation::MoveElementToTrack { .. } => String::from("Moved element between tracks"),
         EditOperation::DeleteClip { .. } => String::from("Deleted clip"),
         EditOperation::DeleteRange { .. } => String::from("Removed timeline range"),
         EditOperation::StitchTrack { .. } => String::from("Closed track gaps"),

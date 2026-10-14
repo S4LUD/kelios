@@ -88,9 +88,8 @@ pub(super) fn BatchExport(paths: Vec<String>, disabled: bool) -> Element {
                 if running {"Queue"}else if count==0 {"Results"}else{"Export"}
             }
         }
-        dialog {id:"batch-export-dialog",class:"creator-dialog",onkeydown:move|event|event.stop_propagation(),oncancel:move|e|{e.prevent_default();open.set(false);},
-            header {h2 {"Batch export"}button {class:"creator-dialog-close",aria_label:"Close",onclick:move |_|open.set(false),"×"}}
-            div {class:"creator-dialog-body",
+        AppDialog {id:"batch-export-dialog",title:"Batch export",close_disabled:false,on_close:move |_|open.set(false),
+            div {class:"app-dialog-body",
                 if !running {
                     p {"{count} selected projects. Exports run one at a time; a failed render will not cancel other jobs."}
                     label {"Quality",select {value:"{quality}",onchange:move|e|quality.set(e.value()),option {value:"standard","Standard"}option {value:"high","High"}option {value:"original","Source resolution"}}}

@@ -127,7 +127,7 @@ pub fn export_editor_project(
     {
         bail!("export destination cannot overwrite a source asset");
     }
-    let asset_map = request.assets.into_iter().collect::<HashMap<_, _>>();
+    let mut asset_map = request.assets.into_iter().collect::<HashMap<_, _>>();
     let first_asset = request
         .project
         .recording_source_asset_id
@@ -155,10 +155,11 @@ pub fn export_editor_project(
                 && (source_width, source_height) == (width, height)
                 && (probe.duration_s - duration).abs() <= 0.02
                 && (f64::from(probe.fps) - fps).abs() < 0.001
-        });
+        }).map(|(id, path)| (id.to_owned(), path.clone()));
     let copy_video = copy_asset.is_some();
     control.progress_milli.store(10, Ordering::Release);
     let generated_assets = ExportWorkspace::new()?;
+    prepare_vector_element_inputs(&request.project, &mut asset_map, width, &generated_assets.path, &control.cancel)?;
     let (inputs, mut filter, mut video_label, audio_label) = if let Some((id, path)) = copy_asset {
         let mut inputs = vec![path.clone()];
         let mut indices = HashMap::from([(id.to_owned(), 0)]);
@@ -339,6 +340,24 @@ pub fn export_editor_project(
     Ok(())
 }
 
+fn prepare_vector_element_inputs(project: &ProjectManifest, assets: &mut HashMap<String, PathBuf>, output_width: u32, workspace: &Path, cancel: &AtomicBool) -> Result<()> {
+    let mut widths = HashMap::<String, u32>::new();
+    for clip in project.tracks.iter().filter(|track| matches!(track.kind, TrackKind::Media | TrackKind::Stickers) && !track.muted).flat_map(|track| &track.clips) {
+        let Some(path) = assets.get(&clip.asset_id) else { continue; };
+        if path.extension().and_then(|extension| extension.to_str()).is_none_or(|extension| !extension.eq_ignore_ascii_case("svg")) { continue; }
+        let width = (f64::from(output_width) * f64::from(clip.visual.scale_milli) / 1000.0).ceil().max(2.0) as u32;
+        widths.entry(clip.asset_id.clone()).and_modify(|old| *old = (*old).max(width)).or_insert(width);
+    }
+    for (index, (id, width)) in widths.into_iter().enumerate() {
+        if cancel.load(Ordering::Acquire) { bail!("export canceled"); }
+        let svg = std::fs::read(&assets[&id]).context("could not read vector element")?;
+        let raster = workspace.join(format!("vector-element-{index}.png"));
+        super::render_svg_asset_at_width(&svg, &raster, width)?;
+        assets.insert(id, raster);
+    }
+    Ok(())
+}
+
 fn export_dimensions(width: u32, height: u32, quality: EditorExportQuality) -> (u32, u32) {
     if quality == EditorExportQuality::FreeStandard { return free_output_dimensions(width,height); }
     let width = width.max(2);
@@ -364,6 +383,39 @@ fn free_output_dimensions(width: u32, height: u32) -> (u32,u32) {
 #[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vector_elements_export_at_scaled_output_resolution() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("screen.mp4");
+        let vector = directory.path().join("element.svg");
+        let output = directory.path().join("export.mp4");
+        assert!(ffmpeg_command().args(["-v","error","-f","lavfi","-i","color=c=black:s=400x224:r=10:d=1","-c:v","libx264","-pix_fmt","yuv420p"]).arg(&source).status().unwrap().success());
+        std::fs::write(&vector, br##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100"><rect width="400" height="100" fill="#ff0000"/></svg>"##).unwrap();
+        let mut project = ProjectManifest::new("vector-export", 1.0, 10);
+        project.add_recording_track(TrackKind::Screen, "screen.mp4");
+        project.assets.push(kelios_project::ProjectAsset {
+            id:"vector".into(),kind:kelios_project::AssetKind::Image,display_name:Some("Vector".into()),
+            is_element:true,generated:true,relative_path:"element.svg".into(),duration_ticks:1_000_000,waveform:None,
+        });
+        project.apply_edit(kelios_project::EditOperation::AddAssetToTimeline {asset_id:"vector".into(),timeline_start_ticks:0,as_element:true}).unwrap();
+        project.tracks.iter_mut().find(|track|track.kind==TrackKind::Stickers).unwrap().clips[0].visual.scale_milli=3000;
+        let mut prepared = HashMap::from([("vector".to_owned(), vector.clone())]);
+        prepare_vector_element_inputs(&project, &mut prepared, 400, directory.path(), &AtomicBool::new(false)).unwrap();
+        assert_eq!(resvg::tiny_skia::Pixmap::load_png(&prepared["vector"]).unwrap().width(),1200);
+        assert!(vector.is_file(), "Preparation must not rewrite the source vector");
+        export_editor_project(EditorExportRequest {
+            project, assets:vec![("asset-screen".into(),source),("vector".into(),vector)],
+            destination:output.clone(),quality:EditorExportQuality::Original,
+        },EditorExportControl {cancel:Arc::new(AtomicBool::new(false)),progress_milli:Arc::new(AtomicU64::new(0))}).unwrap();
+        let probe=probe_media(&output).unwrap();
+        assert_eq!((probe.width,probe.height),(Some(400),Some(224)));
+        let frame=ffmpeg_command().args(["-v","error","-ss","0.5","-i"]).arg(&output)
+            .args(["-frames:v","1","-f","rawvideo","-pix_fmt","rgb24","-"]).output().unwrap();
+        assert!(frame.status.success());
+        let center=(112*400+200)*3;
+        assert!(frame.stdout[center]>180 && frame.stdout[center+1]<60,"Export must contain the vector overlay");
+    }
     use std::sync::atomic::AtomicBool;
 
     #[test]

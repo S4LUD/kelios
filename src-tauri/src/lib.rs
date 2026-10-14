@@ -330,6 +330,7 @@ pub fn run() {
             apply_editor_edit,
             import_editor_assets,
             create_editor_element,
+            list_editor_fonts,
             import_editor_transcript,
             begin_editor_captions,
             get_editor_caption_status,

@@ -551,6 +551,8 @@ pub(super) fn submit_editor_element_create(
     timeline_start_ticks: u64,
     text: Option<String>,
     clip_id: Option<String>,
+    font_family: Option<String>,
+    text_size_percent: Option<u16>,
     mut session: Signal<Option<EditorSessionInfo>>,
     mut busy: Signal<bool>,
     mut error: Signal<String>,
@@ -569,6 +571,8 @@ pub(super) fn submit_editor_element_create(
             timeline_start_ticks,
             text,
             clip_id,
+            font_family,
+            text_size_percent,
         })
         .unwrap();
         match serde_wasm_bindgen::from_value::<EditorEditResp>(

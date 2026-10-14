@@ -152,23 +152,6 @@ pub(super) fn TimelineView(
         }
     }
     let ruler_step_percent = ruler_interval * 100.0 / duration_seconds.max(f64::EPSILON);
-    // The timeline is the editor's primary working surface. Keep the transport,
-    // ruler, and up to five roomy track rows visible before vertical scrolling.
-    // The fixed allowance also covers grid padding and native scrollbar geometry.
-    let visible_track_count = project
-        .tracks
-        .iter()
-        .filter(|track| {
-            !matches!(
-                track.kind,
-                TrackKind::Camera
-                    | TrackKind::Annotations
-                    | TrackKind::Microphone
-                    | TrackKind::SystemAudio
-            )
-        })
-        .count();
-    let timeline_natural_height = (136usize + visible_track_count * 56).clamp(296, 416);
 
     rsx! {
         section { class: format!(
@@ -178,7 +161,7 @@ pub(super) fn TimelineView(
                 if timeline_minimized() { " minimized" } else { "" },
             ),
             id: "editor-timeline",
-            style: "--playhead-position: {playhead_percent:.5}%; --timeline-natural-height: {timeline_natural_height}px;",
+            style: "--playhead-position: {playhead_percent:.5}%;",
             onclick: move |_| on_select.call(String::new()),
             div {
                 class: "panel-heading timeline-heading",

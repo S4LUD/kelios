@@ -8,6 +8,7 @@ impl EditOperation {
                 | Self::TrimEnd { .. }
                 | Self::DeleteClip { .. }
                 | Self::Move { .. }
+                | Self::MoveElementToTrack { .. }
                 | Self::SetClipSpeed { .. }
                 | Self::SetTrackSpeed { .. }
                 | Self::StitchTrack { .. }

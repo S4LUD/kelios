@@ -28,6 +28,15 @@ impl ProjectManifest {
         {
             return Err(ProjectValidationError::InvalidOutputCanvas);
         }
+        if self.element_designs.len() > self.assets.len() || self.element_designs.iter().any(|(id, design)| {
+            !self.assets.iter().any(|asset| &asset.id == id && asset.kind == AssetKind::Image && asset.is_element && asset.generated)
+                || !matches!(design.kind.as_str(), "text" | "rectangle" | "circle" | "arrow" | "star" | "callout")
+                || design.font_family.is_empty() || design.font_family.len() > 128 || design.font_family.chars().any(char::is_control)
+                || design.text_size_percent == 0
+                || design.text.as_ref().is_some_and(|text| text.chars().count() > 80 || text.chars().any(char::is_control))
+                || (design.kind == "text" && design.text.as_ref().is_none_or(|text| text.trim().is_empty()))
+                || design.bounds.is_some_and(|[x,y,w,h]| w == 0 || h == 0 || u32::from(x)+u32::from(w)>10_000 || u32::from(y)+u32::from(h)>10_000)
+        }) { return Err(ProjectValidationError::InvalidElementDesign); }
         let recording_duration = self
             .recording_source_asset_id
             .as_ref()
@@ -186,7 +195,7 @@ impl ProjectManifest {
                     || u32::from(visual.crop_top) + u32::from(visual.crop_bottom) >= 10_000
                     || !(-100_000..=100_000).contains(&visual.position_x_milli)
                     || !(-100_000..=100_000).contains(&visual.position_y_milli)
-                    || !(100..=10_000).contains(&visual.scale_milli)
+                    || if track.kind == TrackKind::Stickers { visual.scale_milli == 0 } else { !(100..=10_000).contains(&visual.scale_milli) }
                     || visual.opacity_milli > 1_000
                 {
                     return Err(ProjectValidationError::InvalidVisualAdjustment(
@@ -315,6 +324,7 @@ pub enum ProjectValidationError {
     InvalidTimebase,
     InvalidFrameRate,
     InvalidOutputCanvas,
+    InvalidElementDesign,
     InvalidVideoAdjustments,
     InvalidInteractions,
     InvalidAutoZoomPlan,
@@ -349,6 +359,7 @@ impl std::fmt::Display for ProjectValidationError {
             Self::InvalidTimebase => formatter.write_str("timeline timebase must be non-zero"),
             Self::InvalidFrameRate => formatter.write_str("frame rate must be non-zero"),
             Self::InvalidOutputCanvas => formatter.write_str("output canvas settings are invalid"),
+            Self::InvalidElementDesign => formatter.write_str("element text or font settings are invalid"),
             Self::InvalidVideoAdjustments => formatter.write_str("video adjustments are outside supported ranges"),
             Self::InvalidInteractions => formatter.write_str("interaction metadata is invalid"),
             Self::InvalidAutoZoomPlan => formatter.write_str("Auto-Zoom plan is invalid"),

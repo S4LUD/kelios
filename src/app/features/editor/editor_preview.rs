@@ -16,7 +16,60 @@ struct PreviewElementDrag {
     original: VisualAdjustment,
     current: VisualAdjustment,
     clip_duration: u64,
+    initial_width: f64,
+    initial_height: f64,
     committing: bool,
+}
+
+impl PreviewElementDrag {
+    fn accepts_pointer(&self, clip_id: &str, pointer_id: i32) -> bool {
+        !self.committing && self.clip_id == clip_id && self.pointer_id == pointer_id
+    }
+}
+
+#[cfg(test)]
+mod element_drag_tests {
+    use super::*;
+
+    #[test]
+    fn resize_is_proportional_to_visible_element_and_not_capped_at_300_percent() {
+        assert_eq!(resized_element_scale(350,100.0,40.0,50.0,20.0),700);
+        assert_eq!(resized_element_scale(3000,100.0,40.0,50.0,20.0),6000);
+        assert_eq!(resized_element_scale(350,100.0,40.0,-1000.0,-1000.0),1);
+    }
+
+    #[test]
+    fn text_animation_advances_and_hides_at_clip_end() {
+        let mut visual = VisualAdjustment::default();
+        visual.entrance_animation = ElementAnimation::Fade;
+        visual.animation_duration_ticks = 100;
+        let initial = preview_overlay_style(visual, true, 200, 500, 200);
+        let middle = preview_overlay_style(visual, true, 200, 500, 250);
+        let visible = preview_overlay_style(visual, true, 200, 500, 400);
+        assert!(initial.contains("opacity: 0.000"));
+        assert!(middle.contains("opacity: 0.500"));
+        assert!(visible.contains("opacity: 1.000"));
+        assert!(preview_overlay_style(visual, true, 200, 500, 700).contains("visibility: hidden"));
+        assert!(!preview_overlay_active(200, 500, 199));
+        assert!(preview_overlay_active(200, 500, 200));
+        assert!(!preview_overlay_active(200, 500, 700));
+    }
+
+    #[test]
+    fn released_drag_ignores_hover_and_duplicate_finish_events() {
+        let mut drag = PreviewElementDrag {
+            clip_id: "text-clip".into(), pointer_id: 1,
+            pointer_start_x: 0.0, pointer_start_y: 0.0,
+            kind: PreviewElementDragKind::Move,
+            original: VisualAdjustment::default(), current: VisualAdjustment::default(),
+            clip_duration: 1_000_000, initial_width: 100.0, initial_height: 40.0, committing: false,
+        };
+        assert!(drag.accepts_pointer("text-clip", 1));
+        assert!(!drag.accepts_pointer("another-clip", 1));
+        assert!(!drag.accepts_pointer("text-clip", 2));
+        drag.committing = true;
+        assert!(!drag.accepts_pointer("text-clip", 1));
+    }
 }
 
 fn preview_element_id(clip_id: &str) -> String {
@@ -33,6 +86,43 @@ fn preview_element_id(clip_id: &str) -> String {
     format!("editor-preview-element-{safe}")
 }
 
+fn preview_overlay_active(start: u64, duration: u64, ticks: u64) -> bool {
+    ticks >= start && ticks < start.saturating_add(duration)
+}
+
+fn preview_overlay_style(visual: VisualAdjustment, is_element: bool, start: u64, duration: u64, ticks: u64) -> String {
+    let local = ticks.saturating_sub(start);
+    let animation_duration = visual.animation_duration_ticks.max(1) as f64;
+    let animation = |kind, progress: f64| match kind {
+        ElementAnimation::None => (1.0, 1.0, 0.0),
+        ElementAnimation::Fade => (progress, 1.0, 0.0),
+        ElementAnimation::Scale => (1.0, 0.75 + 0.25 * progress, 0.0),
+        ElementAnimation::SlideUp => (1.0, 1.0, (1.0 - progress) * 12.0),
+    };
+    let entrance = if is_element { animation(visual.entrance_animation, (local as f64 / animation_duration).clamp(0.0, 1.0)) } else { (1.0, 1.0, 0.0) };
+    let exit = if is_element { animation(visual.exit_animation, (duration.saturating_sub(local) as f64 / animation_duration).clamp(0.0, 1.0)) } else { (1.0, 1.0, 0.0) };
+    format!("visibility: {}; left: {:.3}%; top: {:.3}%; width: {:.3}%; opacity: {:.3}; transform: translate(-50%, -50%) scale({:.3}) rotate({:.3}deg);",
+        if preview_overlay_active(start, duration, ticks) { "visible" } else { "hidden" },
+        50.0 + visual.position_x_milli as f64 / 10.0,
+        50.0 + visual.position_y_milli as f64 / 10.0 + entrance.2 + exit.2,
+        visual.scale_milli as f64 / 10.0,
+        visual.opacity_milli as f64 / 1_000.0 * entrance.0 * exit.0,
+        entrance.1 * exit.1, visual.rotation_milli_degrees as f64 / 1000.0)
+}
+
+/// Drive mounted overlays from the same clock as video, without rerendering
+/// the editor for every animation frame. Only membership changes need a render.
+fn sync_preview_element_overlays(project: &ProjectManifest, ticks: u64, drag: Option<&PreviewElementDrag>) {
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else { return; };
+    for track in project.tracks.iter().filter(|track| matches!(track.kind, TrackKind::Media | TrackKind::Stickers) && !track.muted) {
+        for clip in &track.clips {
+            let Some(element) = document.get_element_by_id(&preview_element_id(&clip.id)) else { continue; };
+            let visual = drag.filter(|drag| drag.clip_id == clip.id).map(|drag| drag.current).unwrap_or(clip.visual);
+            let _ = element.set_attribute("style", &preview_overlay_style(visual, track.kind == TrackKind::Stickers, clip.timeline_start_ticks, clip.duration_ticks, ticks));
+        }
+    }
+}
+
 fn begin_preview_element_drag(
     mut drag: Signal<Option<PreviewElementDrag>>,
     clip_id: String,
@@ -43,11 +133,19 @@ fn begin_preview_element_drag(
     visual: VisualAdjustment,
     clip_duration: u64,
 ) {
+    let mut initial_width = 1.0;
+    let mut initial_height = 1.0;
     if let Some(element) = web_sys::window()
         .and_then(|window| window.document())
         .and_then(|document| document.get_element_by_id(&preview_element_id(&clip_id)))
         .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
     {
+        if let Ok(Some(hit)) = element.query_selector(".editor-preview-element-hit") {
+            if let Ok(hit) = hit.dyn_into::<web_sys::HtmlElement>() {
+                initial_width = f64::from(hit.offset_width()).max(1.0);
+                initial_height = f64::from(hit.offset_height()).max(1.0);
+            }
+        }
         let _ = element.set_pointer_capture(pointer_id);
     }
     drag.set(Some(PreviewElementDrag {
@@ -59,6 +157,8 @@ fn begin_preview_element_drag(
         original: visual,
         current: visual,
         clip_duration,
+        initial_width,
+        initial_height,
         committing: false,
     }));
 }
@@ -73,7 +173,7 @@ fn update_preview_element_drag(
     let Some(mut current) = drag.read().clone() else {
         return;
     };
-    if current.clip_id != clip_id || current.pointer_id != pointer_id {
+    if !current.accepts_pointer(clip_id, pointer_id) {
         return;
     }
     let Some(stage) = web_sys::window()
@@ -98,13 +198,19 @@ fn update_preview_element_drag(
                 .clamp(-1_000, 1_000);
         }
         PreviewElementDragKind::Resize => {
-            let delta = ((delta_x / bounds.width()) + (delta_y / bounds.height())) * 500.0;
-            current.current.scale_milli = (f64::from(current.original.scale_milli) + delta)
-                .round()
-                .clamp(100.0, 3_000.0) as u16;
+            let angle = (f64::from(current.original.rotation_milli_degrees) / 1000.0).to_radians();
+            let (sin, cos) = angle.sin_cos();
+            current.current.scale_milli = resized_element_scale(current.original.scale_milli,
+                current.initial_width, current.initial_height, cos*delta_x+sin*delta_y, -sin*delta_x+cos*delta_y);
         }
     }
     drag.set(Some(current));
+}
+
+fn resized_element_scale(original: u16, width: f64, height: f64, dx: f64, dy: f64) -> u16 {
+    let (width, height) = (width.max(1.0), height.max(1.0));
+    let ratio = 1.0 + 2.0 * (width*dx + height*dy) / (width*width + height*height);
+    (f64::from(original) * ratio).round().clamp(1.0, f64::from(u16::MAX)) as u16
 }
 
 fn finish_preview_element_drag(
@@ -116,9 +222,14 @@ fn finish_preview_element_drag(
     let Some(current) = drag.read().clone() else {
         return;
     };
-    if current.clip_id != clip_id || current.pointer_id != pointer_id {
+    if !current.accepts_pointer(clip_id, pointer_id) {
         return;
     }
+    // Mark the gesture finished before releasing capture: lostpointercapture
+    // may run immediately and must not submit a second edit.
+    let mut committed = current.clone();
+    committed.committing = true;
+    drag.set(Some(committed.clone()));
     if let Some(element) = web_sys::window()
         .and_then(|window| window.document())
         .and_then(|document| document.get_element_by_id(&preview_element_id(clip_id)))
@@ -130,9 +241,6 @@ fn finish_preview_element_drag(
         drag.set(None);
         return;
     }
-    let mut committed = current.clone();
-    committed.committing = true;
-    drag.set(Some(committed.clone()));
     let mut visual = current.current;
     visual.animation_duration_ticks = visual.animation_duration_ticks.min(current.clip_duration);
     on_edit.call(EditOperation::PatchElementVisual {
@@ -180,6 +288,7 @@ pub(super) fn EditorPreview(
     playhead_seconds: Signal<f64>,
     on_clear_selection: EventHandler<()>,
     on_select_clip: EventHandler<String>,
+    on_edit_element: EventHandler<String>,
     on_edit: EventHandler<EditOperation>,
     #[props(default=false)] read_only:bool,
 ) -> Element {
@@ -227,6 +336,7 @@ pub(super) fn EditorPreview(
             let mut last_frame_ms = js_sys::Date::now();
             let mut last_stage_size = None;
             let mut last_viewport_width=None;
+            let mut last_overlay_membership = Vec::<String>::new();
             loop {
                 let viewport_width=web_sys::window().and_then(|w|w.inner_width().ok()).and_then(|v|v.as_f64());
                 if viewport_width!=last_viewport_width {last_viewport_width=viewport_width;position_editor_assistant_panel();}
@@ -302,6 +412,16 @@ pub(super) fn EditorPreview(
                         let ticks_per_second = project.timebase.ticks_per_second.max(1);
                         let timeline_ticks =
                             (timeline.max(0.0) * f64::from(ticks_per_second)).round() as u64;
+                        let membership = project.tracks.iter()
+                            .filter(|track| matches!(track.kind, TrackKind::Media | TrackKind::Stickers) && !track.muted)
+                            .flat_map(|track| &track.clips)
+                            .filter(|clip| preview_overlay_active(clip.timeline_start_ticks, clip.duration_ticks, timeline_ticks))
+                            .map(|clip| clip.id.clone()).collect::<Vec<_>>();
+                        if membership != last_overlay_membership {
+                            last_overlay_membership = membership;
+                            playback_playhead.set(timeline);
+                        }
+                        sync_preview_element_overlays(project, timeline_ticks, element_drag.peek().as_ref());
                         let mapped = timeline_metadata.read();
                         if let Some((interactions, plan)) = mapped
                             .as_ref()
@@ -377,6 +497,11 @@ pub(super) fn EditorPreview(
                                 playback_playhead(),
                             );
                         }
+                    }
+                    if let Some(active) = session.peek().as_ref() {
+                        let ticks = (playback_playhead().max(0.0)
+                            * f64::from(active.project.timebase.ticks_per_second.max(1))).round() as u64;
+                        sync_preview_element_overlays(&active.project, ticks, element_drag.peek().as_ref());
                     }
                     // Keep canvas, captions and pointer geometry synchronized
                     // with each layout-animation frame even while paused.
@@ -773,19 +898,6 @@ pub(super) fn EditorPreview(
                 .iter()
                 .find(|track| track.clips.iter().any(|clip| clip.id == overlay.id))
                 .is_some_and(|track| track.kind == TrackKind::Stickers);
-            let local = timeline_ticks.saturating_sub(overlay.timeline_start_ticks);
-            let remaining = overlay.duration_ticks.saturating_sub(local);
-            let animation_duration = visual.animation_duration_ticks.max(1);
-            let entrance_progress = (local as f64 / animation_duration as f64).clamp(0.0, 1.0);
-            let exit_progress = (remaining as f64 / animation_duration as f64).clamp(0.0, 1.0);
-            let animation_value = |animation: ElementAnimation, progress: f64| match animation {
-                ElementAnimation::None => (1.0, 1.0, 0.0),
-                ElementAnimation::Fade => (progress, 1.0, 0.0),
-                ElementAnimation::Scale => (1.0, 0.75 + 0.25 * progress, 0.0),
-                ElementAnimation::SlideUp => (1.0, 1.0, (1.0 - progress) * 12.0),
-            };
-            let entrance = if is_element { animation_value(visual.entrance_animation, entrance_progress) } else { (1.0, 1.0, 0.0) };
-            let exit = if is_element { animation_value(visual.exit_animation, exit_progress) } else { (1.0, 1.0, 0.0) };
             Some((
                 overlay.id.clone(),
                 asset.kind,
@@ -799,15 +911,7 @@ pub(super) fn EditorPreview(
                 visual,
                 is_element,
                 overlay.id == selected_clip,
-                format!(
-                    "left: {:.3}%; top: {:.3}%; width: {:.3}%; opacity: {:.3}; transform: translate(-50%, -50%) scale({:.3}) rotate({:.3}deg);",
-                    50.0 + visual.position_x_milli as f64 / 10.0,
-                    50.0 + visual.position_y_milli as f64 / 10.0 + entrance.2 + exit.2,
-                    visual.scale_milli as f64 / 10.0,
-                    visual.opacity_milli as f64 / 1_000.0 * entrance.0 * exit.0,
-                    entrance.1 * exit.1,
-                    visual.rotation_milli_degrees as f64 / 1000.0,
-                ),
+                preview_overlay_style(visual, is_element, overlay.timeline_start_ticks, overlay.duration_ticks, timeline_ticks),
                 format!(
                     "clip-path: inset({:.2}% {:.2}% {:.2}% {:.2}%);",
                     visual.crop_top as f64 / 100.0,
@@ -949,14 +1053,24 @@ pub(super) fn EditorPreview(
                             let update_id = overlay_id.clone();
                             let finish_id = overlay_id.clone();
                             let cancel_id = overlay_id.clone();
+                            let lost_id = overlay_id.clone();
                             let resize_id = overlay_id.clone();
+                            let edit_id = overlay_id.clone();
+                            let [selection_x, selection_y, selection_w, selection_h] = project.tracks.iter().flat_map(|track| &track.clips).find(|clip| clip.id == overlay_id)
+                                .and_then(|clip| project.element_designs.get(&clip.asset_id)).and_then(|design| design.bounds)
+                                .unwrap_or([0,0,10_000,10_000]);
                             rsx! { div {
                                 key: "{overlay_id}",
                                 id: "{element_id}",
                                 class: if is_element && selected { "editor-preview-overlay-shell element selected" } else if is_element { "editor-preview-overlay-shell element" } else { "editor-preview-overlay-shell" },
                                 style: "{overlay_shell_style}",
+                                onclick: move |event| { if is_element { event.stop_propagation(); } },
+                                ondoubleclick: move |event| {
+                                    if is_element && !read_only { event.stop_propagation(); on_edit_element.call(edit_id.clone()); }
+                                },
                                 onpointerdown: move |event| {
                                     if !is_element || read_only { return; }
+                                    if !event.data().held_buttons().contains(dioxus::html::input_data::MouseButton::Primary) { return; }
                                     event.stop_propagation();
                                     event.prevent_default();
                                     on_select_clip.call(select_id.clone());
@@ -973,6 +1087,10 @@ pub(super) fn EditorPreview(
                                     );
                                 },
                                 onpointermove: move |event| {
+                                    if !event.data().held_buttons().contains(dioxus::html::input_data::MouseButton::Primary) {
+                                        finish_preview_element_drag(element_drag, &update_id, event.data().pointer_id(), on_edit);
+                                        return;
+                                    }
                                     let coordinates = event.data().client_coordinates();
                                     update_preview_element_drag(
                                         element_drag,
@@ -993,6 +1111,9 @@ pub(super) fn EditorPreview(
                                     &cancel_id,
                                     event.data().pointer_id(),
                                     on_edit,
+                                ),
+                                onlostpointercapture: move |event| finish_preview_element_drag(
+                                    element_drag, &lost_id, event.data().pointer_id(), on_edit,
                                 ),
                                 if overlay_kind == AssetKind::Image {
                                     img {
@@ -1018,12 +1139,16 @@ pub(super) fn EditorPreview(
                                         }
                                     }
                                 }
-                                if is_element && selected && !read_only {
+                                if is_element && !read_only {
+                                    div { class: if selected {"editor-preview-element-hit selected"}else{"editor-preview-element-hit"},
+                                        style:format!("left:{}%;top:{}%;width:{}%;height:{}%;",f64::from(selection_x)/100.0,f64::from(selection_y)/100.0,f64::from(selection_w)/100.0,f64::from(selection_h)/100.0),
+                                if selected {
                                     button {
                                         class: "editor-preview-element-resize",
                                         title: "Resize element",
                                         aria_label: "Resize element",
                                         onpointerdown: move |event| {
+                                            if !event.data().held_buttons().contains(dioxus::html::input_data::MouseButton::Primary) { return; }
                                             event.stop_propagation();
                                             event.prevent_default();
                                             let coordinates = event.data().client_coordinates();
@@ -1038,6 +1163,8 @@ pub(super) fn EditorPreview(
                                                 overlay_duration,
                                             );
                                         }
+                                    }
+                                }
                                     }
                                 }
                             } }

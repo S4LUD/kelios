@@ -3,8 +3,8 @@
 use std::io::Cursor;
 use std::path::Path;
 use std::sync::{
-    Arc, Mutex, OnceLock, RwLock,
     atomic::{AtomicBool, Ordering},
+    Arc, Mutex, OnceLock, RwLock,
 };
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -155,7 +155,7 @@ fn run_inference(
         }
     };
     let mut last_sequence = 0u64;
-    let mut previous = Vec::<f32>::new();
+    let mut stabilizer = MaskStabilizer::default();
     let mut input = vec![0.0; 3 * MODEL_WIDTH * MODEL_HEIGHT];
     let mut resizer = MaskResizer::default();
     let mut recycle = Vec::<Arc<Vec<u8>>>::with_capacity(2);
@@ -164,7 +164,7 @@ fn run_inference(
     while !stop.load(Ordering::Acquire) {
         if matches!(settings.read().unwrap().background, BackgroundEffect::None) {
             masks.lock().unwrap().take();
-            previous.clear();
+            stabilizer.clear();
             smoothed_at = None;
             last_sequence = 0;
             std::thread::sleep(Duration::from_millis(40));
@@ -213,13 +213,13 @@ fn run_inference(
             continue;
         }
         if resizer.dimensions != (frame.width, frame.height) {
-            previous.clear();
+            stabilizer.clear();
             smoothed_at = None;
         }
         let now = Instant::now();
-        smooth_mask(
-            &mut previous,
+        stabilizer.update(
             view.iter().copied(),
+            &input,
             smoothed_at.map_or(Duration::ZERO, |at| now.saturating_duration_since(at)),
         );
         smoothed_at = Some(now);
@@ -231,7 +231,7 @@ fn run_inference(
         let mut alpha = reusable
             .and_then(|index| Arc::try_unwrap(recycle.swap_remove(index)).ok())
             .unwrap_or_default();
-        resizer.resize_into(&previous, frame.width, frame.height, &mut alpha);
+        resizer.resize_into(&stabilizer.alpha, frame.width, frame.height, &mut alpha);
         let finished = Instant::now();
         let old = masks.lock().unwrap().replace(PersonMask {
             alpha: Arc::new(alpha),
@@ -261,24 +261,88 @@ fn clean_alpha(value: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
 }
 
-/// Preserve small stationary fluctuations, but follow changing outlines on the
-/// next result. Elapsed-time decay avoids retaining an old pose on slow CPUs.
-fn smooth_mask(
-    previous: &mut Vec<f32>,
-    current: impl ExactSizeIterator<Item = f32>,
-    elapsed: Duration,
-) {
-    if previous.len() != current.len() {
-        previous.clear();
-        previous.extend(current.map(clean_alpha));
-        return;
+/// Mask changes alone are not motion: uncertain hair can switch classes even
+/// in a stationary image. Measure local RGB changes in the inference input,
+/// retaining uncertain foreground briefly only where the source stays still.
+/// All buffers are model-sized and reused; capture/compositing never wait here.
+#[derive(Default)]
+struct MaskStabilizer {
+    alpha: Vec<f32>,
+    previous_rgb: Vec<f32>,
+    change: Vec<f32>,
+    loss_age: Vec<f32>,
+}
+
+impl MaskStabilizer {
+    fn clear(&mut self) {
+        self.alpha.clear();
+        self.previous_rgb.clear();
+        self.loss_age.clear();
     }
-    let stable_weight = (-elapsed.as_secs_f32() / 0.055).exp().min(0.35);
-    for (old, new) in previous.iter_mut().zip(current) {
-        let new = clean_alpha(new);
-        let motion = ((new - *old).abs() / 0.2).clamp(0.0, 1.0);
-        let old_weight = stable_weight * (1.0 - 0.9 * motion);
-        *old = *old * old_weight + new * (1.0 - old_weight);
+
+    fn update(
+        &mut self,
+        current: impl ExactSizeIterator<Item = f32>,
+        rgb: &[f32],
+        elapsed: Duration,
+    ) {
+        let count = current.len();
+        // Long gaps and geometry/effect resets must not inherit an old pose.
+        if self.alpha.len() != count
+            || self.previous_rgb.len() != rgb.len()
+            || count != MODEL_WIDTH * MODEL_HEIGHT
+            || rgb.len() != count * 3
+            || elapsed >= Duration::from_millis(250)
+        {
+            self.clear();
+            self.alpha.extend(current.map(clean_alpha));
+            self.previous_rgb.extend_from_slice(rgb);
+            self.loss_age.resize(count, 0.0);
+            return;
+        }
+        self.change.resize(count, 0.0);
+        for (i, change) in self.change.iter_mut().enumerate() {
+            *change = (0..3)
+                .map(|channel| {
+                    let offset = channel * count + i;
+                    (rgb[offset] - self.previous_rgb[offset]).abs()
+                })
+                .fold(0.0f32, f32::max);
+        }
+        let dt = elapsed.as_secs_f32();
+        let loss_weight = (-dt / 0.18).exp();
+        let gain_weight = (-dt / 0.08).exp();
+        let motion_weight = (-dt / 0.006).exp();
+        for (i, value) in current.enumerate() {
+            let x = i % MODEL_WIDTH;
+            let y = i / MODEL_WIDTH;
+            // Nearby image changes also release an edge, avoiding a retained
+            // silhouette immediately beside a moving hair/shoulder boundary.
+            let mut change = 0.0f32;
+            for ny in y.saturating_sub(1)..=(y + 1).min(MODEL_HEIGHT - 1) {
+                for nx in x.saturating_sub(1)..=(x + 1).min(MODEL_WIDTH - 1) {
+                    change = change.max(self.change[ny * MODEL_WIDTH + nx]);
+                }
+            }
+            let motion = ((change - 0.03) / 0.09).clamp(0.0, 1.0);
+            let old = self.alpha[i];
+            let new = clean_alpha(value);
+            let foreground_loss = old > 0.65 && new < old - 0.15;
+            if foreground_loss && motion < 0.1 {
+                self.loss_age[i] += dt;
+                if self.loss_age[i] < 0.08 {
+                    continue;
+                }
+            } else {
+                self.loss_age[i] = 0.0;
+            }
+            // Smooth stationary uncertainty, but blend toward a short time
+            // constant with observed motion. No FPS cap or fixed-frame delay.
+            let stable_weight = if new < old { loss_weight } else { gain_weight };
+            let old_weight = stable_weight * (1.0 - motion) + motion_weight * motion;
+            self.alpha[i] = old * old_weight + new * (1.0 - old_weight);
+        }
+        self.previous_rgb.copy_from_slice(rgb);
     }
 }
 
@@ -705,13 +769,14 @@ mod tests {
         let mut input = vec![0.0; 3 * MODEL_WIDTH * MODEL_HEIGHT];
         assert!(preprocess_into(&frame, &mut input));
         runtime
-            .run(tvec!(
-                Tensor::from_shape(&[1, 3, MODEL_HEIGHT, MODEL_WIDTH], &input)
-                    .unwrap()
-                    .into()
-            ))
+            .run(tvec!(Tensor::from_shape(
+                &[1, 3, MODEL_HEIGHT, MODEL_WIDTH],
+                &input
+            )
+            .unwrap()
+            .into()))
             .unwrap();
-        let mut previous = Vec::new();
+        let mut stabilizer = MaskStabilizer::default();
         let mut resizer = MaskResizer::default();
         let mut mask = Vec::new();
         let mut timings = Vec::new();
@@ -720,23 +785,24 @@ mod tests {
             assert!(preprocess_into(&frame, &mut input));
             let prepared = Instant::now();
             let result = runtime
-                .run(tvec!(
-                    Tensor::from_shape(&[1, 3, MODEL_HEIGHT, MODEL_WIDTH], &input)
-                        .unwrap()
-                        .into()
-                ))
+                .run(tvec!(Tensor::from_shape(
+                    &[1, 3, MODEL_HEIGHT, MODEL_WIDTH],
+                    &input
+                )
+                .unwrap()
+                .into()))
                 .unwrap();
             let inferred = Instant::now();
-            smooth_mask(
-                &mut previous,
+            stabilizer.update(
                 result[0]
                     .to_plain_array_view::<f32>()
                     .unwrap()
                     .iter()
                     .copied(),
+                &input,
                 Duration::from_millis(16),
             );
-            resizer.resize_into(&previous, frame.width, frame.height, &mut mask);
+            resizer.resize_into(&stabilizer.alpha, frame.width, frame.height, &mut mask);
             let resized = Instant::now();
             let _ = composite_color(&frame, [1, 2, 3], &mask);
             let colored = Instant::now();
@@ -876,16 +942,14 @@ mod tests {
                     now + Duration::from_millis(900),
                 )
                 .unwrap();
-            assert!(
-                compositor
-                    .render_at(
-                        &source(3, 250),
-                        Some(&mask),
-                        &settings,
-                        now + Duration::from_millis(1100)
-                    )
-                    .is_none()
-            );
+            assert!(compositor
+                .render_at(
+                    &source(3, 250),
+                    Some(&mask),
+                    &settings,
+                    now + Duration::from_millis(1100)
+                )
+                .is_none());
             settings.mirror = true;
             let held = compositor
                 .render_at(
@@ -1011,20 +1075,89 @@ mod tests {
         assert!((clean_alpha(0.5) - 0.5).abs() < 0.001);
     }
     #[test]
-    fn adaptive_smoothing_follows_motion_without_amplifying_small_changes() {
-        let mut previous = vec![0.0, 1.0, 0.5];
-        smooth_mask(
-            &mut previous,
-            [1.0, 0.0, 0.51].into_iter(),
-            Duration::from_millis(16),
+    fn stationary_hair_dropouts_do_not_punch_holes_in_foreground() {
+        let count = MODEL_WIDTH * MODEL_HEIGHT;
+        let rgb = vec![0.2; count * 3];
+        let mut filter = MaskStabilizer::default();
+        filter.update(vec![1.0; count].into_iter(), &rgb, Duration::ZERO);
+        for frame in 0..60 {
+            let value = if frame % 2 == 0 { 0.1 } else { 1.0 };
+            filter.update(
+                vec![value; count].into_iter(),
+                &rgb,
+                Duration::from_millis(16),
+            );
+            assert!(filter.alpha[count / 2] > 0.99);
+        }
+    }
+
+    #[test]
+    fn observed_movement_releases_nearby_edges_immediately() {
+        let count = MODEL_WIDTH * MODEL_HEIGHT;
+        let mut rgb = vec![0.2; count * 3];
+        let mut filter = MaskStabilizer::default();
+        filter.update(vec![1.0; count].into_iter(), &rgb, Duration::ZERO);
+        let center = 128 * MODEL_WIDTH + 128;
+        rgb[center] = 0.6;
+        filter.update(
+            vec![0.0; count].into_iter(),
+            &rgb,
+            Duration::from_millis(20),
         );
-        assert!(previous[0] > 0.95 && previous[1] < 0.05);
-        assert!(previous[2] > 0.5 && previous[2] < clean_alpha(0.51));
-        let mut slow = vec![0.0];
-        smooth_mask(&mut slow, [1.0].into_iter(), Duration::from_millis(200));
-        assert!(slow[0] > 0.99);
-        smooth_mask(&mut slow, [0.0, 1.0].into_iter(), Duration::ZERO);
-        assert_eq!(slow, [0.0, 1.0]);
+        assert!(filter.alpha[center] < 0.04);
+        assert!(filter.alpha[center + 1] < 0.04);
+        assert!(filter.alpha[0] > 0.99, "Unmoving regions stay stable");
+        rgb[center] = 0.2;
+        filter.update(
+            vec![1.0; count].into_iter(),
+            &rgb,
+            Duration::from_millis(20),
+        );
+        assert!(filter.alpha[center] > 0.96);
+    }
+
+    #[test]
+    fn persistent_reclassification_converges_and_stalls_reset_history() {
+        let count = MODEL_WIDTH * MODEL_HEIGHT;
+        let rgb = vec![0.2; count * 3];
+        let mut filter = MaskStabilizer::default();
+        filter.update(vec![1.0; count].into_iter(), &rgb, Duration::ZERO);
+        for _ in 0..40 {
+            filter.update(
+                vec![0.0; count].into_iter(),
+                &rgb,
+                Duration::from_millis(16),
+            );
+        }
+        assert!(
+            filter.alpha[0] < 0.05,
+            "Do not permanently retain false foreground"
+        );
+        filter.update(
+            vec![1.0; count].into_iter(),
+            &rgb,
+            Duration::from_millis(300),
+        );
+        assert_eq!(filter.alpha[0], 1.0);
+        filter.clear();
+        filter.update(vec![0.0; count].into_iter(), &rgb, Duration::ZERO);
+        assert_eq!(filter.alpha[0], 0.0);
+    }
+
+    #[test]
+    fn stationary_uncertainty_is_smoothed_at_multiple_inference_cadences() {
+        let count = MODEL_WIDTH * MODEL_HEIGHT;
+        let rgb = vec![0.2; count * 3];
+        for step_ms in [8, 16, 33, 100] {
+            let mut filter = MaskStabilizer::default();
+            filter.update(vec![0.5; count].into_iter(), &rgb, Duration::ZERO);
+            filter.update(
+                vec![0.6; count].into_iter(),
+                &rgb,
+                Duration::from_millis(step_ms),
+            );
+            assert!(filter.alpha[0] > 0.5 && filter.alpha[0] < clean_alpha(0.6));
+        }
     }
     #[test]
     fn cached_bilinear_mask_resize_preserves_quality_and_reuses_storage() {

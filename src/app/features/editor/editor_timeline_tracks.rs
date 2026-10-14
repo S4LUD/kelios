@@ -40,6 +40,7 @@ pub(super) fn TimelineTracks(
 ) -> Element {
     let mute_busy = use_signal(|| false);
     let mut clip_speed_menu = use_signal(|| None::<ClipSpeedMenu>);
+    let drag_project = std::rc::Rc::new(project.clone());
     let microphone_track = project
         .tracks
         .iter()
@@ -52,7 +53,7 @@ pub(super) fn TimelineTracks(
         for track in project.tracks.iter().filter(|track| !matches!(
             track.kind,
             TrackKind::Camera | TrackKind::Annotations | TrackKind::Microphone | TrackKind::SystemAudio
-        )) {
+        ) && !(track.kind == TrackKind::Stickers && track.clips.is_empty())) {
             div { class: "timeline-track-row", key: "{track.id}",
                 if matches!(
                     track.kind,
@@ -158,11 +159,30 @@ pub(super) fn TimelineTracks(
                         {timeline_track_icon(track.kind, false)}
                     }
                 }
-                div { class: "timeline-lane",
+                div {
+                    class: if drag_snapshot.as_ref().is_some_and(|drag| {
+                        drag.original_track_id.is_some() && drag.target_track_id.as_deref() == Some(track.id.as_str())
+                            && matches!(drag.kind, TimelineClipDragKind::Move)
+                    }) {
+                        if drag_snapshot.as_ref().is_some_and(|drag| drag.drop_valid) { "timeline-lane element-drop-valid" } else { "timeline-lane element-drop-invalid" }
+                    } else { "timeline-lane" },
+                    "data-element-track": (track.kind == TrackKind::Stickers).then(|| track.id.clone()),
                     onclick: move |_| on_select.call(String::new()),
                     span {
                         class: "timeline-playhead-segment",
                         aria_hidden: "true"
+                    }
+                    if let Some(drag) = drag_snapshot.as_ref().filter(|drag| {
+                        drag.original_track_id.is_some() && drag.target_track_id.as_deref() == Some(track.id.as_str())
+                            && drag.original_track_id != drag.target_track_id
+                            && matches!(drag.kind, TimelineClipDragKind::Move)
+                    }) {
+                        span {
+                            class: "timeline-element-drop-preview",
+                            style: format!("left: {:.5}%; width: {:.5}%;", drag.proposed_start_ticks as f64 * 100.0 / duration as f64, drag.proposed_duration_ticks as f64 * 100.0 / duration as f64),
+                            aria_hidden: "true",
+                            if drag.drop_valid { "Move here" } else { "Not enough space" }
+                        }
                     }
                     for clip in track.clips.iter() {
                         {
@@ -222,6 +242,8 @@ pub(super) fn TimelineTracks(
                             let can_change_clip_speed = track.kind == TrackKind::Screen
                                 && asset.is_some_and(|asset| asset.kind == AssetKind::Video);
                             let drag_clip_id = clip.id.clone();
+                            let source_element_track = resizable_element.then(|| track.id.clone());
+                            let pointer_project = drag_project.clone();
                             let clip_start_ticks = clip.timeline_start_ticks;
                             let clip_duration_ticks = clip.duration_ticks;
                             let element_id = timeline_clip_element_id(&clip.id);
@@ -284,6 +306,9 @@ pub(super) fn TimelineTracks(
                                             let _ = element.set_pointer_capture(event.data().pointer_id());
                                         }
                                         dragging_clip.set(Some(TimelineClipDrag {
+                                            original_track_id: source_element_track.clone(),
+                                            target_track_id: source_element_track.clone(),
+                                            drop_valid: true,
                                             clip_id: drag_clip_id.clone(),
                                             element_id: pointer_element_id.clone(),
                                             pointer_id: event.data().pointer_id(),
@@ -299,7 +324,7 @@ pub(super) fn TimelineTracks(
                                     },
                                     onpointermove: move |event| {
                                         let Some(mut drag) = dragging_clip.read().as_ref()
-                                            .filter(|drag| drag.clip_id == clip_id && !drag.committing)
+                                            .filter(|drag| drag.clip_id == clip_id && !drag.committing && drag.pointer_id == event.data().pointer_id())
                                             .cloned()
                                         else {
                                             return;
@@ -335,9 +360,21 @@ pub(super) fn TimelineTracks(
                                                 let raw = (drag.original_start_ticks as f64
                                                     + delta_ticks)
                                                     .clamp(0.0, maximum as f64);
-                                                drag.proposed_start_ticks = snap_ticks(raw).min(maximum);
+                                                // Small sideways pointer jitter during a vertical
+                                                // lane move must not re-snap the original timing.
+                                                drag.proposed_start_ticks = if drag.original_track_id.is_some()
+                                                    && (event.data().client_coordinates().x - drag.pointer_start_x).abs() <= 6.0 {
+                                                    drag.original_start_ticks
+                                                } else { snap_ticks(raw).min(maximum) };
                                                 drag.proposed_duration_ticks =
                                                     drag.original_duration_ticks;
+                                                if drag.original_track_id.is_some() {
+                                                    let point = event.data().client_coordinates();
+                                                    drag.target_track_id = element_track_at_pointer(point.x, point.y);
+                                                    drag.drop_valid = drag.target_track_id.as_ref().is_some_and(|track_id| {
+                                                        pointer_project.validate_element_track_move(&drag.clip_id, track_id, drag.proposed_start_ticks).is_ok()
+                                                    });
+                                                }
                                             }
                                             TimelineClipDragKind::TrimStart => {
                                                 let original_end = drag.original_start_ticks
@@ -369,16 +406,16 @@ pub(super) fn TimelineTracks(
                                         }
                                         dragging_clip.set(Some(drag));
                                     },
-                                    onpointerup: move |_| finish_timeline_clip_drag(
-                                        dragging_clip, true, session, busy, error,
+                                    onpointerup: move |event| finish_timeline_clip_drag(
+                                        dragging_clip, event.data().pointer_id(), true, session, busy, error,
                                         can_undo, can_redo,
                                     ),
-                                    onpointercancel: move |_| finish_timeline_clip_drag(
-                                        dragging_clip, false, session, busy, error,
+                                    onpointercancel: move |event| finish_timeline_clip_drag(
+                                        dragging_clip, event.data().pointer_id(), false, session, busy, error,
                                         can_undo, can_redo,
                                     ),
-                                    onlostpointercapture: move |_| finish_timeline_clip_drag(
-                                        dragging_clip, true, session, busy, error,
+                                    onlostpointercapture: move |event| finish_timeline_clip_drag(
+                                        dragging_clip, event.data().pointer_id(), false, session, busy, error,
                                         can_undo, can_redo,
                                     ),
                                     if resizable_element {
@@ -425,6 +462,9 @@ pub(super) fn TimelineTracks(
                                                     let _ = element.set_pointer_capture(event.data().pointer_id());
                                                 }
                                                 dragging_clip.set(Some(TimelineClipDrag {
+                                                    original_track_id: None,
+                                                    target_track_id: None,
+                                                    drop_valid: true,
                                                     clip_id: trim_start_clip_id.clone(),
                                                     element_id: trim_start_element_id.clone(),
                                                     pointer_id: event.data().pointer_id(),
@@ -456,6 +496,9 @@ pub(super) fn TimelineTracks(
                                                     let _ = element.set_pointer_capture(event.data().pointer_id());
                                                 }
                                                 dragging_clip.set(Some(TimelineClipDrag {
+                                                    original_track_id: None,
+                                                    target_track_id: None,
+                                                    drop_valid: true,
                                                     clip_id: trim_end_clip_id.clone(),
                                                     element_id: trim_end_element_id.clone(),
                                                     pointer_id: event.data().pointer_id(),

@@ -320,6 +320,8 @@ body:has(.editor-window) .app-window-actions button.close:hover { color: #e5484d
 :root[data-theme="dark"] .settings-menu .settings-menu-button:hover { background: rgba(255,255,255,.11); border-color: rgba(127,159,255,.25); }
 :root[data-theme="dark"] .settings-menu .settings-menu-button:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
 @media (prefers-reduced-motion: reduce) { .settings-menu .settings-menu-button { transition: none; } }
+.settings-page .settings-menu-button,
+:root[data-theme="dark"] .settings-page .settings-menu-button { border:0; box-shadow:none; }
 .settings-category { display: flex; flex-direction: column; gap: 12px; }
 .settings-category[hidden] { display: none !important; }
 .settings-advanced > summary { padding: 14px 16px; color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer; }

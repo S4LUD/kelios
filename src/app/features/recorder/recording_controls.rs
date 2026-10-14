@@ -37,6 +37,7 @@ pub(super) fn RecordingControls() -> Element {
         Stylesheets {}
         div { class: "floating-recording-shell",
             div { class: "floating-recording-pill", "data-tauri-drag-region": true,
+                onclick: move |_| close_toolbar_menu(menu_open),
                 onpointerenter: move |_| async move { set_cursor_suppressed(true).await; },
                 onpointerleave: move |_| async move { set_cursor_suppressed(false).await; },
                 div { class: "floating-recording-status", "data-tauri-drag-region": true, onmousedown: move |_| begin_controls_drag(menu_open), span { class: if current.paused { "recording-dot paused" } else { "recording-dot" } } span { class: "recording-time", "{fmt_duration(current.elapsed_ms)}" } }
@@ -111,40 +112,36 @@ pub(super) fn CameraControlsMenu() -> Element {
     rsx! {
         Stylesheets {}
         div { class: "floating-recording-menu-shell",
-            div { class: "floating-recording-menu floating-selection-menu floating-camera-menu",
-                span { class: "floating-menu-title", "Camera source" }
+            div { class: "floating-recording-menu dropdown-menu floating-camera-menu",
+                span { class: "dropdown-title", "Camera source" }
                 div { class: "floating-source-list",
-                    button {
-                        class: if current.camera_device.is_empty() { "floating-source active" } else { "floating-source" },
+                    ToolbarMenuOption {
+                        label: "System default", selected: current.camera_device.is_empty(),
                         disabled: busy() || !current.recording,
                         onclick: move |_| set_camera_source(None, busy),
-                        "System default"
                     }
                     for device in devices.read().iter() {
-                        button {
-                            class: if current.camera_device.eq_ignore_ascii_case(&device.id) { "floating-source active" } else { "floating-source" },
-                            title: "{device.name}",
+                        ToolbarMenuOption {
+                            label: device.name.clone(), selected: current.camera_device.eq_ignore_ascii_case(&device.id),
                             disabled: busy() || !current.recording,
                             onclick: {
                                 let id = device.id.clone();
                                 move |_| set_camera_source(Some(id.clone()), busy)
                             },
-                            "{device.name}"
                         }
                     }
                 }
-                span { class: "floating-menu-title floating-menu-section-title", "Camera background" }
+                span { class: "dropdown-title floating-menu-section-title", "Camera background" }
                 div { class: "floating-source-list",
                     for (kind, label) in [("blur", "Blur"), ("color", "Color"), ("image", "Image")] {
-                        button {
-                            class: if current.camera_background == kind { "floating-source active" } else { "floating-source" },
+                        ToolbarMenuOption {
+                            label, selected: current.camera_background == kind,
                             disabled: busy() || !current.recording,
                             onclick: {
                                 let selected = current.camera_background.clone();
                                 let color = selected_color();
                                 move |_| set_camera_background_runtime(kind, selected.clone(), color.clone(), busy)
                             },
-                            "{label}"
                         }
                     }
                 }
@@ -160,12 +157,11 @@ pub(super) fn CameraControlsMenu() -> Element {
                         }
                     }
                 }
-                span { class: "floating-menu-title floating-menu-section-title", "Camera orientation" }
-                button {
-                    class: if current.camera_mirror { "floating-source active" } else { "floating-source" },
+                span { class: "dropdown-title floating-menu-section-title", "Camera orientation" }
+                ToolbarMenuOption {
+                    label: "Mirror camera", selected: current.camera_mirror,
                     disabled: busy() || !current.recording,
                     onclick: move |_| set_camera_mirror_runtime(!current.camera_mirror, busy),
-                    if current.camera_mirror { "Mirrored" } else { "Mirror camera" }
                 }
             }
         }
@@ -187,12 +183,12 @@ pub(super) fn MicrophoneControlsMenu() -> Element {
     rsx! {
         Stylesheets {}
         div { class: "floating-recording-menu-shell",
-            div { class: "floating-recording-menu floating-selection-menu",
-                span { class: "floating-menu-title", "Microphone" }
+            div { class: "floating-recording-menu dropdown-menu",
+                span { class: "dropdown-title", "Microphone source" }
                 div { class: "floating-source-list",
-                    button { class: if current.mic_device.is_empty() { "floating-source active" } else { "floating-source" }, disabled: busy() || !current.recording, onclick: move |_| set_microphone_source(None, busy), "System default" }
+                    ToolbarMenuOption { label: "System default", selected: current.mic_device.is_empty(), disabled: busy() || !current.recording, onclick: move |_| set_microphone_source(None, busy) }
                     for device in devices.read().iter() {
-                        button { class: if current.mic_device == device.id { "floating-source active" } else { "floating-source" }, title: "{device.name}", disabled: busy() || !current.recording, onclick: { let id = device.id.clone(); move |_| set_microphone_source(Some(id.clone()), busy) }, "{device.name}" }
+                        ToolbarMenuOption { label: device.name.clone(), selected: current.mic_device == device.id, disabled: busy() || !current.recording, onclick: { let id = device.id.clone(); move |_| set_microphone_source(Some(id.clone()), busy) } }
                     }
                 }
             }
@@ -240,13 +236,31 @@ fn IconControl(
 }
 
 #[component]
+fn ToolbarMenuOption(label: String, selected: bool, disabled: bool, onclick: EventHandler<MouseEvent>) -> Element {
+    rsx! {
+        button { class: "dropdown-option", title: "{label}", r#type: "button", aria_pressed: selected,
+            disabled, onclick: move |event| onclick.call(event),
+            span { "{label}" }
+            DropdownCheck { selected }
+        }
+    }
+}
+
+#[component]
 fn MenuChevron(
     label: String,
     active: bool,
     disabled: bool,
     onclick: EventHandler<MouseEvent>,
 ) -> Element {
-    rsx! { button { class: if active { "floating-menu-chevron active" } else { "floating-menu-chevron" }, title: "{label}", aria_label: "{label}", disabled, onclick: move |event| onclick.call(event), ChevronUp { size: 13, stroke_width: 2 } } }
+    rsx! { button { class: if active { "floating-menu-chevron active" } else { "floating-menu-chevron" }, title: "{label}", aria_label: "{label}", aria_expanded: active, r#type: "button", disabled, onclick: move |event: MouseEvent| { event.stop_propagation(); onclick.call(event); }, ChevronUp { size: 13, stroke_width: 2 } } }
+}
+
+async fn close_toolbar_menu(mut menu_open: Signal<String>) {
+    if menu_open.read().is_empty() { return; }
+    menu_open.set(String::new());
+    let args = serde_wasm_bindgen::to_value(&RecordingMenuArgs { menu: None, anchor_x: None }).unwrap();
+    let _ = invoke("set_recording_controls_menu", args).await;
 }
 
 async fn run_simple(command: &'static str, mut busy: Signal<bool>) {

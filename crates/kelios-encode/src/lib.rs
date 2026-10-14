@@ -55,13 +55,7 @@ pub use pipeline::spawn_encoder;
 /// Rasterizes a trusted SVG into a portable PNG for project-owned editor
 /// elements. Export and WebView preview then consume the exact same pixels.
 pub fn render_svg_asset(svg: &[u8], destination: &Path) -> Result<()> {
-    static FONTS: std::sync::OnceLock<std::sync::Arc<resvg::usvg::fontdb::Database>> =
-        std::sync::OnceLock::new();
-    let fonts = FONTS.get_or_init(|| {
-        let mut database = resvg::usvg::fontdb::Database::new();
-        database.load_system_fonts();
-        std::sync::Arc::new(database)
-    });
+    let fonts = system_element_fonts();
     let mut options = resvg::usvg::Options::default();
     options.fontdb = fonts.clone();
     let tree =
@@ -80,6 +74,65 @@ pub fn render_svg_asset(svg: &[u8], destination: &Path) -> Result<()> {
     pixmap
         .save_png(destination)
         .with_context(|| format!("could not render {}", destination.display()))
+}
+
+fn system_element_fonts() -> &'static std::sync::Arc<resvg::usvg::fontdb::Database> {
+    static FONTS: std::sync::OnceLock<std::sync::Arc<resvg::usvg::fontdb::Database>> =
+        std::sync::OnceLock::new();
+    FONTS.get_or_init(|| {
+        let mut database = resvg::usvg::fontdb::Database::new();
+        database.load_system_fonts();
+        std::sync::Arc::new(database)
+    })
+}
+
+pub fn system_font_families() -> Vec<String> {
+    let mut names = system_element_fonts().faces().flat_map(|face| face.families.iter().map(|(name, _)| name.clone()))
+        .filter(|name| !name.is_empty() && name.len() <= 128 && !name.chars().any(char::is_control)).collect::<Vec<_>>();
+    names.sort_by_key(|name| name.to_lowercase());
+    names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    names
+}
+
+/// Measure glyph outlines using the same font resolver as final rendering.
+/// Callers can fit text without assuming every font has Arial's proportions.
+pub fn svg_text_width(svg: &[u8]) -> Result<f64> {
+    let mut options = resvg::usvg::Options::default();
+    options.fontdb = system_element_fonts().clone();
+    let tree = resvg::usvg::Tree::from_data(svg, &options).context("could not measure element text")?;
+    Ok(f64::from(tree.root().abs_bounding_box().width()))
+}
+
+/// Freeze font glyphs into vector paths, keeping editable source in the manifest.
+/// The resulting SVG is independent of fonts installed on another machine.
+pub fn outline_element_svg(svg: &[u8]) -> Result<(String, [u16; 4])> {
+    let mut options = resvg::usvg::Options::default();
+    options.fontdb = system_element_fonts().clone();
+    let tree = resvg::usvg::Tree::from_data(svg, &options).context("could not outline element")?;
+    let rect = tree.root().abs_stroke_bounding_box();
+    let size = tree.size();
+    let left = (rect.left() / size.width() * 10_000.0).floor().clamp(0.0, 9999.0) as u16;
+    let top = (rect.top() / size.height() * 10_000.0).floor().clamp(0.0, 9999.0) as u16;
+    let right = (rect.right() / size.width() * 10_000.0).ceil().clamp(f32::from(left)+1.0, 10_000.0) as u16;
+    let bottom = (rect.bottom() / size.height() * 10_000.0).ceil().clamp(f32::from(top)+1.0, 10_000.0) as u16;
+    Ok((tree.to_string(&resvg::usvg::WriteOptions::default()), [left, top, right-left, bottom-top]))
+}
+
+/// Output-size rasterization; no fixed 1024px cap for vector editor elements.
+pub fn render_svg_asset_at_width(svg: &[u8], destination: &Path, width: u32) -> Result<()> {
+    let options = resvg::usvg::Options::default();
+    let tree = resvg::usvg::Tree::from_data(svg, &options).context("could not parse outlined element")?;
+    let scale = width.max(1) as f32 / tree.size().width();
+    let height = (tree.size().height() * scale).ceil().max(1.0) as u32;
+    let width = width.max(1);
+    let size = resvg::tiny_skia::IntSize::from_wh(width, height).context("invalid vector export dimensions")?;
+    let bytes = (width as usize).checked_mul(height as usize).and_then(|pixels| pixels.checked_mul(4)).context("vector export dimensions overflow")?;
+    let mut pixels = Vec::new();
+    pixels.try_reserve_exact(bytes).context("not enough memory for this vector export size")?;
+    pixels.resize(bytes, 0);
+    let mut pixmap = resvg::tiny_skia::Pixmap::from_vec(pixels, size).context("could not allocate export element image")?;
+    resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+    pixmap.save_png(destination).context("could not write export element image")
 }
 
 #[cfg(test)]

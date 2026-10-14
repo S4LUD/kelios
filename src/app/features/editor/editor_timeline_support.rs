@@ -48,6 +48,23 @@ pub(super) fn timeline_clip_element_id(clip_id: &str) -> String {
     format!("timeline-clip-{safe}")
 }
 
+pub(super) fn element_track_at_pointer(x: f64, y: f64) -> Option<String> {
+    let scroll = editor_timeline_scroll()?;
+    let viewport = scroll.get_bounding_client_rect();
+    if x < viewport.left() || x >= viewport.right() || y < viewport.top() || y >= viewport.bottom() {
+        return None;
+    }
+    let lanes = scroll.query_selector_all(".timeline-lane[data-element-track]").ok()?;
+    for index in 0..lanes.length() {
+        let Some(lane) = lanes.item(index).and_then(|node| node.dyn_into::<web_sys::Element>().ok()) else { continue; };
+        let rect = lane.get_bounding_client_rect();
+        if x >= rect.left() && x < rect.right() && y >= rect.top() && y < rect.bottom() {
+            return lane.get_attribute("data-element-track");
+        }
+    }
+    None
+}
+
 pub(super) fn timeline_drag_positions(
     project: &ProjectManifest,
     drag: Option<&TimelineClipDrag>,
@@ -96,6 +113,7 @@ pub(super) fn timeline_drag_positions(
 
 pub(super) fn finish_timeline_clip_drag(
     mut dragging: Signal<Option<TimelineClipDrag>>,
+    pointer_id: i32,
     commit: bool,
     session: Signal<Option<EditorSessionInfo>>,
     busy: Signal<bool>,
@@ -106,12 +124,13 @@ pub(super) fn finish_timeline_clip_drag(
     let Some(mut drag) = dragging.read().clone() else {
         return;
     };
-    if drag.committing {
+    if drag.committing || drag.pointer_id != pointer_id {
         return;
     }
-    let changed = drag.proposed_start_ticks != drag.original_start_ticks
+    let changed = drag.target_track_id != drag.original_track_id
+        || drag.proposed_start_ticks != drag.original_start_ticks
         || drag.proposed_duration_ticks != drag.original_duration_ticks;
-    let should_commit = commit && changed;
+    let should_commit = commit && changed && drag.drop_valid;
     if should_commit {
         drag.committing = true;
         dragging.set(Some(drag.clone()));
@@ -130,6 +149,13 @@ pub(super) fn finish_timeline_clip_drag(
     }
     let operation = match drag.kind {
         TimelineClipDragKind::Move => {
+            if let Some(track_id) = drag.target_track_id {
+                submit_editor_drag_edit(EditOperation::MoveElementToTrack {
+                    clip_id: drag.clip_id, track_id,
+                    timeline_start_ticks: drag.proposed_start_ticks,
+                }, dragging, session, busy, error, can_undo, can_redo);
+                return;
+            }
             let delta = i128::from(drag.proposed_start_ticks)
                 - i128::from(drag.original_start_ticks);
             EditOperation::Move {

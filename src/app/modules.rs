@@ -13,6 +13,8 @@ mod camera_settings;
 mod recording_toast;
 #[path = "components/toast.rs"]
 mod toast;
+#[path = "components/app_dialog.rs"]
+mod app_dialog;
 #[path = "components/settings_select.rs"]
 mod settings_select;
 #[path = "components/markdown_reply.rs"]
@@ -159,6 +161,7 @@ use recording_controls::{CameraControlsMenu, MicrophoneControlsMenu, RecordingCo
 use recording_settings::RecordingSettings;
 use recording_toast::RecordingToast;
 use toast::{AppToast, ErrorToast};
+use app_dialog::AppDialog;
 use runtime::{
     Stylesheets, ack_command, apply_theme_preference, complete_startup, next_animation_frame,
     prefers_reduced_motion, set_cursor_suppressed, sleep_ms, stored_theme_preference,

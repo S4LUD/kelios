@@ -23,6 +23,20 @@ pub fn cursor_size_scale(percent: u16) -> f64 {
 pub const TIMELINE_TICKS_PER_SECOND: u32 = 1_000_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ElementDesign {
+    pub kind: String,
+    pub text: Option<String>,
+    pub font_family: String,
+    #[serde(default = "default_element_text_size")]
+    pub text_size_percent: u16,
+    /// Visible artwork bounds as fractions of its vector canvas (0..10_000).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<[u16; 4]>,
+}
+
+pub fn default_element_text_size() -> u16 { 100 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectManifest {
     pub schema_version: u32,
     pub project_id: String,
@@ -30,6 +44,9 @@ pub struct ProjectManifest {
     pub duration_ticks: u64,
     pub frame_rate: FrameRate,
     pub assets: Vec<ProjectAsset>,
+    /// Editable source for rasterized elements, keyed by immutable asset ID.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub element_designs: std::collections::BTreeMap<String, ElementDesign>,
     pub tracks: Vec<ProjectTrack>,
     /// The clean screen asset whose source clock owns recording-time metadata
     /// such as pointer events, Auto-Zoom, annotations, camera, and audio
@@ -562,6 +579,11 @@ pub enum EditOperation {
         clip_id: String,
         delta_ticks: i64,
     },
+    MoveElementToTrack {
+        clip_id: String,
+        track_id: String,
+        timeline_start_ticks: u64,
+    },
     DeleteClip {
         clip_id: String,
     },
@@ -691,6 +713,7 @@ impl ProjectManifest {
                 denominator: 1,
             },
             assets: Vec::new(),
+            element_designs: Default::default(),
             tracks: Vec::new(),
             recording_source_asset_id: None,
             transcripts: Vec::new(),

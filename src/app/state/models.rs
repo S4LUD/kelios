@@ -600,6 +600,8 @@ pub(super) struct EditorCreateElementArgs {
     pub(super) timeline_start_ticks: u64,
     pub(super) text: Option<String>,
     pub(super) clip_id: Option<String>,
+    pub(super) font_family: Option<String>,
+    pub(super) text_size_percent: Option<u16>,
 }
 
 #[derive(Serialize)]
@@ -680,6 +682,9 @@ pub(super) enum TimelineClipDragKind {
 
 #[derive(Clone, PartialEq)]
 pub(super) struct TimelineClipDrag {
+    pub(super) original_track_id: Option<String>,
+    pub(super) target_track_id: Option<String>,
+    pub(super) drop_valid: bool,
     pub(super) clip_id: String,
     pub(super) element_id: String,
     pub(super) pointer_id: i32,

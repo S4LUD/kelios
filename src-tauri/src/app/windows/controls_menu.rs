@@ -70,10 +70,15 @@ fn watch_recording_controls_outside_click(
             close_recording_controls_menu(&app, Some(&label));
             return;
         }
-        let inside = cursor.x >= position.x
-            && cursor.y >= position.y
-            && cursor.x < position.x + size.width as i32
-            && cursor.y < position.y + size.height as i32;
+        // Toolbar clicks are dispatched by its own buttons. Closing here on
+        // mouse-down races the chevron's mouse-up toggle and reopens the menu.
+        let toolbar = app.get_webview_window("recording-controls").and_then(|window| {
+            Some((window.outer_position().ok()?, window.outer_size().ok()?))
+        });
+        let inside = point_inside_controls_surface(cursor.x, cursor.y, position.x, position.y, size.width, size.height)
+            || toolbar.is_some_and(|(position, size)| {
+                point_inside_controls_surface(cursor.x, cursor.y, position.x, position.y, size.width, size.height)
+            });
         if !inside {
             close_recording_controls_menu(&app, Some(&label));
             return;
@@ -81,6 +86,29 @@ fn watch_recording_controls_outside_click(
         while pressed() {
             std::thread::sleep(std::time::Duration::from_millis(8));
         }
+    }
+}
+
+fn point_inside_controls_surface(x: i32, y: i32, left: i32, top: i32, width: u32, height: u32) -> bool {
+    let (x, y, left, top) = (i64::from(x), i64::from(y), i64::from(left), i64::from(top));
+    x >= left && y >= top && x < left + i64::from(width) && y < top + i64::from(height)
+}
+
+#[cfg(test)]
+mod controls_menu_click_tests {
+    use super::point_inside_controls_surface;
+
+    #[test]
+    fn toolbar_and_popup_clicks_are_inside_but_desktop_clicks_are_outside() {
+        let inside = |x, y| point_inside_controls_surface(x, y, 100, 100, 216, 200)
+            || point_inside_controls_surface(x, y, 80, 306, 340, 50);
+        assert!(inside(120, 320), "Chevron press belongs to toolbar, not outside dismissal");
+        assert!(inside(120, 150));
+        assert!(!inside(120, 303));
+        assert!(!inside(500, 320));
+        assert!(!inside(420, 320));
+        assert!(point_inside_controls_surface(-900, -100, -1000, -200, 216, 200));
+        assert!(point_inside_controls_surface(i32::MAX, 0, i32::MAX - 1, 0, 216, 200));
     }
 }
 

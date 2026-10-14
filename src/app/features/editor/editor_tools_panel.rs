@@ -1,4 +1,5 @@
 use super::*;
+use lucide_dioxus::ChevronRight;
 
 const EDITOR_TOOL_TABS: [(&str, &str); 7] = [
     ("media", "Media"),
@@ -97,24 +98,38 @@ pub(super) fn EditorToolsPanel(
 
     rsx! {
         aside { class: "editor-tools-panel", aria_label: "Editor library",
-            creator_tools::CreatorTools {session,can_undo,can_redo,playing,playhead_seconds}
-            nav { class: "editor-tools-tabs", aria_label: "Editor tools",
+            if active_tool().is_empty() {
+            div { class: "editor-tools-heading",
+                strong { "Tools" }
+                creator_tools::CreatorTools {session,can_undo,can_redo,playing,playhead_seconds}
+                button { class:"editor-panel-collapse", r#type:"button", title:"Close editor tools", aria_label:"Close editor tools panel",
+                    onclick:move |_|on_collapse.call(()), PanelLeftClose {size:17,stroke_width:2}
+                }
+            }
+            nav { class: "settings-menu editor-tools-menu", aria_label: "Editor tools",
                 for (value, label) in EDITOR_TOOL_TABS {
                     button {
-                        class: if active_tool() == value { "active" } else { "" },
-                        aria_pressed: active_tool() == value,
+                        class: "settings-menu-button",
+                        r#type: "button",
                         title: "{label}",
                         onclick: move |_| {
-                            if active_tool() == value { on_collapse.call(()); }
-                            else { active_tool.set(String::from(value)); }
+                            active_tool.set(String::from(value));
                         },
                         {tool_icon(value)}
                         span { "{label}" }
+                        ChevronRight { size: 16, stroke_width: 2 }
                     }
                 }
             }
+            } else {
             section { class: "editor-tools-content", aria_live: "polite",
                 header {
+                    button {
+                        class: "app-back-button", r#type: "button",
+                        title: "Back to tools", aria_label: "Back to tools",
+                        onclick: move |_| active_tool.set(String::new()),
+                        ArrowLeft { size: 18, stroke_width: 2 }
+                    }
                     h2 { "{active_label}" }
                     button {
                         class: "editor-panel-collapse",
@@ -189,8 +204,10 @@ pub(super) fn EditorToolsPanel(
                                 }
                                 label { class: "editor-canvas-setting",
                                     span { "Background" }
+                                    span { class: "editor-canvas-color-control",
                                     input {
                                         r#type: "color",
+                                        aria_label: "Canvas background color",
                                         value: "#{canvas.background_rgb:06X}",
                                         onchange: move |event| {
                                             if let Ok(rgb) = u32::from_str_radix(event.value().trim_start_matches('#'), 16) {
@@ -200,6 +217,8 @@ pub(super) fn EditorToolsPanel(
                                                 );
                                             }
                                         }
+                                    }
+                                    span { class: "editor-canvas-color-value", "#{canvas.background_rgb:06X}" }
                                     }
                                 }
                                 label { class: "editor-canvas-setting",
@@ -362,6 +381,7 @@ pub(super) fn EditorToolsPanel(
                 }
                 }
             }
+            }
         }
     }
 }
@@ -376,6 +396,19 @@ fn EditorElementsPanel(
     playhead_seconds: Signal<f64>,
     selected_clip: Signal<String>,
 ) -> Element {
+    let fonts = use_signal(Vec::<String>::new);
+    let mut font_family = use_signal(|| String::from("Arial"));
+    use_future(move || async move {
+        let mut fonts = fonts;
+        let mut error = error;
+        match automatic_captions::caption_call::<Vec<String>>("list_editor_fonts", serde_json::json!({})).await {
+            Ok(list) => {
+                if !list.contains(&font_family()) { if let Some(first) = list.first() { font_family.set(first.clone()); } }
+                fonts.set(list);
+            }
+            Err(message) => error.set(message),
+        }
+    });
     let mut new_text = use_signal(String::new);
     let import_busy = use_signal(|| false);
     let create_busy = use_signal(|| false);
@@ -389,8 +422,8 @@ fn EditorElementsPanel(
             .project
             .tracks
             .iter()
-            .find(|track| track.kind == TrackKind::Stickers)
-            .and_then(|track| track.clips.iter().find(|clip| clip.id == selected_clip()))
+            .filter(|track| track.kind == TrackKind::Stickers)
+            .flat_map(|track| &track.clips).find(|clip| clip.id == selected_clip())
             .cloned()
     });
     let image_assets = session
@@ -444,23 +477,32 @@ fn EditorElementsPanel(
                     "Import image"
                 }
             }
-            p { class: "editor-library-section-label", "Text" }
+            div { class: "editor-text-create-heading",
+                strong { "Add text" }
+                p { class: "editor-panel-hint", "Add a title or label, then drag it in the preview." }
+            }
             div { class: "editor-text-element-create",
                 input {
                     r#type: "text",
                     maxlength: "80",
                     aria_label: "Text overlay",
-                    placeholder: "Title or label…",
+                    placeholder: "e.g. Welcome to my video",
                     value: "{new_text}",
                     oninput: move |event| new_text.set(event.value()),
                 }
+                label { "Font",
+                    SettingsSelect { aria_label:"Text font", selected:font_family, disabled:fonts.read().is_empty() || create_busy(),
+                        options:fonts.read().iter().map(|font|(font.clone(),font.clone())).collect::<Vec<_>>()
+                    }
+                }
                 button {
                     class: "app-primary-action",
-                    disabled: create_busy() || new_text().trim().is_empty(),
+                    disabled: create_busy() || fonts.read().is_empty() || new_text().trim().is_empty(),
                     onclick: move |_| submit_editor_element_create(
-                        String::from("text"), playhead_ticks(), Some(new_text()), None,
+                        String::from("text"), playhead_ticks(), Some(new_text()), None, Some(font_family()), None,
                         session, create_busy, error, can_undo, can_redo,
                     ),
+                    Plus { size: 16, stroke_width: 2 }
                     "Add text"
                 }
             }
@@ -469,7 +511,7 @@ fn EditorElementsPanel(
                 for (kind, label) in [("rectangle", "Rectangle"), ("circle", "Circle"), ("arrow", "Arrow"), ("star", "Star"), ("callout", "Callout")] {
                     button {
                         disabled: create_busy(),
-                        onclick: move |_| submit_editor_element_create(String::from(kind), playhead_ticks(), None, None, session, create_busy, error, can_undo, can_redo),
+                        onclick: move |_| submit_editor_element_create(String::from(kind), playhead_ticks(), None, None, None, None, session, create_busy, error, can_undo, can_redo),
                         span { class: "editor-element-glyph editor-element-glyph-{kind}" }
                         "{label}"
                     }
@@ -506,10 +548,12 @@ fn EditorElementsPanel(
                         .and_then(|asset| asset.display_name.as_deref())
                         .and_then(|name| name.strip_prefix("Text: "))
                         .map(str::to_owned));
+                    let design = session.read().as_ref().and_then(|active| active.project.element_designs.get(&clip.asset_id).cloned());
                     rsx! { ElementControls {
                         key: "{clip.id}",
                         clip,
                         selected_text,
+                        design, fonts,
                         session, busy, error, can_undo, can_redo
                     } }
                 }
@@ -524,45 +568,88 @@ fn EditorElementsPanel(
 fn ElementControls(
     clip: TimelineClip,
     selected_text: Option<String>,
+    design: Option<kelios_project::ElementDesign>,
+    fonts: Signal<Vec<String>>,
     session: Signal<Option<EditorSessionInfo>>,
     busy: Signal<bool>,
     error: Signal<String>,
     can_undo: Signal<bool>,
     can_redo: Signal<bool>,
 ) -> Element {
-    let initial_text = selected_text.clone().unwrap_or_default();
+    let mut error = error;
+    let initial_text = design.as_ref().and_then(|design| design.text.clone()).or(selected_text.clone()).unwrap_or_default();
+    let initial_font = design.as_ref().map(|design| design.font_family.clone()).unwrap_or_else(|| "Arial".into());
+    let initial_text_size = design.as_ref().map_or(100, |design| design.text_size_percent).to_string();
+    let mut text_size = use_signal(move || initial_text_size);
+    let mut font_family = use_signal(move || initial_font);
+    let element_kind = design.as_ref().map(|design| design.kind.clone()).unwrap_or_else(|| "text".into());
     let text_busy = use_signal(|| false);
     let mut text_draft = use_signal(move || initial_text);
+    let editable_text = selected_text.is_some() || design.is_some();
+    use_effect(use_reactive!(|(design, selected_text)| {
+        text_draft.set(design.as_ref().and_then(|design| design.text.clone()).or(selected_text.clone()).unwrap_or_default());
+        font_family.set(design.as_ref().map(|design| design.font_family.clone()).unwrap_or_else(|| "Arial".into()));
+        text_size.set(design.as_ref().map_or(100, |design| design.text_size_percent).to_string());
+    }));
     let visual = clip.visual;
     let clip_duration = clip.duration_ticks;
     rsx! { section { class: "editor-element-controls",
         h3 { "Selected element" }
-        if selected_text.is_some() {
+        if editable_text {
             div { class: "editor-text-element-edit",
+                label { if element_kind == "text" { "Text" } else { "Text inside shape (optional)" } }
                 input {
                     r#type: "text",
                     maxlength: "80",
                     aria_label: "Edit text overlay",
+                    id: format!("editor-element-text-{}",clip.id),
                     value: "{text_draft}",
                     oninput: move |event| text_draft.set(event.value()),
                 }
+                label { "Font",
+                    SettingsSelect {aria_label:"Element font",selected:font_family,disabled:text_busy() || fonts.read().is_empty(),
+                        unavailable_label:format!("{} (not installed)",font_family()),
+                        options:fonts.read().iter().map(|font|(font.clone(),font.clone())).collect::<Vec<_>>()
+                    }
+                }
+                if element_kind != "text" {
+                    label { "Text size (%)",
+                        input {r#type:"number",min:"1",step:"5",aria_label:"Shape text size percent",value:"{text_size}",oninput:move |event|text_size.set(event.value())}
+                    }
+                    p {class:"editor-panel-hint","Changes text only; the shape size stays unchanged."}
+                }
                 button {
-                    disabled: text_busy() || text_draft().trim().is_empty(),
+                    class:"app-primary-action",
+                    disabled: text_busy() || (element_kind == "text" && text_draft().trim().is_empty()) || text_size().parse::<u16>().ok().is_none_or(|size|size==0),
                     onclick: {
                         let clip_id = clip.id.clone();
+                        let kind = element_kind.clone();
                         move |_| submit_editor_element_create(
-                            String::from("text"), 0, Some(text_draft()), Some(clip_id.clone()),
+                            kind.clone(), 0, Some(text_draft()), Some(clip_id.clone()), Some(font_family()), text_size().parse::<u16>().ok(),
                             session, text_busy, error, can_undo, can_redo,
                         )
                     },
-                    "Update text"
+                    "Apply text and font"
                 }
+            }
+        }
+        label {class:"editor-element-size-input",
+            span {"Size (%)"}
+            input {r#type:"number",min:"0.1",step:"1",aria_label:"Element size percent",value:format!("{:.1}",f64::from(visual.scale_milli)/10.0),
+                onchange:{let clip_id=clip.id.clone();move |event|{
+                    match event.value().parse::<f64>() {
+                        Ok(size) if size.is_finite() && size>=0.1 && size*10.0<=f64::from(u16::MAX)=>{
+                            let mut next=visual;next.scale_milli=(size*10.0).round() as u16;
+                            submit_element_visual_edit(clip_id.clone(),clip_duration,visual,next,EditorElementSignals{session,busy,error,can_undo,can_redo});
+                        }
+                        _=>error.set("Enter a positive size within the project’s numeric range (up to 6553.5%).".into()),
+                    }
+                }}
             }
         }
         for (label, property, value, min, max, step) in [
             ("Horizontal", "x", visual.position_x_milli, -1000, 1000, 10),
             ("Vertical", "y", visual.position_y_milli, -1000, 1000, 10),
-            ("Scale", "scale", i32::from(visual.scale_milli), 100, 3000, 10),
             ("Rotation", "rotation", visual.rotation_milli_degrees / 1000, -180, 180, 1),
             ("Opacity", "opacity", i32::from(visual.opacity_milli), 0, 1000, 10),
         ] {
@@ -881,7 +968,7 @@ fn TranscriptEditorPanel(
                     small { "Corrections keep timing. Deletions remove linked media." }
                 }
                 button {
-                    class: "app-primary-action editor-panel-primary-action",
+                    class: "editor-transcript-import",
                     disabled: import_busy(),
                     onclick: move |_| submit_editor_transcript_import(
                         session, import_busy, error, can_undo, can_redo,
@@ -919,6 +1006,7 @@ fn TranscriptEditorPanel(
                 }
                 div { class: "editor-manual-caption-actions",
                     button {
+                        class: "editor-caption-playhead",
                         title: "Start caption at playhead",
                         onclick: move |_| {
                             let duration = session.read().as_ref().map(|active| active.project.duration_seconds()).unwrap_or(0.0);

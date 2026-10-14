@@ -28,6 +28,22 @@
     overflow-y:auto;
     scrollbar-width:thin;
 }
+.floating-recording-menu.dropdown-menu {
+    color:var(--text);
+    background:var(--dropdown-glass-surface);
+    border:1px solid var(--dropdown-border);
+    padding:6px;
+    gap:2px;
+    border-radius:14px;
+    box-shadow:none;
+    max-height:320px;
+}
+.floating-recording-menu.dropdown-menu .floating-menu-section-title {
+    margin-top:4px;
+    padding-top:8px;
+    border-top:1px solid var(--dropdown-border);
+}
+.floating-recording-menu.dropdown-menu .floating-source-list { gap:2px; scrollbar-width:thin; }
 .dropdown-menu .dropdown-title {
     display:block;
     margin:0;

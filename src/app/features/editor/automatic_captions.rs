@@ -164,18 +164,16 @@ pub(super) fn AutomaticCaptions(
         })
         .unwrap_or_default();
     rsx! {
-        button {class:"editor-secondary-action",onclick:move |_|{
+        button {class:"editor-caption-generate",onclick:move |_|{
             if !pro_ui().access().ai_editing{request_pro("Automatic captions require Pro.");return;}
             if track().is_empty(){if let Some((id,_))=tracks.first(){track.set(id.clone());}}
             approved.set(false);error.set(String::new());open.set(true);
-        },"Generate captions · Pro"}
-        dialog {id:"automatic-captions-dialog",class:"creator-dialog",oncancel:move |event|{event.prevent_default();if !applying(){close.call(());}},
-            header {h2 {"Automatic captions"}button {class:"creator-dialog-close",disabled:applying(),aria_label:"Close",onclick:move |_|close.call(()),"×"}}
-            div {class:"creator-dialog-body",
+        },Captions {size:16,stroke_width:2} span {"Generate captions"} span {class:"editor-pro-badge","Pro"}}
+        AppDialog {id:"automatic-captions-dialog",title:"Automatic captions",close_disabled:applying(),on_close:close,
+            div {class:"app-dialog-body",
                 if status().state!="ready" {
-                    label {"Audio track",select {disabled:busy(),value:"{track}",onchange:move|e|track.set(e.value()),
-                        option {value:"",disabled:true,"Choose audio"}
-                        for (id,name) in session.read().as_ref().map(|s|s.project.tracks.iter().filter(|t|matches!(t.kind,TrackKind::Microphone|TrackKind::SystemAudio|TrackKind::GeneratedVoice|TrackKind::Audio|TrackKind::SoundEffects)).map(|t|(t.id.clone(),t.name.clone())).collect::<Vec<_>>()).unwrap_or_default(){option {value:"{id}","{name}"}}
+                    label {"Audio track",SettingsSelect {aria_label:"Audio track",disabled:busy(),selected:track,
+                        options:session.read().as_ref().map(|s|s.project.tracks.iter().filter(|t|matches!(t.kind,TrackKind::Microphone|TrackKind::SystemAudio|TrackKind::GeneratedVoice|TrackKind::Audio|TrackKind::SoundEffects)).map(|t|(t.id.clone(),t.name.clone())).collect::<Vec<_>>()).unwrap_or_default()
                     }}
                     label {"Transcription model",input {value:"{model}",disabled:busy(),placeholder:"e.g. whisper-1",oninput:move|e|model.set(e.value())}}
                     p {class:"editor-panel-hint","Uses the provider and key in AI settings. The selected track is uploaded in chunks; provider charges apply. No local transcription engine is installed."}
@@ -192,7 +190,7 @@ pub(super) fn AutomaticCaptions(
                 if !error().is_empty(){p {role:"alert",class:"editor-caption-form-error","{error}"}}
             }
             footer {
-                button {disabled:applying(),onclick:move |_|close.call(()),if busy(){"Cancel generation"}else{"Cancel"}}
+                button {class:"secondary compact",disabled:applying(),onclick:move |_|close.call(()),if busy(){"Cancel generation"}else{"Cancel"}}
                 if status().state=="ready" {
                     button {class:"app-primary-action",disabled:applying(),onclick:move |_|{applying.set(true);error.set(String::new());spawn(async move {
                         let result=caption_call::<EditorEditResult>("apply_editor_captions",serde_json::json!({"requestId":request()})).await;

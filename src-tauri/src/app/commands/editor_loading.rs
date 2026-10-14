@@ -130,7 +130,8 @@ fn read_editor_project(
                 asset.relative_path
             ));
         }
-        if asset.generated {
+        if asset.generated && !manifest.element_designs.contains_key(&asset.id)
+            && canonical_asset.extension().and_then(|extension| extension.to_str()) == Some("png") {
             if let Some(kind) = asset.display_name.as_deref().map(str::to_ascii_lowercase) {
                 if let Some((_, svg)) = editor_element_definition(&kind) {
                     kelios_encode::render_svg_asset(svg.as_bytes(), &canonical_asset).map_err(

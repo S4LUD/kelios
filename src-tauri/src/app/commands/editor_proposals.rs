@@ -501,6 +501,7 @@ fn compile_editor_steps(
                     | EditOperation::TrimEnd { clip_id, .. }
                     | EditOperation::Split { clip_id, .. }
                     | EditOperation::Move { clip_id, .. }
+                    | EditOperation::MoveElementToTrack { clip_id, .. }
                     | EditOperation::DeleteClip { clip_id }
                     | EditOperation::SetCrop { clip_id, .. }
                     | EditOperation::SetVisual { clip_id, .. }

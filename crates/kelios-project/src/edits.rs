@@ -1,6 +1,23 @@
 use super::*;
 
 impl ProjectManifest {
+    /// A half-open interval may touch another clip, but never overlap it.
+    /// Shared by drop feedback and the authoritative transactional edit.
+    pub fn validate_element_track_move(&self, clip_id: &str, track_id: &str, start: u64) -> Result<(), ProjectEditError> {
+        let (source, index) = self.clip_position(clip_id)?;
+        let target = self.tracks.iter().find(|track| track.id == track_id)
+            .ok_or(ProjectEditError::TrackNotFound)?;
+        if self.tracks[source].kind != TrackKind::Stickers || target.kind != TrackKind::Stickers {
+            return Err(ProjectEditError::ElementTrackRequired);
+        }
+        let clip = &self.tracks[source].clips[index];
+        let end = start.checked_add(clip.duration_ticks).ok_or(ProjectEditError::ArithmeticOverflow)?;
+        if end > self.duration_ticks { return Err(ProjectEditError::EditOutsideBounds); }
+        if target.clips.iter().any(|other| other.id != clip_id && start < other.timeline_start_ticks.saturating_add(other.duration_ticks) && other.timeline_start_ticks < end) {
+            return Err(ProjectEditError::ElementTrackOccupied);
+        }
+        Ok(())
+    }
     /// Applies an ordered group as one all-or-nothing in-memory transaction.
     /// Native callers must bound input and persist/publish only the final result.
     pub fn apply_edits(&mut self, operations: &[EditOperation]) -> Result<(), ProjectEditError> {
@@ -24,6 +41,11 @@ impl ProjectManifest {
             edited.sync_recording_sidecars();
         }
         edited.normalize_clip_effects();
+        // Element lanes are allocated on demand for overlapping clips. Retire
+        // them when empty; keep capture and audio tracks (and source assets).
+        edited.tracks.retain(|track| {
+            track.kind != TrackKind::Stickers || !track.clips.is_empty()
+        });
         if changes_extent { edited.refresh_edited_duration()?; }
         edited.validate().map_err(ProjectEditError::InvalidResult)?;
         *self = edited;
@@ -442,6 +464,16 @@ impl ProjectManifest {
                     self.tracks[track_index].clips[clip_index].timeline_start_ticks = target_start;
                 }
             }
+            EditOperation::MoveElementToTrack { clip_id, track_id, timeline_start_ticks } => {
+                self.validate_element_track_move(&clip_id, &track_id, timeline_start_ticks)?;
+                let (source, index) = self.clip_position(&clip_id)?;
+                let mut clip = self.tracks[source].clips.remove(index);
+                clip.timeline_start_ticks = timeline_start_ticks;
+                let target = self.tracks.iter_mut().find(|track| track.id == track_id)
+                    .ok_or(ProjectEditError::TrackNotFound)?;
+                target.clips.push(clip);
+                target.clips.sort_by_key(|clip| clip.timeline_start_ticks);
+            }
             EditOperation::DeleteClip { clip_id } => {
                 let (track_index, clip_index) = self.clip_position(&clip_id)?;
                 let ripple = self.tracks[track_index].kind == TrackKind::Screen;
@@ -592,8 +624,13 @@ impl ProjectManifest {
                     AssetKind::Audio => TrackKind::Audio,
                     _ => return Err(ProjectEditError::AdjustmentNotSupported),
                 };
+                let available_ticks = self.duration_ticks.saturating_sub(timeline_start_ticks);
+                if available_ticks == 0 { return Err(ProjectEditError::EditOutsideBounds); }
+                let duration_ticks = if as_element { asset.duration_ticks.min(available_ticks).min(3 * u64::from(self.timebase.ticks_per_second)).max(1) }
+                    else { asset.duration_ticks.min(available_ticks).max(1) };
+                let end = timeline_start_ticks.saturating_add(duration_ticks);
                 let track_index =
-                    if let Some(index) = self.tracks.iter().position(|track| track.kind == kind) {
+                    if let Some(index) = self.tracks.iter().position(|track| track.kind == kind && (!as_element || (!track.muted && track.clips.iter().all(|clip| end <= clip.timeline_start_ticks || timeline_start_ticks >= clip.timeline_start_ticks.saturating_add(clip.duration_ticks))))) {
                         index
                     } else {
                         self.tracks.push(ProjectTrack {
@@ -606,11 +643,6 @@ impl ProjectManifest {
                         self.tracks.len() - 1
                     };
                 let clip_id = self.unique_clip_id(&format!("clip-{}", asset.id));
-                let available_ticks = self.duration_ticks.saturating_sub(timeline_start_ticks);
-                if available_ticks == 0 {
-                    return Err(ProjectEditError::EditOutsideBounds);
-                }
-                let duration_ticks = asset.duration_ticks.min(available_ticks).max(1);
                 let mut visual = VisualAdjustment::default();
                 if kind == TrackKind::Stickers {
                     visual.scale_milli = 350;
@@ -1367,6 +1399,8 @@ fn subtract_signed(value: u64, delta: i64) -> Result<u64, ProjectEditError> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjectEditError {
+    ElementTrackRequired,
+    ElementTrackOccupied,
     AssetNotFound,
     ClipNotFound,
     TrackNotFound,
@@ -1388,6 +1422,8 @@ pub enum ProjectEditError {
 impl std::fmt::Display for ProjectEditError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::ElementTrackRequired => formatter.write_str("elements can only move between element tracks"),
+            Self::ElementTrackOccupied => formatter.write_str("there is not enough empty space in that element track"),
             Self::AssetNotFound => formatter.write_str("selected media no longer exists"),
             Self::ClipNotFound => formatter.write_str("selected clip no longer exists"),
             Self::TrackNotFound => formatter.write_str("selected track no longer exists"),

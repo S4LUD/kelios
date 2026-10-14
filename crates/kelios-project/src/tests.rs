@@ -1,5 +1,164 @@
 use super::*;
 
+fn element_lane_move_project() -> ProjectManifest {
+    let mut project = ProjectManifest::new("element-lane-move", 12.0, 30);
+    project.add_recording_track(TrackKind::Screen, "screen.mp4");
+    project.assets.push(ProjectAsset {
+        id: "element".into(), kind: AssetKind::Image, display_name: Some("Text".into()),
+        is_element: true, generated: true, relative_path: "text.svg".into(),
+        duration_ticks: project.duration_ticks, waveform: None,
+    });
+    for start in [0, 6_000_000, 0] {
+        project.apply_edit(EditOperation::AddAssetToTimeline {
+            asset_id: "element".into(), timeline_start_ticks: start, as_element: true,
+        }).unwrap();
+    }
+    project
+}
+
+#[test]
+fn element_lane_move_accepts_exact_gap_and_preserves_clip_and_sources() {
+    let mut project = element_lane_move_project();
+    let target = project.tracks[1].id.clone();
+    let mut original = project.tracks[2].clips[0].clone();
+    original.visual.opacity_milli = 700;
+    original.visual.rotation_milli_degrees = 25_000;
+    project.tracks[2].clips[0] = original.clone();
+    let before = project.clone();
+    let operation = EditOperation::MoveElementToTrack {
+        clip_id: original.id.clone(), track_id: target.clone(), timeline_start_ticks: 3_000_000,
+    };
+    let operation: EditOperation = serde_json::from_slice(&serde_json::to_vec(&operation).unwrap()).unwrap();
+    project.apply_edit(operation).unwrap();
+    assert_eq!(project.tracks.len(), 2, "empty source lane is retired");
+    let moved = &project.tracks[1].clips[1];
+    original.timeline_start_ticks = 3_000_000;
+    assert_eq!(moved, &original);
+    assert_eq!(project.assets, before.assets);
+    assert_eq!(project.duration_ticks, before.duration_ticks);
+    assert_eq!(project.tracks[0], before.tracks[0]);
+    assert_eq!(decode_manifest(&encode_manifest(&project).unwrap(), "reopened").unwrap(), project);
+    // The native undo/redo history stores whole manifests, including removed lanes.
+    assert_eq!(before.tracks.len(), 3);
+    before.validate().unwrap();
+}
+
+#[test]
+fn element_lane_move_rejects_overlap_wrong_kind_and_invalid_bounds_transactionally() {
+    let original = element_lane_move_project();
+    let clip_id = original.tracks[2].clips[0].id.clone();
+    let target = original.tracks[1].id.clone();
+    for (track_id, start) in [
+        (target.clone(), 1), (target.clone(), 2_999_999),
+        (target.clone(), 3_000_001), (target.clone(), 10_000_000),
+        (target.clone(), u64::MAX), ("missing".into(), 0),
+        (original.tracks[0].id.clone(), 3_000_000),
+    ] {
+        let mut project = original.clone();
+        assert!(project.apply_edit(EditOperation::MoveElementToTrack {
+            clip_id: clip_id.clone(), track_id, timeline_start_ticks: start,
+        }).is_err());
+        assert_eq!(project, original);
+    }
+    assert!(original.validate_element_track_move("clip-screen", &target, 0).is_err());
+    assert!(original.validate_element_track_move("missing", &target, 0).is_err());
+}
+
+#[test]
+fn element_lane_move_preserves_timing_and_does_not_overlap_itself() {
+    let mut project = element_lane_move_project();
+    let source = project.tracks[2].id.clone();
+    let clip = project.tracks[2].clips[0].clone();
+    project.apply_edit(EditOperation::MoveElementToTrack {
+        clip_id: clip.id.clone(), track_id: source.clone(), timeline_start_ticks: 0,
+    }).unwrap();
+    assert_eq!(project.tracks[2].clips[0], clip);
+    project.apply_edit(EditOperation::MoveElementToTrack {
+        clip_id: clip.id.clone(), track_id: source, timeline_start_ticks: 3_000_000,
+    }).unwrap();
+    let before = project.tracks[2].clips[0].clone();
+    project.apply_edit(EditOperation::MoveElementToTrack {
+        clip_id: clip.id, track_id: project.tracks[1].id.clone(), timeline_start_ticks: before.timeline_start_ticks,
+    }).unwrap();
+    assert_eq!(project.tracks[1].clips[1], before);
+    assert!(project.validate_element_track_move(&before.id, &project.tracks[1].id, 9_000_000).is_ok());
+}
+
+#[test]
+fn deleting_elements_retires_only_empty_element_lanes() {
+    let mut project = ProjectManifest::new("retire-element-lanes", 10.0, 30);
+    project.add_recording_track(TrackKind::Screen, "screen.mp4");
+    project.add_recording_track(TrackKind::Microphone, "mic.wav");
+    project.assets.push(ProjectAsset {
+        id: "text".into(), kind: AssetKind::Image, display_name: None,
+        is_element: true, generated: true, relative_path: "text.svg".into(),
+        duration_ticks: project.duration_ticks, waveform: None,
+    });
+    for start in [0, 0, 4_000_000] {
+        project.apply_edit(EditOperation::AddAssetToTimeline {
+            asset_id: "text".into(), timeline_start_ticks: start, as_element: true,
+        }).unwrap();
+    }
+    let before_delete = project.clone();
+    let element_ids = project.tracks.iter()
+        .filter(|track| track.kind == TrackKind::Stickers)
+        .flat_map(|track| &track.clips).map(|clip| clip.id.clone()).collect::<Vec<_>>();
+    assert_eq!(project.tracks.len(), 4);
+    project.apply_edit(EditOperation::DeleteClip { clip_id: element_ids[0].clone() }).unwrap();
+    assert_eq!(project.tracks.len(), 4, "a lane with another clip must remain");
+    project.apply_edit(EditOperation::DeleteClip { clip_id: element_ids[1].clone() }).unwrap();
+    assert_eq!(project.tracks.len(), 3);
+    project.apply_edit(EditOperation::DeleteClip { clip_id: element_ids[2].clone() }).unwrap();
+    assert_eq!(project.tracks.len(), 2);
+    assert!(project.tracks.iter().all(|track| track.kind != TrackKind::Stickers));
+    assert_eq!(project.assets, before_delete.assets, "source assets remain available to undo");
+    project.apply_edit(EditOperation::DeleteClip { clip_id: "clip-microphone".into() }).unwrap();
+    assert!(project.tracks.iter().any(|track| track.kind == TrackKind::Microphone && track.clips.is_empty()));
+    let mut range_deleted = before_delete.clone();
+    range_deleted.apply_edit(EditOperation::DeleteRange { start_ticks: 0, end_ticks: 7_000_000 }).unwrap();
+    assert!(range_deleted.tracks.iter().all(|track| track.kind != TrackKind::Stickers));
+    // History snapshots still contain their original tracks and clips.
+    assert_eq!(before_delete.tracks.len(), 4);
+    before_delete.validate().unwrap();
+}
+
+#[test]
+fn elements_get_short_duration_and_independent_overlapping_layers() {
+    let mut project=ProjectManifest::new("layers",20.0,30);
+    for id in ["text","shape"] {
+        project.assets.push(ProjectAsset{id:id.into(),kind:AssetKind::Image,display_name:Some(id.into()),is_element:true,generated:true,relative_path:format!("{id}.svg"),duration_ticks:project.duration_ticks,waveform:None});
+        project.apply_edit(EditOperation::AddAssetToTimeline{asset_id:id.into(),timeline_start_ticks:2_000_000,as_element:true}).unwrap();
+    }
+    let layers=project.tracks.iter().filter(|track|track.kind==TrackKind::Stickers).collect::<Vec<_>>();
+    assert_eq!(layers.len(),2);
+    assert!(layers.iter().all(|track|track.clips[0].duration_ticks==3_000_000 && track.clips[0].timeline_start_ticks==2_000_000));
+    project.apply_edit(EditOperation::AddAssetToTimeline{asset_id:"text".into(),timeline_start_ticks:19_000_000,as_element:true}).unwrap();
+    assert!(project.tracks.iter().flat_map(|track|&track.clips).any(|clip|clip.timeline_start_ticks==19_000_000 && clip.duration_ticks==1_000_000));
+    project.tracks[0].clips[0].visual.scale_milli=50_000;
+    project.validate().unwrap();
+}
+
+#[test]
+fn editable_element_design_survives_save_and_rejects_invalid_metadata() {
+    let mut project = ProjectManifest::new("font-and-shape", 3.0, 30);
+    project.assets.push(ProjectAsset {
+        id:"shape-asset".into(), kind:AssetKind::Image, display_name:Some("Rectangle".into()),
+        is_element:true, generated:true, relative_path:"assets/rectangle.png".into(),
+        duration_ticks:project.duration_ticks, waveform:None,
+    });
+    project.element_designs.insert("shape-asset".into(), ElementDesign {
+        kind:"rectangle".into(), text:Some("Hello".into()), font_family:"Arial".into(), text_size_percent:100, bounds:None,
+    });
+    project.validate().unwrap();
+    let decoded: ProjectManifest = serde_json::from_slice(&serde_json::to_vec(&project).unwrap()).unwrap();
+    assert_eq!(decoded.element_designs, project.element_designs);
+    let mut edited = decoded.clone();
+    edited.element_designs.get_mut("shape-asset").unwrap().text = Some("New text".into());
+    assert_eq!(decoded.element_designs["shape-asset"].text.as_deref(), Some("Hello"));
+    edited.element_designs.get_mut("shape-asset").unwrap().text = Some("x".repeat(81));
+    assert!(matches!(edited.validate(), Err(ProjectValidationError::InvalidElementDesign)));
+}
+
 #[test]
 fn ordered_batch_rolls_back_all_changes_if_its_last_operation_fails() {
     let mut project = ProjectManifest::new("batch", 5.0, 30);

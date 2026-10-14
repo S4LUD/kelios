@@ -1,6 +1,21 @@
 use super::ffmpeg::{parse_ffmpeg_dimensions, parse_ffmpeg_duration, parse_ffmpeg_fps};
 
 #[test]
+fn outlined_text_has_tight_bounds_and_rasterizes_above_1024_pixels() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="160"><text x="80" y="100" font-family="Arial" font-size="60" fill="white">Title</text></svg>"#;
+    let (outlined, [x,y,w,h]) = super::outline_element_svg(svg).unwrap();
+    assert!(!outlined.contains("<text"), "Portable vector must contain glyph paths, not a font dependency");
+    assert!(x > 0 && y > 0 && w < 10_000 && h < 10_000);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("vector-at-output-size.png");
+    super::render_svg_asset_at_width(outlined.as_bytes(), &path, 2400).unwrap();
+    let pixels = resvg::tiny_skia::Pixmap::load_png(&path).unwrap();
+    assert_eq!(pixels.width(), 2400);
+    assert_eq!(pixels.height(), 960);
+    assert!(pixels.pixels().iter().any(|pixel| pixel.alpha() > 0));
+}
+
+#[test]
 fn parses_ffmpeg_recording_metadata() {
     let description = "Duration: 01:02:03.50, start: 0.000000, bitrate: 1000 kb/s\n  Stream #0:0: Video: h264, yuv420p, 1920x1080, 59.94 fps, 60 tbr\n  Stream #0:1: Audio: aac, 48000 Hz";
     assert_eq!(parse_ffmpeg_duration(description), Some(3_723.5));

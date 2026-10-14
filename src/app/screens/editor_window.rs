@@ -168,7 +168,7 @@ pub(super) fn EditorWindow(
     let mut can_redo = use_signal(|| false);
     let mut editor_notice = use_signal(|| None::<String>);
     let mut tools_panel_open = use_signal(|| false);
-    let active_tool = use_signal(|| String::from("media"));
+    let mut active_tool = use_signal(String::new);
     let video_adjustment_draft = use_signal(|| None::<kelios_project::VideoAdjustments>);
     let mut ai_panel_open = use_signal(|| false);
     let mut ai_comparison=use_signal(||None::<EditorSessionInfo>);
@@ -452,6 +452,22 @@ pub(super) fn EditorWindow(
                                 read_only: ai_comparison.read().is_some(),
                                 on_clear_selection: move |_| {if ai_comparison.read().is_none(){selected_clip.set(String::new());}},
                                 on_select_clip: move |clip_id| selected_clip.set(clip_id),
+                                on_edit_element: move |clip_id: String| {
+                                    selected_clip.set(clip_id.clone());
+                                    active_tool.set("elements".into());
+                                    tools_panel_open.set(true);
+                                    spawn(async move {
+                                        next_animation_frame().await;
+                                        next_animation_frame().await;
+                                        if let Some(input) = web_sys::window().and_then(|window| window.document())
+                                            .and_then(|document| document.get_element_by_id(&format!("editor-element-text-{clip_id}")))
+                                            .and_then(|element| element.dyn_into::<web_sys::HtmlInputElement>().ok()) {
+                                            input.scroll_into_view_with_bool(false);
+                                            let _ = input.focus();
+                                            input.select();
+                                        }
+                                    });
+                                },
                                 on_edit: move |operation| submit_editor_edit(
                                     operation,
                                     session,
