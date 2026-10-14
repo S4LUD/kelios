@@ -1,5 +1,131 @@
 use super::*;
 
+/// Returns an exact edge alignment within a screen-space tolerance. Bounds
+/// and gap checks are applied before ranking, so an invalid nearby edge never
+/// wins over a valid destination. Frame snapping remains the fallback.
+pub(super) fn magnetic_snap_position(
+    raw: f64, bounds: std::ops::RangeInclusive<u64>, end_offset: Option<u64>,
+    targets: &[u64], tolerance: f64, mut valid: impl FnMut(u64) -> bool,
+) -> Option<(u64,u64)> {
+    if !raw.is_finite() || !tolerance.is_finite() || tolerance < 0.0 {return None;}
+    let mut best=None;
+    let mut distance=f64::INFINITY;
+    for &target in targets {
+        for offset in [Some(0),end_offset].into_iter().flatten() {
+            let Some(position)=target.checked_sub(offset) else {continue;};
+            let delta=(position as f64-raw).abs();
+            if bounds.contains(&position) && delta<=tolerance && delta<distance && valid(position) {
+                distance=delta;
+                best=Some((position,target));
+            }
+        }
+    }
+    best
+}
+
+#[cfg(test)]
+mod magnetic_snap_tests {
+    use super::*;
+
+    #[test]
+    fn moving_snaps_either_edge_without_resizing_the_clip() {
+        assert_eq!(magnetic_snap_position(997.0,0..=3000,Some(500),&[1000],8.0,|_|true),Some((1000,1000)));
+        assert_eq!(magnetic_snap_position(497.0,0..=3000,Some(500),&[1000],8.0,|_|true),Some((500,1000)));
+        assert_eq!(magnetic_snap_position(300.0,0..=3000,Some(500),&[100],8.0,|_|true),None);
+    }
+
+    #[test]
+    fn trimming_aligns_to_exact_audio_edges_instead_of_frame_rounding() {
+        assert_eq!(magnetic_snap_position(9_525_000.0,1..=10_000_000,None,&[9_520_000],80_000.0,|_|true),Some((9_520_000,9_520_000)));
+        assert_eq!(magnetic_snap_position(3.0,0..=500,None,&[0],8.0,|_|true),Some((0,0)));
+        assert_eq!(magnetic_snap_position(499.0,0..=500,None,&[500],8.0,|_|true),Some((500,500)));
+    }
+
+    #[test]
+    fn snapping_respects_bounds_and_skips_collisions() {
+        assert_eq!(magnetic_snap_position(100.0,0..=500,None,&[99,103],8.0,|position|position!=99),Some((103,103)));
+        assert_eq!(magnetic_snap_position(100.0,0..=500,None,&[99,103],8.0,|_|false),None);
+        assert_eq!(magnetic_snap_position(499.0,0..=500,None,&[501],8.0,|_|true),None);
+        assert_eq!(magnetic_snap_position(f64::NAN,0..=500,None,&[0],8.0,|_|true),None);
+        assert_eq!(magnetic_snap_position(0.0,0..=500,None,&[0],f64::INFINITY,|_|true),None);
+    }
+
+    #[test]
+    fn snap_distance_stays_eight_screen_pixels_at_every_zoom() {
+        let duration=10_000.0;
+        assert_eq!(magnetic_snap_position(71.0,0..=10000,None,&[0],8.0*duration/1000.0,|_|true),Some((0,0)));
+        assert_eq!(magnetic_snap_position(71.0,0..=10000,None,&[0],8.0*duration/4000.0,|_|true),None);
+        assert_eq!(magnetic_snap_position(19.0,0..=10000,None,&[0],8.0*duration/4000.0,|_|true),Some((0,0)));
+    }
+
+    #[test]
+    fn equal_distance_targets_have_stable_priority() {
+        assert_eq!(magnetic_snap_position(100.0,0..=500,None,&[98,102],8.0,|_|true),Some((98,98)));
+    }
+}
+
+#[cfg(test)]
+mod clip_drag_threshold_tests {
+    use super::*;
+
+    fn armed_drag() -> TimelineClipDrag {
+        TimelineClipDrag {
+            snap_target:None,
+            audio:false,
+            original_track_id: Some("elements-1".into()), target_track_id: Some("elements-1".into()),
+            drop_valid: true, clip_id: "element".into(), element_id: "timeline-clip-element".into(),
+            pointer_id: 1, pointer_start_x: 100.0, pointer_start_y: 200.0, active: false,
+            kind: TimelineClipDragKind::Move, original_start_ticks: 0, proposed_start_ticks: 0,
+            original_duration_ticks: 1_000_000, proposed_duration_ticks: 1_000_000,
+            ripple: false, committing: false,
+        }
+    }
+
+    #[test]
+    fn click_and_small_jitter_never_activate_or_commit_a_drag() {
+        let mut drag = armed_drag();
+        assert!(!drag.activate_at(100.0, 200.0));
+        assert!(!drag.activate_at(103.0, 201.0));
+        assert!(!drag.activate_at(f64::NAN, 200.0));
+        drag.proposed_start_ticks = 10;
+        assert!(!drag.should_commit(true));
+        let project = ProjectManifest::new("click", 3.0, 30);
+        drag.ripple = true;
+        assert!(timeline_drag_positions(&project, Some(&drag)).is_empty());
+    }
+
+    #[test]
+    fn element_drag_activates_in_both_axes_and_stays_active_until_release() {
+        for point in [(104.0, 200.0), (100.0, 204.0)] {
+            let mut drag = armed_drag();
+            assert!(drag.activate_at(point.0, point.1));
+            assert!(drag.activate_at(100.0, 200.0));
+            assert!(!drag.should_commit(true), "returning to the original state is a no-op");
+            drag.target_track_id = Some("elements-2".into());
+            assert!(drag.should_commit(true));
+            assert!(!drag.should_commit(false));
+            drag.drop_valid = false;
+            assert!(!drag.should_commit(true));
+            drag.drop_valid = true;
+            drag.committing = true;
+            assert!(!drag.should_commit(true));
+        }
+    }
+
+    #[test]
+    fn trim_and_screen_drag_require_horizontal_movement() {
+        for kind in [TimelineClipDragKind::TrimStart, TimelineClipDragKind::TrimEnd, TimelineClipDragKind::Move] {
+            let mut drag = armed_drag();
+            drag.kind = kind;
+            drag.original_track_id = None;
+            drag.target_track_id = None;
+            assert!(!drag.activate_at(100.0, 220.0));
+            assert!(!drag.activate_at(103.0, 220.0));
+            assert!(drag.activate_at(104.0, 220.0));
+        }
+    }
+}
+
 pub(super) fn editor_timeline_pointer_fraction(element_x: f64) -> Option<f64> {
     let width = editor_timeline_ruler()?.client_width() as f64;
     (width > 0.0).then(|| (element_x / width).clamp(0.0, 1.0))
@@ -48,18 +174,18 @@ pub(super) fn timeline_clip_element_id(clip_id: &str) -> String {
     format!("timeline-clip-{safe}")
 }
 
-pub(super) fn element_track_at_pointer(x: f64, y: f64) -> Option<String> {
+pub(super) fn element_track_at_pointer(x: f64, y: f64, audio: bool) -> Option<String> {
     let scroll = editor_timeline_scroll()?;
     let viewport = scroll.get_bounding_client_rect();
     if x < viewport.left() || x >= viewport.right() || y < viewport.top() || y >= viewport.bottom() {
         return None;
     }
-    let lanes = scroll.query_selector_all(".timeline-lane[data-element-track]").ok()?;
+    let lanes = scroll.query_selector_all(if audio {".timeline-lane[data-layer-kind='audio']"}else{".timeline-lane[data-layer-kind='element']"}).ok()?;
     for index in 0..lanes.length() {
         let Some(lane) = lanes.item(index).and_then(|node| node.dyn_into::<web_sys::Element>().ok()) else { continue; };
         let rect = lane.get_bounding_client_rect();
         if x >= rect.left() && x < rect.right() && y >= rect.top() && y < rect.bottom() {
-            return lane.get_attribute("data-element-track");
+            return lane.get_attribute("data-layer-track");
         }
     }
     None
@@ -71,7 +197,7 @@ pub(super) fn timeline_drag_positions(
 ) -> std::collections::HashMap<String, u64> {
     let mut positions = std::collections::HashMap::new();
     let Some(drag) = drag.filter(|drag| {
-        drag.ripple && matches!(drag.kind, TimelineClipDragKind::Move)
+        drag.active && drag.ripple && matches!(drag.kind, TimelineClipDragKind::Move)
     }) else {
         return positions;
     };
@@ -127,10 +253,7 @@ pub(super) fn finish_timeline_clip_drag(
     if drag.committing || drag.pointer_id != pointer_id {
         return;
     }
-    let changed = drag.target_track_id != drag.original_track_id
-        || drag.proposed_start_ticks != drag.original_start_ticks
-        || drag.proposed_duration_ticks != drag.original_duration_ticks;
-    let should_commit = commit && changed && drag.drop_valid;
+    let should_commit = drag.should_commit(commit);
     if should_commit {
         drag.committing = true;
         dragging.set(Some(drag.clone()));
@@ -150,10 +273,9 @@ pub(super) fn finish_timeline_clip_drag(
     let operation = match drag.kind {
         TimelineClipDragKind::Move => {
             if let Some(track_id) = drag.target_track_id {
-                submit_editor_drag_edit(EditOperation::MoveElementToTrack {
-                    clip_id: drag.clip_id, track_id,
-                    timeline_start_ticks: drag.proposed_start_ticks,
-                }, dragging, session, busy, error, can_undo, can_redo);
+                let operation=if drag.audio {EditOperation::MoveAudioToTrack {clip_id:drag.clip_id,track_id,timeline_start_ticks:drag.proposed_start_ticks}}
+                    else {EditOperation::MoveElementToTrack {clip_id:drag.clip_id,track_id,timeline_start_ticks:drag.proposed_start_ticks}};
+                submit_editor_drag_edit(operation, dragging, session, busy, error, can_undo, can_redo);
                 return;
             }
             let delta = i128::from(drag.proposed_start_ticks)

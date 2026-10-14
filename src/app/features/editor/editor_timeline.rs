@@ -1,6 +1,7 @@
 use super::editor_timeline_support::*;
 use super::editor_timeline_tracks::TimelineTracks;
 use super::*;
+use lucide_dioxus::Magnet;
 
 #[component]
 pub(super) fn TimelineView(
@@ -22,6 +23,7 @@ pub(super) fn TimelineView(
     let mut scrubbing = use_signal(|| false);
     let mut resume_after_scrub = use_signal(|| false);
     let dragging_clip = use_signal(|| None::<TimelineClipDrag>);
+    let mut magnetic_snapping = use_signal(|| true);
     let zoom_index = use_signal(|| 0usize);
     let timeline_scroll_left = use_signal(|| 0.0f64);
     let timeline_viewport_width = use_signal(|| 820.0f64);
@@ -103,7 +105,7 @@ pub(super) fn TimelineView(
         .iter()
         .any(|track| track.clips.iter().any(|clip| clip.id == selected_clip));
     let delete_clip_id = selected_clip.clone();
-    let drag_snapshot = dragging_clip.read().clone();
+    let drag_snapshot = dragging_clip.read().clone().filter(|drag| drag.active);
     let drag_positions = timeline_drag_positions(&project, drag_snapshot.as_ref());
     let zoom = TIMELINE_ZOOM_LEVELS[zoom_index().min(TIMELINE_ZOOM_LEVELS.len() - 1)];
     let timeline_width_percent = zoom * 100.0;
@@ -216,6 +218,13 @@ pub(super) fn TimelineView(
                             );
                         },
                         Scissors { size: 17, stroke_width: 2 }
+                    }
+                    button {
+                        class:if magnetic_snapping() {"timeline-tool-button timeline-magnet active"}else{"timeline-tool-button timeline-magnet"},
+                        title:"Magnetic snapping (hold Alt while dragging to bypass)",
+                        aria_label:"Magnetic snapping", aria_pressed:magnetic_snapping(),
+                        onclick:move |_|magnetic_snapping.set(!magnetic_snapping()),
+                        Magnet {size:17,stroke_width:2}
                     }
                     div { class: "timeline-more-wrap",
                         onkeydown:move |event|{if event.key()==Key::Escape {speed_menu_open.set(false);}},
@@ -520,9 +529,13 @@ pub(super) fn TimelineView(
                             class: "timeline-playhead-marker",
                             aria_hidden: "true"
                         }
+                        if magnetic_snapping() && let Some(target)=drag_snapshot.as_ref().and_then(|drag|drag.snap_target) {
+                            span {class:"timeline-snap-guide",style:format!("left:{:.8}%;",target as f64*100.0/duration as f64),aria_hidden:"true"}
+                        }
                     }
                     div { class: "timeline-ruler-add-spacer" }
                     TimelineTracks {
+                        magnetic_snapping,
                         project: project.clone(),
                         asset_paths: asset_paths.clone(),
                         selected_clip: selected_clip.clone(),

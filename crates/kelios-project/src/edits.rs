@@ -1,20 +1,43 @@
 use super::*;
 
 impl ProjectManifest {
+    /// Duration remaining up to the main video end, never an implicit extension.
+    pub fn audio_duration_trimmed_to_video(&self, clip_id: &str) -> Result<u64, ProjectEditError> {
+        let (track, index) = self.clip_position(clip_id)?;
+        let clip = &self.tracks[track].clips[index];
+        if !matches!(self.tracks[track].kind, TrackKind::Audio | TrackKind::SoundEffects | TrackKind::GeneratedVoice)
+            || self.clip_asset_kind(clip_id)? != AssetKind::Audio {
+            return Err(ProjectEditError::AdjustmentNotSupported);
+        }
+        let end = self.tracks.iter().filter(|track|track.kind == TrackKind::Screen)
+            .flat_map(|track| &track.clips)
+            .map(|clip|clip.timeline_start_ticks.saturating_add(clip.duration_ticks)).max()
+            .ok_or(ProjectEditError::EditOutsideBounds)?;
+        if clip.timeline_start_ticks >= end { return Err(ProjectEditError::AudioStartsAfterVideo); }
+        Ok(clip.duration_ticks.min(end - clip.timeline_start_ticks))
+    }
     /// A half-open interval may touch another clip, but never overlap it.
     /// Shared by drop feedback and the authoritative transactional edit.
     pub fn validate_element_track_move(&self, clip_id: &str, track_id: &str, start: u64) -> Result<(), ProjectEditError> {
+        self.validate_independent_track_move(clip_id, track_id, start, TrackKind::Stickers)
+    }
+
+    pub fn validate_audio_track_move(&self, clip_id: &str, track_id: &str, start: u64) -> Result<(), ProjectEditError> {
+        self.validate_independent_track_move(clip_id, track_id, start, TrackKind::Audio)
+    }
+
+    fn validate_independent_track_move(&self, clip_id: &str, track_id: &str, start: u64, kind: TrackKind) -> Result<(), ProjectEditError> {
         let (source, index) = self.clip_position(clip_id)?;
         let target = self.tracks.iter().find(|track| track.id == track_id)
             .ok_or(ProjectEditError::TrackNotFound)?;
-        if self.tracks[source].kind != TrackKind::Stickers || target.kind != TrackKind::Stickers {
-            return Err(ProjectEditError::ElementTrackRequired);
+        if self.tracks[source].kind != kind || target.kind != kind {
+            return Err(if kind == TrackKind::Audio {ProjectEditError::AudioTrackRequired}else{ProjectEditError::ElementTrackRequired});
         }
         let clip = &self.tracks[source].clips[index];
         let end = start.checked_add(clip.duration_ticks).ok_or(ProjectEditError::ArithmeticOverflow)?;
-        if end > self.duration_ticks { return Err(ProjectEditError::EditOutsideBounds); }
+        if kind != TrackKind::Audio && end > self.duration_ticks { return Err(ProjectEditError::EditOutsideBounds); }
         if target.clips.iter().any(|other| other.id != clip_id && start < other.timeline_start_ticks.saturating_add(other.duration_ticks) && other.timeline_start_ticks < end) {
-            return Err(ProjectEditError::ElementTrackOccupied);
+            return Err(if kind == TrackKind::Audio {ProjectEditError::AudioTrackOccupied}else{ProjectEditError::ElementTrackOccupied});
         }
         Ok(())
     }
@@ -33,18 +56,38 @@ impl ProjectManifest {
     /// Applies one non-destructive edit transactionally. The manifest is only
     /// replaced after the complete result passes project validation.
     pub fn apply_edit(&mut self, operation: EditOperation) -> Result<(), ProjectEditError> {
+        let audio_position_edit=match &operation {
+            EditOperation::TrimStart{clip_id,..}|EditOperation::TrimEnd{clip_id,..}|EditOperation::Move{clip_id,..}
+                if self.clip_position(clip_id).is_ok_and(|(track,_)|self.tracks[track].kind==TrackKind::Audio)=>Some(clip_id.clone()),
+            _=>None,
+        };
+        let trim_audio=audio_position_edit.is_some() && matches!(&operation,EditOperation::TrimStart{..}|EditOperation::TrimEnd{..});
         let changes_extent = operation.changes_timeline_extent();
         let sync_recording_sidecars = self.edit_changes_screen_timing(&operation);
         let mut edited = self.clone();
         edited.apply_edit_unchecked(operation)?;
+        if let Some(id)=audio_position_edit {
+            let (track,index)=edited.clip_position(&id)?;
+            let clip=&mut edited.tracks[track].clips[index];
+            if trim_audio {
+                let sum=u128::from(clip.audio.fade_in_ticks)+u128::from(clip.audio.fade_out_ticks);
+                if sum>u128::from(clip.duration_ticks) {
+                    clip.audio.fade_in_ticks=(u128::from(clip.audio.fade_in_ticks)*u128::from(clip.duration_ticks)/sum) as u64;
+                    clip.audio.fade_out_ticks=clip.duration_ticks-clip.audio.fade_in_ticks;
+                }
+            }
+            let start=clip.timeline_start_ticks;
+            let track_id=edited.tracks[track].id.clone();
+            edited.validate_audio_track_move(&id,&track_id,start)?;
+        }
         if sync_recording_sidecars {
             edited.sync_recording_sidecars();
         }
         edited.normalize_clip_effects();
-        // Element lanes are allocated on demand for overlapping clips. Retire
-        // them when empty; keep capture and audio tracks (and source assets).
+        // Independent element/audio lanes are allocated on demand. Retire
+        // empty lanes, but keep capture tracks and all original source assets.
         edited.tracks.retain(|track| {
-            track.kind != TrackKind::Stickers || !track.clips.is_empty()
+            !matches!(track.kind, TrackKind::Stickers | TrackKind::Audio) || !track.clips.is_empty()
         });
         if changes_extent { edited.refresh_edited_duration()?; }
         edited.validate().map_err(ProjectEditError::InvalidResult)?;
@@ -464,6 +507,48 @@ impl ProjectManifest {
                     self.tracks[track_index].clips[clip_index].timeline_start_ticks = target_start;
                 }
             }
+            EditOperation::TrimAudioToVideoEnd { clip_id } => {
+                let duration = self.audio_duration_trimmed_to_video(&clip_id)?;
+                let clip = self.clip_mut(&clip_id)?;
+                clip.source_duration_ticks = Some(clip.source_offset_at(duration));
+                clip.duration_ticks = duration;
+                let total_fades = u128::from(clip.audio.fade_in_ticks) + u128::from(clip.audio.fade_out_ticks);
+                if total_fades > u128::from(duration) {
+                    clip.audio.fade_in_ticks = (u128::from(clip.audio.fade_in_ticks) * u128::from(duration) / total_fades) as u64;
+                    clip.audio.fade_out_ticks = duration - clip.audio.fade_in_ticks;
+                }
+            }
+            EditOperation::DuplicateAudio { clip_id } => {
+                let (source,index)=self.clip_position(&clip_id)?;
+                if self.tracks[source].kind != TrackKind::Audio {return Err(ProjectEditError::AudioTrackRequired);}
+                let mut copy=self.tracks[source].clips[index].clone();
+                copy.id=self.unique_clip_id(&format!("{}-copy",copy.id));
+                self.tracks.push(ProjectTrack {id:self.unique_track_id("audio"),kind:TrackKind::Audio,name:TrackKind::Audio.display_name().into(),muted:self.tracks[source].muted,clips:vec![copy]});
+            }
+            EditOperation::MoveAudioToTrack {clip_id,track_id,timeline_start_ticks} => {
+                self.validate_audio_track_move(&clip_id,&track_id,timeline_start_ticks)?;
+                let (source,index)=self.clip_position(&clip_id)?;
+                let mut clip=self.tracks[source].clips.remove(index);
+                clip.timeline_start_ticks=timeline_start_ticks;
+                let end=timeline_start_ticks.checked_add(clip.duration_ticks).ok_or(ProjectEditError::ArithmeticOverflow)?;
+                self.duration_ticks=self.duration_ticks.max(end);
+                let target=self.tracks.iter_mut().find(|track|track.id==track_id).ok_or(ProjectEditError::TrackNotFound)?;
+                target.clips.push(clip);
+                target.clips.sort_by_key(|clip|clip.timeline_start_ticks);
+            }
+            EditOperation::DuplicateElement { clip_id } => {
+                let (source, index) = self.clip_position(&clip_id)?;
+                if self.tracks[source].kind != TrackKind::Stickers { return Err(ProjectEditError::ElementTrackRequired); }
+                let mut copy = self.tracks[source].clips[index].clone();
+                copy.id = self.unique_clip_id(&format!("{}-copy", copy.id));
+                // A duplicate intentionally overlaps the source, so place it
+                // on its own layer without changing timing or appearance.
+                self.tracks.push(ProjectTrack {
+                    id: self.unique_track_id("stickers"), kind: TrackKind::Stickers,
+                    name: TrackKind::Stickers.display_name().into(),
+                    muted: self.tracks[source].muted, clips: vec![copy],
+                });
+            }
             EditOperation::MoveElementToTrack { clip_id, track_id, timeline_start_ticks } => {
                 self.validate_element_track_move(&clip_id, &track_id, timeline_start_ticks)?;
                 let (source, index) = self.clip_position(&clip_id)?;
@@ -515,6 +600,15 @@ impl ProjectManifest {
                 self.tracks[track_index].clips[clip_index].source_duration_ticks =
                     Some(left_source_duration);
                 self.tracks[track_index].clips[clip_index].transition_out = None;
+                if self.tracks[track_index].kind == TrackKind::Audio {
+                    // Keep fades on the original outer edges, not at the new
+                    // internal cut; short pieces must still validate.
+                    let left=&mut self.tracks[track_index].clips[clip_index];
+                    left.audio.fade_in_ticks=original.audio.fade_in_ticks.min(left_duration);
+                    left.audio.fade_out_ticks=0;
+                    right.audio.fade_in_ticks=0;
+                    right.audio.fade_out_ticks=original.audio.fade_out_ticks.min(right_duration);
+                }
                 self.tracks[track_index].clips.insert(clip_index + 1, right);
             }
             EditOperation::StitchTrack { track_id } => {
@@ -625,12 +719,16 @@ impl ProjectManifest {
                     _ => return Err(ProjectEditError::AdjustmentNotSupported),
                 };
                 let available_ticks = self.duration_ticks.saturating_sub(timeline_start_ticks);
-                if available_ticks == 0 { return Err(ProjectEditError::EditOutsideBounds); }
-                let duration_ticks = if as_element { asset.duration_ticks.min(available_ticks).min(3 * u64::from(self.timebase.ticks_per_second)).max(1) }
+                let imported_audio = asset.kind == AssetKind::Audio && !as_element;
+                if (imported_audio && asset.duration_ticks == 0) || timeline_start_ticks > self.duration_ticks
+                    || (available_ticks == 0 && !imported_audio) { return Err(ProjectEditError::EditOutsideBounds); }
+                let duration_ticks = if imported_audio { asset.duration_ticks }
+                    else if as_element { asset.duration_ticks.min(available_ticks).min(3 * u64::from(self.timebase.ticks_per_second)).max(1) }
                     else { asset.duration_ticks.min(available_ticks).max(1) };
-                let end = timeline_start_ticks.saturating_add(duration_ticks);
+                let end = timeline_start_ticks.checked_add(duration_ticks).ok_or(ProjectEditError::ArithmeticOverflow)?;
+                self.duration_ticks = self.duration_ticks.max(end);
                 let track_index =
-                    if let Some(index) = self.tracks.iter().position(|track| track.kind == kind && (!as_element || (!track.muted && track.clips.iter().all(|clip| end <= clip.timeline_start_ticks || timeline_start_ticks >= clip.timeline_start_ticks.saturating_add(clip.duration_ticks))))) {
+                    if let Some(index) = self.tracks.iter().position(|track| track.kind == kind && (!(as_element || imported_audio) || (!track.muted && track.clips.iter().all(|clip| end <= clip.timeline_start_ticks || timeline_start_ticks >= clip.timeline_start_ticks.saturating_add(clip.duration_ticks))))) {
                         index
                     } else {
                         self.tracks.push(ProjectTrack {
@@ -691,9 +789,9 @@ impl ProjectManifest {
                     .max()
                     .unwrap_or(0);
                 let duration_ticks = asset.duration_ticks;
-                self.duration_ticks = timeline_start_ticks
+                self.duration_ticks = self.duration_ticks.max(timeline_start_ticks
                     .checked_add(duration_ticks)
-                    .ok_or(ProjectEditError::ArithmeticOverflow)?;
+                    .ok_or(ProjectEditError::ArithmeticOverflow)?);
                 let clip_id = self.unique_clip_id(&format!("clip-{}", asset.id));
                 self.tracks[track_index].clips.push(TimelineClip {
                     id: clip_id,
@@ -1399,6 +1497,9 @@ fn subtract_signed(value: u64, delta: i64) -> Result<u64, ProjectEditError> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjectEditError {
+    AudioTrackRequired,
+    AudioTrackOccupied,
+    AudioStartsAfterVideo,
     ElementTrackRequired,
     ElementTrackOccupied,
     AssetNotFound,
@@ -1422,6 +1523,9 @@ pub enum ProjectEditError {
 impl std::fmt::Display for ProjectEditError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::AudioTrackRequired => formatter.write_str("imported audio can only move between imported audio tracks"),
+            Self::AudioTrackOccupied => formatter.write_str("there is not enough empty space in that audio track"),
+            Self::AudioStartsAfterVideo => formatter.write_str("this audio starts after the video ends; move it earlier or delete it"),
             Self::ElementTrackRequired => formatter.write_str("elements can only move between element tracks"),
             Self::ElementTrackOccupied => formatter.write_str("there is not enough empty space in that element track"),
             Self::AssetNotFound => formatter.write_str("selected media no longer exists"),

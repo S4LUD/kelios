@@ -349,11 +349,16 @@ button.editor-panel-primary-action { display: flex; width: max-content; align-se
 .editor-asset-meta strong { overflow: hidden; color: var(--text); font-size: 10px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .editor-asset-meta small { color: var(--text-faint); font-size: 8px; }
 .editor-asset-add { display: grid; width: 28px; min-width: 28px; height: 28px; min-height: 28px; padding: 0; place-items: center; color: var(--text); background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.09); border-radius: 7px; box-shadow: none; }
-.editor-audio-controls { display: flex; padding: 10px; flex-direction: column; gap: 10px; background: rgba(255,255,255,.035); border: 1px solid rgba(255,255,255,.07); border-radius: 10px; }
+.editor-audio-controls { display:flex; padding:0; flex-direction:column; gap:20px; background:transparent; border:0; border-radius:0; }
 .editor-audio-controls h3 { color: var(--text); font-size: 11px; font-weight: 650; }
 .editor-audio-controls label { display: flex; flex-direction: column; gap: 5px; }
 .editor-audio-controls label > span { display: flex; justify-content: space-between; color: var(--text-soft); font-size: 9px; }
 .editor-audio-controls label small { color: var(--text-faint); }
+.editor-audio-controls label.audio-clip-mute-row { flex-direction:row; align-items:center; justify-content:space-between; gap:12px; }
+.editor-audio-controls label.audio-clip-mute-row > span { color:var(--text); font-weight:500; }
+.editor-audio-controls label small { color:var(--text-soft); font-size:12px; }
+.audio-clip-trim-action { display:flex; align-items:flex-start; flex-direction:column; gap:10px; }
+.app-dialog .audio-clip-trim-action > button { display:inline-flex; align-items:center; gap:8px; border:0; font-size:13px; }
 .editor-elements-panel { display: flex; min-height: 0; padding-top: 10px; overflow-y: auto; flex: 1; flex-direction: column; gap: 9px; }
 .editor-element-actions { display: flex; min-width: 0; }
 .editor-library-section-label { margin-top: 3px; color: var(--text-faint); font-size: 8px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
@@ -690,6 +695,7 @@ button.editor-preview-fullscreen-toggle:hover { color: var(--text); background: 
 .editor-preview-fullscreen-transport { display: flex; align-items: center; gap: 9px; }
 .editor-preview-media { position: relative; z-index: 1; display: block; border-radius: 0; transform-origin: center; transition: clip-path 120ms ease, opacity 120ms ease, transform 120ms ease; }
 .editor-preview-overlay-shell { position: absolute; z-index: 3; display: block; transform-origin: center; pointer-events: none; touch-action: none; }
+.editor-preview-audio-tail { position:absolute; z-index:2; inset:0; background:#000; pointer-events:none; }
 .editor-preview-overlay-shell.element { cursor: move; pointer-events: none; }
 .editor-preview-element-hit { position:absolute; pointer-events:auto; touch-action:none; cursor:move; }
 .editor-preview-element-hit.selected { outline:1px dashed rgba(255,255,255,.9); outline-offset:3px; }
@@ -849,6 +855,8 @@ button.timeline-zoom-value:hover { color: var(--text); background: rgba(255, 255
 .timeline-ruler-tick.start { transform: none; }
 .timeline-ruler-tick.end { transform: translateX(-100%); }
 .timeline-playhead-marker { position: absolute; z-index: 51; bottom: -5px; left: var(--playhead-position, 0%); width: 11px; height: 11px; background: var(--accent-light); clip-path: polygon(0 0, 100% 0, 50% 100%); pointer-events: none; transform: translateX(-50%); }
+.timeline-snap-guide { position:absolute; z-index:49; top:0; bottom:0; width:0; border-left:1px dashed #5279e8; pointer-events:none; }
+button.timeline-tool-button.timeline-magnet.active { color:#fff; background:#5279e8; border-color:transparent; }
 
 .timeline-track-row {
     display: grid;
@@ -1214,6 +1222,21 @@ button.editor-toggle.active { color: #ffd4d9; background: rgba(255, 104, 121, 0.
 .app-dialog :where(button:not(.dropdown-option):not(.custom-picker-trigger):not(.custom-picker-dismiss):not(.license-dialog-close):not(.app-primary-action)):hover { color:var(--text); background:var(--control-surface-hover); filter:none; transform:none; }
 .app-dialog button:disabled { opacity:.5; cursor:default; }
 .app-dialog :is(button,input):focus-visible { outline:2px solid var(--focus-ring); outline-offset:2px; }
+.app-floating-dialog { position:fixed; z-index:1000; inset:100px 24px auto auto; width:min(420px,calc(100vw - 24px)); max-height:calc(100dvh - 124px); margin:0; outline:none; }
+.app-floating-dialog[open] { display:flex; flex-direction:column; overflow:hidden; }
+.app-floating-dialog .app-dialog-heading { position:sticky; z-index:2; top:0; background:var(--surface-raised); cursor:move; touch-action:none; user-select:none; }
+.app-floating-dialog .app-dialog-heading { flex:0 0 auto; }
+.app-floating-dialog .app-dialog-heading button { cursor:pointer; }
+.app-floating-dialog .element-settings-body { flex:1 1 auto; min-height:0; padding:20px; overflow-x:hidden; overflow-y:auto; overscroll-behavior:contain; touch-action:pan-y; }
+.app-floating-dialog .element-settings-body:focus { outline:none; }
+.app-floating-dialog input[type=range] { min-height:24px; padding:0; border:0; background:transparent; }
+.element-settings-body .editor-element-controls { margin:0; padding:0; border:0; background:transparent; border-radius:0; }
+.element-settings-body .editor-element-controls .editor-choice-grid button.active { color:#fff; background:#5279e8; border-color:transparent; }
+.element-context-dismiss { position:fixed; z-index:1001; inset:0; width:100%; height:100%; padding:0; border:0; border-radius:0; background:transparent; box-shadow:none; cursor:default; }
+.element-context-dismiss:hover { background:transparent; filter:none; transform:none; }
+.dropdown-menu.element-context-menu { position:fixed; z-index:1002; width:190px; min-width:190px; max-width:calc(100vw - 16px); margin:0; right:auto; bottom:auto; }
+.dropdown-menu.element-context-menu button.dropdown-option { justify-content:flex-start; gap:10px; text-align:left; }
+.element-context-menu .dropdown-option > svg { width:15px; flex:0 0 15px; }
 .creator-caption-preview { max-height: 220px; overflow: auto; padding: 12px; border-radius: 10px; background: rgba(150,160,190,.07); }
 .creator-caption-preview p { display: grid; grid-template-columns: 52px 1fr; gap: 10px; margin: 8px 0; }
 .creator-progress { display: grid; gap: 8px; font-size: 12px; }

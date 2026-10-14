@@ -601,8 +601,21 @@ pub(super) fn editor_audio_timeline_seconds(audio: &web_sys::HtmlMediaElement) -
 
 pub(super) fn editor_playback_timeline_seconds() -> Option<f64> {
     editor_preview_master_audio()
+        .filter(|audio| !audio.ended())
         .map(|audio| editor_audio_timeline_seconds(&audio))
-        .or_else(|| editor_preview_media().map(|media| editor_media_timeline_seconds(&media)))
+        .or_else(|| editor_preview_media().filter(|media| {
+            !media.ended() && (media.get_attribute("data-has-next").as_deref() == Some("true")
+                || editor_media_timeline_seconds(media) < editor_media_number(media,"data-timeline-end"))
+        }).map(|media| editor_media_timeline_seconds(&media)))
+}
+
+pub(super) fn sync_editor_audio_tail(timeline: f64) {
+    if let Some(cover) = web_sys::window().and_then(|w|w.document())
+        .and_then(|d|d.get_element_by_id("editor-preview-audio-tail"))
+        .and_then(|e|e.dyn_into::<web_sys::HtmlElement>().ok()) {
+        let end = cover.get_attribute("data-video-end").and_then(|v|v.parse::<f64>().ok()).unwrap_or(f64::INFINITY);
+        let _=cover.style().set_property("display",if timeline >= end {"block"}else{"none"});
+    }
 }
 
 pub(super) fn advance_editor_visual_boundary(
@@ -663,6 +676,7 @@ pub(super) fn advance_editor_visual_boundary(
 }
 
 pub(super) fn sync_editor_preview_video(timeline_seconds: f64) {
+    sync_editor_audio_tail(timeline_seconds);
     position_editor_camera_overlay();
     sync_editor_preview_camera(timeline_seconds);
     sync_editor_preview_overlays(timeline_seconds);
@@ -672,6 +686,9 @@ pub(super) fn sync_editor_preview_video(timeline_seconds: f64) {
     let timeline_start = editor_media_number(&media, "data-timeline-start");
     let timeline_end = editor_media_number(&media, "data-timeline-end");
     if timeline_seconds < timeline_start || timeline_seconds >= timeline_end {
+        if timeline_seconds >= timeline_end && media.get_attribute("data-has-next").as_deref() != Some("true") {
+            let _=media.pause();
+        }
         media.set_playback_rate(editor_media_rate(&media));
         return;
     }
@@ -788,6 +805,7 @@ fn editor_media_rate(media: &web_sys::HtmlMediaElement) -> f64 {
 }
 
 pub(super) fn seek_editor_media_to_timeline(timeline_seconds: f64, playing: bool) {
+    sync_editor_audio_tail(timeline_seconds);
     let Some(media) = editor_preview_media() else {
         sync_editor_preview_audio(timeline_seconds, playing, true);
         return;
@@ -966,7 +984,7 @@ pub(super) fn toggle_editor_preview(mut playing: Signal<bool>, mut playhead_seco
         return;
     };
     playing.set(true);
-    let timeline_seconds = editor_media_timeline_seconds(&media);
+    let timeline_seconds = editor_playback_timeline_seconds().unwrap_or(playhead_seconds());
     let project_duration = editor_media_number(&media, "data-project-duration");
     if project_duration > 0.0 && timeline_seconds >= project_duration - 0.001 {
         playhead_seconds.set(0.0);
@@ -983,7 +1001,7 @@ pub(super) fn toggle_editor_preview(mut playing: Signal<bool>, mut playhead_seco
         let _ = camera.set_attribute("data-playback-enabled", "true");
     }
     sync_editor_preview_camera(timeline_seconds);
-    let _ = media.play();
+    if timeline_seconds < editor_media_number(&media,"data-timeline-end") { let _ = media.play(); }
 }
 
 pub(super) fn seek_editor_preview(

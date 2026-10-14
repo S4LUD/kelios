@@ -337,6 +337,8 @@ pub(super) fn EditorPreview(
             let mut last_stage_size = None;
             let mut last_viewport_width=None;
             let mut last_overlay_membership = Vec::<String>::new();
+            let mut clock_timeline = playback_playhead();
+            let mut observed_playhead = clock_timeline;
             loop {
                 let viewport_width=web_sys::window().and_then(|w|w.inner_width().ok()).and_then(|v|v.as_f64());
                 if viewport_width!=last_viewport_width {last_viewport_width=viewport_width;position_editor_assistant_panel();}
@@ -378,14 +380,24 @@ pub(super) fn EditorPreview(
                         .as_ref()
                         .map(|active| active.project.duration_seconds())
                         .unwrap_or_default();
+                    let requested = *playback_playhead.peek();
+                    if requested != observed_playhead { clock_timeline = requested; }
+                    observed_playhead = requested;
                     let timeline = sync_editor_playhead_position().unwrap_or_else(|| {
-                        let timeline = (playback_playhead() + elapsed).min(playback_duration);
+                        let timeline = (clock_timeline + elapsed).min(playback_duration);
                         playback_playhead.set(timeline);
                         if timeline >= playback_duration {
                             playback_clock.set(false);
                         }
                         timeline
                     });
+                    clock_timeline = timeline;
+                    if timeline >= playback_duration {
+                        playback_playhead.set(playback_duration);
+                        playback_clock.set(false);
+                        sync_editor_preview_audio(playback_duration, false, false);
+                        if let Some(media)=editor_preview_media() { let _=media.pause(); }
+                    }
                     sync_editor_playback_readouts(timeline, playback_duration);
                     let camera_layout = session
                         .read()
@@ -455,6 +467,8 @@ pub(super) fn EditorPreview(
                         }
                     }
                 } else {
+                    clock_timeline = playback_playhead();
+                    observed_playhead = clock_timeline;
                     last_frame_ms = js_sys::Date::now();
                     let stage_size = web_sys::window()
                         .and_then(|window| window.document())
@@ -553,7 +567,7 @@ pub(super) fn EditorPreview(
                         .saturating_add(clip.duration_ticks)
         })
         .or_else(|| {
-            (timeline_ticks >= project.duration_ticks)
+            (visual_clips.last().is_some_and(|clip|timeline_ticks >= clip.timeline_start_ticks.saturating_add(clip.duration_ticks)))
                 .then(|| visual_clips.last().copied())
                 .flatten()
         });
@@ -603,7 +617,7 @@ pub(super) fn EditorPreview(
         if (media.current_time() - desired_source).abs() > 0.08 {
             media.set_current_time(desired_source.max(0.0));
         }
-        if playing() && media.paused() && !media.ended() {
+        if playing() && timeline < *timeline_end && media.paused() && !media.ended() {
             let _ = media.play();
         }
         let mapped = timeline_metadata.read();
@@ -1019,6 +1033,13 @@ pub(super) fn EditorPreview(
                     div {
                         id: "editor-preview-content",
                         class: "editor-preview-content",
+                if visual_clips.last().is_some_and(|clip|clip.timeline_start_ticks.saturating_add(clip.duration_ticks) < project.duration_ticks) {
+                    div { id:"editor-preview-audio-tail", class:"editor-preview-audio-tail",
+                        "data-video-end":visual_clips.last().map(|clip|clip.timeline_start_ticks.saturating_add(clip.duration_ticks) as f64 / ticks_per_second).unwrap_or(project_duration),
+                        style:if visual_clips.last().is_some_and(|clip|timeline_ticks >= clip.timeline_start_ticks.saturating_add(clip.duration_ticks)) {"display:block"}else{"display:none"},
+                        aria_hidden:"true",
+                    }
+                }
                 if asset.kind == AssetKind::Image {
                     img {
                         class: "editor-preview-media",
@@ -1056,6 +1077,7 @@ pub(super) fn EditorPreview(
                             let lost_id = overlay_id.clone();
                             let resize_id = overlay_id.clone();
                             let edit_id = overlay_id.clone();
+                            let context_id = overlay_id.clone();
                             let [selection_x, selection_y, selection_w, selection_h] = project.tracks.iter().flat_map(|track| &track.clips).find(|clip| clip.id == overlay_id)
                                 .and_then(|clip| project.element_designs.get(&clip.asset_id)).and_then(|design| design.bounds)
                                 .unwrap_or([0,0,10_000,10_000]);
@@ -1065,6 +1087,13 @@ pub(super) fn EditorPreview(
                                 class: if is_element && selected { "editor-preview-overlay-shell element selected" } else if is_element { "editor-preview-overlay-shell element" } else { "editor-preview-overlay-shell" },
                                 style: "{overlay_shell_style}",
                                 onclick: move |event| { if is_element { event.stop_propagation(); } },
+                                oncontextmenu:move |event| {
+                                    if !is_element || read_only {return;}
+                                    event.prevent_default(); event.stop_propagation();
+                                    on_select_clip.call(context_id.clone());
+                                    let point=event.data().client_coordinates();
+                                    element_editor::request_element_menu(context_id.clone(),point.x,point.y);
+                                },
                                 ondoubleclick: move |event| {
                                     if is_element && !read_only { event.stop_propagation(); on_edit_element.call(edit_id.clone()); }
                                 },

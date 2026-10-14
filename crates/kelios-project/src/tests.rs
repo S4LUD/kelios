@@ -1,5 +1,210 @@
 use super::*;
 
+#[test]
+fn imported_audio_splits_into_independent_clips_with_valid_fades_and_source_offsets() {
+    let mut project=audio_layer_project();
+    let id=project.tracks[2].clips[0].id.clone();
+    project.tracks[2].clips[0].audio=AudioAdjustment{gain_milli:800,muted:true,fade_in_ticks:1_500_000,fade_out_ticks:1_500_000};
+    let before=project.clone();
+    project.apply_edit(EditOperation::Split{clip_id:id,timeline_ticks:1_000_000}).unwrap();
+    let left=&project.tracks[2].clips[0];
+    let right=&project.tracks[2].clips[1];
+    assert_eq!((left.duration_ticks,right.duration_ticks),(1_000_000,2_000_000));
+    assert_eq!((left.source_start_ticks,right.source_start_ticks),(0,1_000_000));
+    assert_eq!(left.source_duration_ticks()+right.source_duration_ticks(),3_000_000);
+    assert_eq!((left.audio.fade_in_ticks,left.audio.fade_out_ticks),(1_000_000,0));
+    assert_eq!((right.audio.fade_in_ticks,right.audio.fade_out_ticks),(0,1_500_000));
+    assert_eq!((right.audio.gain_milli,right.audio.muted),(800,true));
+    let right_id=right.id.clone();
+    let target=project.tracks[3].id.clone();
+    project.apply_edit(EditOperation::MoveAudioToTrack{clip_id:right_id.clone(),track_id:target,timeline_start_ticks:3_000_000}).unwrap();
+    project.apply_edit(EditOperation::DeleteClip{clip_id:right_id}).unwrap();
+    assert_eq!(project.assets,before.assets);
+    project.validate().unwrap();
+}
+
+fn audio_layer_project() -> ProjectManifest {
+    let mut project=ProjectManifest::new("audio-layers",20.0,30);
+    project.add_recording_track(TrackKind::Screen,"screen.mp4");
+    project.add_recording_track(TrackKind::Microphone,"mic.wav");
+    project.assets.push(ProjectAsset{id:"sound".into(),kind:AssetKind::Audio,display_name:Some("Sound".into()),is_element:false,generated:false,relative_path:"sound.wav".into(),duration_ticks:3_000_000,waveform:None});
+    for start in [0,6_000_000,0] {
+        project.apply_edit(EditOperation::AddAssetToTimeline{asset_id:"sound".into(),timeline_start_ticks:start,as_element:false}).unwrap();
+    }
+    project
+}
+
+#[test]
+fn audio_layers_reuse_gaps_move_transactionally_and_retire_empty_lanes() {
+    let mut project=audio_layer_project();
+    assert_eq!(project.tracks.len(),4);
+    assert_eq!(project.tracks[2].clips.len(),2);
+    let target=project.tracks[2].id.clone();
+    project.tracks[3].clips[0].audio=AudioAdjustment{gain_milli:750,muted:true,fade_in_ticks:200_000,fade_out_ticks:300_000};
+    let mut clip=project.tracks[3].clips[0].clone();
+    let before=project.clone();
+    for (track,start) in [(target.clone(),1),(target.clone(),3_000_001),(project.tracks[0].id.clone(),3_000_000),(project.tracks[1].id.clone(),3_000_000),("missing".into(),3_000_000),(target.clone(),u64::MAX)] {
+        assert!(project.apply_edit(EditOperation::MoveAudioToTrack{clip_id:clip.id.clone(),track_id:track,timeline_start_ticks:start}).is_err());
+        assert_eq!(project,before);
+    }
+    let operation=EditOperation::MoveAudioToTrack{clip_id:clip.id.clone(),track_id:target,timeline_start_ticks:3_000_000};
+    let operation:EditOperation=serde_json::from_slice(&serde_json::to_vec(&operation).unwrap()).unwrap();
+    project.apply_edit(operation).unwrap();
+    assert_eq!(project.tracks.len(),3);
+    clip.timeline_start_ticks=3_000_000;
+    assert_eq!(project.tracks[2].clips[1],clip);
+    assert_eq!(project.assets,before.assets);
+    assert_eq!(project.tracks[..2],before.tracks[..2]);
+    assert_eq!(decode_manifest(&encode_manifest(&project).unwrap(),"reopened").unwrap(),project);
+}
+
+#[test]
+fn audio_duplicate_preserves_edits_and_cannot_duplicate_capture_tracks() {
+    let mut project=audio_layer_project();
+    project.tracks[2].clips[0].audio.gain_milli=600;
+    let clip=project.tracks[2].clips[0].clone();
+    let before=project.clone();
+    let operation=EditOperation::DuplicateAudio{clip_id:clip.id.clone()};
+    let operation:EditOperation=serde_json::from_slice(&serde_json::to_vec(&operation).unwrap()).unwrap();
+    project.apply_edit(operation).unwrap();
+    let copy=project.tracks.last().unwrap().clips[0].clone();
+    assert_ne!(copy.id,clip.id);
+    let mut expected=clip;expected.id=copy.id.clone();
+    assert_eq!(copy,expected);
+    assert_eq!(project.assets,before.assets);
+    assert_eq!(project.duration_ticks,before.duration_ticks);
+    project.apply_edit(EditOperation::DeleteClip{clip_id:copy.id}).unwrap();
+    assert_eq!(project,before);
+    for id in ["clip-screen","clip-microphone","missing"] {
+        assert!(project.apply_edit(EditOperation::DuplicateAudio{clip_id:id.into()}).is_err());
+        assert_eq!(project,before);
+    }
+}
+
+#[test]
+fn audio_moves_extend_the_timeline_and_preserve_unrelated_clips() {
+    let mut project=audio_layer_project();
+    let before=project.clone();
+    let id=project.tracks[3].clips[0].id.clone();
+    let track=project.tracks[3].id.clone();
+    project.apply_edit(EditOperation::MoveAudioToTrack{clip_id:id,track_id:track,timeline_start_ticks:20_000_000}).unwrap();
+    assert_eq!(project.duration_ticks,23_000_000);
+    assert_eq!(&project.tracks[..3],&before.tracks[..3]);
+    assert_eq!(project.assets,before.assets);
+}
+
+#[test]
+fn audio_trimming_cannot_overlap_neighbors_and_fades_remain_valid() {
+    let mut project=audio_layer_project();
+    let id=project.tracks[2].clips[1].id.clone();
+    project.apply_edit(EditOperation::TrimEnd{clip_id:id.clone(),delta_ticks:1_000_000}).unwrap();
+    let before=project.clone();
+    assert!(project.apply_edit(EditOperation::TrimStart{clip_id:id.clone(),delta_ticks:-4_000_000}).is_err());
+    assert_eq!(project,before);
+    project.tracks[2].clips[1].audio.fade_in_ticks=1_000_000;
+    project.tracks[2].clips[1].audio.fade_out_ticks=1_000_000;
+    project.apply_edit(EditOperation::TrimEnd{clip_id:id,delta_ticks:1_000_000}).unwrap();
+    let audio=project.tracks[2].clips[1].audio;
+    assert_eq!(audio.fade_in_ticks+audio.fade_out_ticks,1_000_000);
+    project.validate().unwrap();
+}
+
+fn longer_audio_project(start: u64) -> ProjectManifest {
+    let mut project=ProjectManifest::new("long-audio",120.0,30);
+    project.add_recording_track(TrackKind::Screen,"screen.mp4");
+    project.assets.push(ProjectAsset {id:"music".into(),kind:AssetKind::Audio,display_name:Some("Four minutes".into()),is_element:false,generated:false,relative_path:"music.wav".into(),duration_ticks:240_000_000,waveform:None});
+    project.apply_edit(EditOperation::AddAssetToTimeline {asset_id:"music".into(),timeline_start_ticks:start,as_element:false}).unwrap();
+    project
+}
+
+#[test]
+fn imported_audio_keeps_full_length_and_extends_from_its_placement() {
+    for start in [0,30_000_000,120_000_000] {
+        let project=longer_audio_project(start);
+        let audio=project.tracks.iter().find(|t|t.kind==TrackKind::Audio).unwrap();
+        assert_eq!(audio.clips[0].duration_ticks,240_000_000);
+        assert_eq!(audio.clips[0].timeline_start_ticks,start);
+        assert_eq!(project.duration_ticks,start+240_000_000);
+        assert_eq!(project.tracks[0].clips[0].duration_ticks,120_000_000);
+        assert_eq!(project.assets.iter().find(|a|a.id=="music").unwrap().duration_ticks,240_000_000);
+        assert_eq!(decode_manifest(&encode_manifest(&project).unwrap(),"reopened").unwrap(),project);
+    }
+}
+
+#[test]
+fn explicit_audio_trim_preserves_sources_and_stays_trimmed_when_video_is_appended() {
+    let mut project=longer_audio_project(30_000_000);
+    let clip_id=project.tracks[1].clips[0].id.clone();
+    project.tracks[1].clips[0].audio.fade_in_ticks=180_000_000;
+    project.tracks[1].clips[0].audio.fade_out_ticks=60_000_000;
+    let before=project.clone();
+    let operation=EditOperation::TrimAudioToVideoEnd {clip_id:clip_id.clone()};
+    let operation:EditOperation=serde_json::from_slice(&serde_json::to_vec(&operation).unwrap()).unwrap();
+    project.apply_edit(operation).unwrap();
+    assert_eq!(project.duration_ticks,120_000_000);
+    let clip=&project.tracks[1].clips[0];
+    assert_eq!(clip.duration_ticks,90_000_000);
+    assert_eq!(clip.source_duration_ticks(),90_000_000);
+    assert_eq!((clip.audio.fade_in_ticks,clip.audio.fade_out_ticks),(67_500_000,22_500_000));
+    assert_eq!(project.assets,before.assets);
+    project.apply_edit(EditOperation::AppendAssetToVideoTrack{asset_id:"asset-screen".into()}).unwrap();
+    assert_eq!(project.duration_ticks,240_000_000);
+    assert_eq!(project.tracks[1].clips[0].duration_ticks,90_000_000);
+    // Repeating the action must never extend a deliberately trimmed clip.
+    project.apply_edit(EditOperation::TrimAudioToVideoEnd {clip_id}).unwrap();
+    assert_eq!(project.tracks[1].clips[0].duration_ticks,90_000_000);
+    assert_eq!(before.tracks[1].clips[0].duration_ticks,240_000_000);
+}
+
+#[test]
+fn appending_shorter_video_does_not_cut_off_an_audio_tail() {
+    let mut project=longer_audio_project(30_000_000);
+    project.apply_edit(EditOperation::AppendAssetToVideoTrack {asset_id:"asset-screen".into()}).unwrap();
+    assert_eq!(project.duration_ticks,270_000_000);
+    assert_eq!(project.tracks[1].clips[0].duration_ticks,240_000_000);
+}
+
+#[test]
+fn audio_trim_rejects_invalid_targets_without_mutation() {
+    let project=longer_audio_project(120_000_000);
+    for id in ["missing","clip-screen",project.tracks[1].clips[0].id.as_str()] {
+        let mut edited=project.clone();
+        assert!(edited.apply_edit(EditOperation::TrimAudioToVideoEnd {clip_id:id.into()}).is_err());
+        assert_eq!(edited,project);
+    }
+    let mut edited=project.clone();
+    assert!(edited.apply_edit(EditOperation::AddAssetToTimeline {asset_id:"music".into(),timeline_start_ticks:u64::MAX,as_element:false}).is_err());
+    assert_eq!(edited,project);
+}
+
+#[test]
+fn duplicate_element_preserves_design_timing_and_visuals_without_touching_sources() {
+    let mut project = element_lane_move_project();
+    project.tracks[1].clips[0].visual.position_x_milli = 80;
+    project.tracks[1].clips[0].visual.scale_milli = 2500;
+    let source = project.tracks[1].clips[0].clone();
+    let before = project.clone();
+    let operation = EditOperation::DuplicateElement { clip_id: source.id.clone() };
+    let decoded: EditOperation = serde_json::from_slice(&serde_json::to_vec(&operation).unwrap()).unwrap();
+    project.apply_edit(decoded).unwrap();
+    let copy = &project.tracks.last().unwrap().clips[0];
+    assert_ne!(copy.id, source.id);
+    let mut expected = source.clone();
+    expected.id = copy.id.clone();
+    assert_eq!(copy, &expected);
+    assert_eq!(project.assets, before.assets);
+    assert_eq!(project.element_designs, before.element_designs);
+    assert_eq!(project.duration_ticks, before.duration_ticks);
+    assert_eq!(&project.tracks[..before.tracks.len()], before.tracks.as_slice());
+    project.apply_edit(EditOperation::DuplicateElement { clip_id: source.id }).unwrap();
+    project.validate().unwrap();
+    let valid = project.clone();
+    assert!(project.apply_edit(EditOperation::DuplicateElement { clip_id: "clip-screen".into() }).is_err());
+    assert_eq!(project, valid);
+    assert!(project.apply_edit(EditOperation::DuplicateElement { clip_id: "missing".into() }).is_err());
+    assert_eq!(project, valid);
+}
+
 fn element_lane_move_project() -> ProjectManifest {
     let mut project = ProjectManifest::new("element-lane-move", 12.0, 30);
     project.add_recording_track(TrackKind::Screen, "screen.mp4");

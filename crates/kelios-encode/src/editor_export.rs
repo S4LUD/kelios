@@ -385,6 +385,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn full_length_imported_audio_exports_beyond_video_with_black_tail() {
+        let directory=tempfile::tempdir().unwrap();
+        let video=directory.path().join("screen.mp4");
+        let audio=directory.path().join("music.wav");
+        let output=directory.path().join("export.mp4");
+        assert!(ffmpeg_command().args(["-v","error","-f","lavfi","-i","color=c=red:s=160x90:r=10:d=1","-c:v","libx264","-pix_fmt","yuv420p"]).arg(&video).status().unwrap().success());
+        assert!(ffmpeg_command().args(["-v","error","-f","lavfi","-i","sine=frequency=440:duration=2","-c:a","pcm_s16le"]).arg(&audio).status().unwrap().success());
+        let mut project=ProjectManifest::new("audio-tail",1.0,10);
+        project.add_recording_track(TrackKind::Screen,"screen.mp4");
+        project.assets.push(kelios_project::ProjectAsset {id:"music".into(),kind:kelios_project::AssetKind::Audio,display_name:None,is_element:false,generated:false,relative_path:"music.wav".into(),duration_ticks:2_000_000,waveform:None});
+        project.apply_edit(kelios_project::EditOperation::AddAssetToTimeline {asset_id:"music".into(),timeline_start_ticks:0,as_element:false}).unwrap();
+        assert_eq!(project.duration_ticks,2_000_000);
+        export_editor_project(EditorExportRequest {
+            project, assets:vec![("asset-screen".into(),video),("music".into(),audio)],
+            destination:output.clone(),quality:EditorExportQuality::Original,
+        },EditorExportControl {cancel:Arc::new(AtomicBool::new(false)),progress_milli:Arc::new(AtomicU64::new(0))}).unwrap();
+        let probe=probe_media(&output).unwrap();
+        assert!((probe.duration_s-2.0).abs()<0.15);
+        let frame=ffmpeg_command().args(["-v","error","-ss","1.5","-i"]).arg(&output)
+            .args(["-frames:v","1","-f","rawvideo","-pix_fmt","rgb24","pipe:1"]).output().unwrap();
+        assert!(frame.status.success());
+        assert_eq!(frame.stdout.len(),160*90*3);
+        assert!(frame.stdout.iter().all(|pixel|*pixel<12),"video tail must be black");
+        let tail=ffmpeg_command().args(["-v","error","-ss","1.3","-i"]).arg(&output)
+            .args(["-t","0.4","-vn","-ac","1","-ar","8000","-f","s16le","pipe:1"]).output().unwrap();
+        assert!(tail.status.success());
+        let samples=tail.stdout.chunks_exact(2).map(|b|i16::from_le_bytes([b[0],b[1]])).collect::<Vec<_>>();
+        assert!(samples.len()>2000);
+        assert!(samples.iter().map(|sample|f64::from(*sample).abs()).sum::<f64>()/samples.len() as f64>100.0,"audio must remain audible after the video ends");
+    }
+
+    #[test]
     fn vector_elements_export_at_scaled_output_resolution() {
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("screen.mp4");

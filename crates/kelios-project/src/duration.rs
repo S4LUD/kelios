@@ -6,9 +6,11 @@ impl EditOperation {
             self,
             Self::TrimStart { .. }
                 | Self::TrimEnd { .. }
+                | Self::TrimAudioToVideoEnd { .. }
                 | Self::DeleteClip { .. }
                 | Self::Move { .. }
                 | Self::MoveElementToTrack { .. }
+                | Self::MoveAudioToTrack { .. }
                 | Self::SetClipSpeed { .. }
                 | Self::SetTrackSpeed { .. }
                 | Self::StitchTrack { .. }

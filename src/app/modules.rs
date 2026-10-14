@@ -70,6 +70,8 @@ mod editor_timeline_support;
 mod editor_timeline_tracks;
 #[path = "features/editor/editor_tools_panel.rs"]
 mod editor_tools_panel;
+#[path = "features/editor/element_editor.rs"]
+mod element_editor;
 #[path = "features/editor/automatic_captions.rs"]
 mod automatic_captions;
 #[path = "features/editor/creator_tools.rs"]

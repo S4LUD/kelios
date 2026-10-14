@@ -682,6 +682,8 @@ pub(super) enum TimelineClipDragKind {
 
 #[derive(Clone, PartialEq)]
 pub(super) struct TimelineClipDrag {
+    pub(super) snap_target: Option<u64>,
+    pub(super) audio: bool,
     pub(super) original_track_id: Option<String>,
     pub(super) target_track_id: Option<String>,
     pub(super) drop_valid: bool,
@@ -689,6 +691,8 @@ pub(super) struct TimelineClipDrag {
     pub(super) element_id: String,
     pub(super) pointer_id: i32,
     pub(super) pointer_start_x: f64,
+    pub(super) pointer_start_y: f64,
+    pub(super) active: bool,
     pub(super) kind: TimelineClipDragKind,
     pub(super) original_start_ticks: u64,
     pub(super) proposed_start_ticks: u64,
@@ -696,6 +700,28 @@ pub(super) struct TimelineClipDrag {
     pub(super) proposed_duration_ticks: u64,
     pub(super) ripple: bool,
     pub(super) committing: bool,
+}
+
+impl TimelineClipDrag {
+    /// Pointer capture starts on press, but visual drag feedback and edits
+    /// start only after intentional movement (in CSS pixels, independent of zoom).
+    pub(super) fn activate_at(&mut self, x: f64, y: f64) -> bool {
+        if self.active { return true; }
+        let dx = x - self.pointer_start_x;
+        let dy = y - self.pointer_start_y;
+        let distance = if matches!(self.kind, TimelineClipDragKind::Move) && self.original_track_id.is_some() {
+            dx.hypot(dy)
+        } else { dx.abs() };
+        self.active = distance.is_finite() && distance >= 4.0;
+        self.active
+    }
+
+    pub(super) fn should_commit(&self, commit: bool) -> bool {
+        commit && self.active && !self.committing && self.drop_valid
+            && (self.target_track_id != self.original_track_id
+                || self.proposed_start_ticks != self.original_start_ticks
+                || self.proposed_duration_ticks != self.original_duration_ticks)
+    }
 }
 
 #[derive(Deserialize)]

@@ -171,7 +171,6 @@ pub(super) fn EditorToolsPanel(
                         can_undo,
                         can_redo,
                         playhead_seconds,
-                        selected_clip,
                     }
                 } else if active_tool() == "enhance" {
                     editor_video_adjustments::VideoAdjustmentPanel {
@@ -394,7 +393,6 @@ fn EditorElementsPanel(
     can_undo: Signal<bool>,
     can_redo: Signal<bool>,
     playhead_seconds: Signal<f64>,
-    selected_clip: Signal<String>,
 ) -> Element {
     let fonts = use_signal(Vec::<String>::new);
     let mut font_family = use_signal(|| String::from("Arial"));
@@ -417,15 +415,6 @@ fn EditorElementsPanel(
         .as_ref()
         .map(|active| active.project.timebase.ticks_per_second)
         .unwrap_or(kelios_project::TIMELINE_TICKS_PER_SECOND);
-    let selected = session.read().as_ref().and_then(|active| {
-        active
-            .project
-            .tracks
-            .iter()
-            .filter(|track| track.kind == TrackKind::Stickers)
-            .flat_map(|track| &track.clips).find(|clip| clip.id == selected_clip())
-            .cloned()
-    });
     let image_assets = session
         .read()
         .as_ref()
@@ -541,37 +530,20 @@ fn EditorElementsPanel(
                     }
                 }
             }
-            if let Some(clip) = selected {
-                {
-                    let selected_text = session.read().as_ref().and_then(|active| active.project.assets.iter()
-                        .find(|asset| asset.id == clip.asset_id && asset.generated)
-                        .and_then(|asset| asset.display_name.as_deref())
-                        .and_then(|name| name.strip_prefix("Text: "))
-                        .map(str::to_owned));
-                    let design = session.read().as_ref().and_then(|active| active.project.element_designs.get(&clip.asset_id).cloned());
-                    rsx! { ElementControls {
-                        key: "{clip.id}",
-                        clip,
-                        selected_text,
-                        design, fonts,
-                        session, busy, error, can_undo, can_redo
-                    } }
-                }
-            } else {
-                p { class: "editor-panel-hint", "Select an element on the timeline to position or animate it." }
-            }
+            p { class: "editor-panel-hint", "Right-click an element for actions, or double-click to open its settings." }
         }
     }
 }
 
 #[component]
-fn ElementControls(
+pub(super) fn ElementControls(
     clip: TimelineClip,
     selected_text: Option<String>,
     design: Option<kelios_project::ElementDesign>,
     fonts: Signal<Vec<String>>,
     session: Signal<Option<EditorSessionInfo>>,
     busy: Signal<bool>,
+    text_busy: Signal<bool>,
     error: Signal<String>,
     can_undo: Signal<bool>,
     can_redo: Signal<bool>,
@@ -583,7 +555,6 @@ fn ElementControls(
     let mut text_size = use_signal(move || initial_text_size);
     let mut font_family = use_signal(move || initial_font);
     let element_kind = design.as_ref().map(|design| design.kind.clone()).unwrap_or_else(|| "text".into());
-    let text_busy = use_signal(|| false);
     let mut text_draft = use_signal(move || initial_text);
     let editable_text = selected_text.is_some() || design.is_some();
     use_effect(use_reactive!(|(design, selected_text)| {
@@ -594,7 +565,6 @@ fn ElementControls(
     let visual = clip.visual;
     let clip_duration = clip.duration_ticks;
     rsx! { section { class: "editor-element-controls",
-        h3 { "Selected element" }
         if editable_text {
             div { class: "editor-text-element-edit",
                 label { if element_kind == "text" { "Text" } else { "Text inside shape (optional)" } }
@@ -624,10 +594,15 @@ fn ElementControls(
                     onclick: {
                         let clip_id = clip.id.clone();
                         let kind = element_kind.clone();
-                        move |_| submit_editor_element_create(
-                            kind.clone(), 0, Some(text_draft()), Some(clip_id.clone()), Some(font_family()), text_size().parse::<u16>().ok(),
-                            session, text_busy, error, can_undo, can_redo,
-                        )
+                        move |_| {
+                            // The dialog can change selection while native work
+                            // runs. Keep the task in the window-owned scope.
+                            let (text, font, size) = (text_draft(), font_family(), text_size().parse::<u16>().ok());
+                            dioxus::dioxus_core::Runtime::current().in_scope(session.origin_scope(), || {
+                                submit_editor_element_create(kind.clone(), 0, Some(text), Some(clip_id.clone()), Some(font), size,
+                                    session, text_busy, error, can_undo, can_redo);
+                            });
+                        }
                     },
                     "Apply text and font"
                 }
@@ -874,49 +849,75 @@ fn EditorAssetLibrary(
                     }
                 }
             }
-            if audio && let Some(clip) = selected_audio {
-                {
-                    let clip_id = clip.id.clone();
-                    let gain = clip.audio.gain_milli;
-                    let fade_in_ms = clip.audio.fade_in_ticks / 1_000;
-                    let fade_out_ms = clip.audio.fade_out_ticks / 1_000;
-                    let duration_ms = clip.duration_ticks / 1_000;
-                    let fade_in_clip_id = clip.id.clone();
-                    let fade_out_clip_id = clip.id.clone();
-                    rsx! { section { class: "editor-audio-controls",
-                        h3 { "Selected clip" }
-                        label {
-                            span { "Volume" small { "{gain / 10}%" } }
-                            SettingsSlider { class: "editor-adjustment-slider", aria_label: "Selected audio volume", min: 0.0, max: 2000.0, step: 10.0, value: f64::from(gain), disabled: false,
-                                oninput: move |_value: f64| {},
-                                oncommit: move |value: f64| submit_editor_edit(EditOperation::SetAudio {
-                                    clip_id: clip_id.clone(), gain_milli: value.round() as u16, muted: false,
-                                }, session, busy, error, can_undo, can_redo),
-                            }
-                        }
-                        label {
-                            span { "Fade in" small { "{fade_in_ms as f64 / 1000.0:.1}s" } }
-                            SettingsSlider { class: "editor-adjustment-slider", aria_label: "Fade in", min: 0.0, max: duration_ms.saturating_sub(fade_out_ms) as f64, step: 100.0, value: fade_in_ms as f64, disabled: false,
-                                oninput: move |_value: f64| {},
-                                oncommit: move |value: f64| submit_editor_edit(EditOperation::PatchAudioFades {
-                                    clip_id: fade_in_clip_id.clone(), fade_in_ticks: Some(value.round() as u64 * 1_000), fade_out_ticks: None,
-                                }, session, busy, error, can_undo, can_redo),
-                            }
-                        }
-                        label {
-                            span { "Fade out" small { "{fade_out_ms as f64 / 1000.0:.1}s" } }
-                            SettingsSlider { class: "editor-adjustment-slider", aria_label: "Fade out", min: 0.0, max: duration_ms.saturating_sub(fade_in_ms) as f64, step: 100.0, value: fade_out_ms as f64, disabled: false,
-                                oninput: move |_value: f64| {},
-                                oncommit: move |value: f64| submit_editor_edit(EditOperation::PatchAudioFades {
-                                    clip_id: fade_out_clip_id.clone(), fade_in_ticks: None, fade_out_ticks: Some(value.round() as u64 * 1_000),
-                                }, session, busy, error, can_undo, can_redo),
-                            }
-                        }
-                    } }
-                }
+            if audio && selected_audio.is_some() {
+                p {class:"editor-panel-hint","Right-click an audio clip for actions, or double-click to open its settings."}
             }
         }
     }
+}
+
+
+#[component]
+pub(super) fn AudioClipControls(
+    clip: TimelineClip, session: Signal<Option<EditorSessionInfo>>, busy: Signal<bool>,
+    error: Signal<String>, can_undo: Signal<bool>, can_redo: Signal<bool>,
+) -> Element {
+    let clip_id = clip.id.clone();
+    let trim_id = clip.id.clone();
+    let can_trim = session.read().as_ref().is_some_and(|active|
+        active.project.audio_duration_trimmed_to_video(&clip.id).is_ok_and(|duration|duration < clip.duration_ticks));
+    let gain = clip.audio.gain_milli;
+    let fade_in_ms = clip.audio.fade_in_ticks / 1_000;
+    let fade_out_ms = clip.audio.fade_out_ticks / 1_000;
+    let duration_ms = clip.duration_ticks / 1_000;
+    let fade_in_clip_id = clip.id.clone();
+    let fade_out_clip_id = clip.id.clone();
+    let mute_id=clip.id.clone();
+    let muted=clip.audio.muted;
+    rsx! { section { class: "editor-audio-controls",
+        label {class:"audio-clip-mute-row",
+            span {"Mute clip"}
+            input {r#type:"checkbox",checked:muted,disabled:busy(),
+                onchange:move |event|submit_editor_edit(EditOperation::SetAudio{clip_id:mute_id.clone(),gain_milli:gain,muted:event.checked()},session,busy,error,can_undo,can_redo),
+            }
+        }
+        label {
+            span { "Volume" small { "{gain / 10}%" } }
+            SettingsSlider { class: "editor-adjustment-slider", aria_label: "Selected audio volume", min: 0.0, max: 2000.0, step: 10.0, value: f64::from(gain), disabled: false,
+                oninput: move |_value: f64| {},
+                oncommit: move |value: f64| submit_editor_edit(EditOperation::SetAudio {
+                    clip_id: clip_id.clone(), gain_milli: value.round() as u16, muted,
+                }, session, busy, error, can_undo, can_redo),
+            }
+        }
+        label {
+            span { "Fade in" small { "{fade_in_ms as f64 / 1000.0:.1}s" } }
+            SettingsSlider { class: "editor-adjustment-slider", aria_label: "Fade in", min: 0.0, max: duration_ms.saturating_sub(fade_out_ms) as f64, step: 100.0, value: fade_in_ms as f64, disabled: false,
+                oninput: move |_value: f64| {},
+                oncommit: move |value: f64| submit_editor_edit(EditOperation::PatchAudioFades {
+                    clip_id: fade_in_clip_id.clone(), fade_in_ticks: Some(value.round() as u64 * 1_000), fade_out_ticks: None,
+                }, session, busy, error, can_undo, can_redo),
+            }
+        }
+        label {
+            span { "Fade out" small { "{fade_out_ms as f64 / 1000.0:.1}s" } }
+            SettingsSlider { class: "editor-adjustment-slider", aria_label: "Fade out", min: 0.0, max: duration_ms.saturating_sub(fade_in_ms) as f64, step: 100.0, value: fade_out_ms as f64, disabled: false,
+                oninput: move |_value: f64| {},
+                oncommit: move |value: f64| submit_editor_edit(EditOperation::PatchAudioFades {
+                    clip_id: fade_out_clip_id.clone(), fade_in_ticks: None, fade_out_ticks: Some(value.round() as u64 * 1_000),
+                }, session, busy, error, can_undo, can_redo),
+            }
+        }
+        div {class:"audio-clip-trim-action",
+            button { disabled:busy() || !can_trim,
+                title:if can_trim {"Shorten this audio clip to the main video's end"}else{"Available when this audio clip crosses the main video's end"},
+                onclick:move |_|submit_editor_edit(EditOperation::TrimAudioToVideoEnd {clip_id:trim_id.clone()},session,busy,error,can_undo,can_redo),
+                Scissors {size:15,stroke_width:2}
+                "Trim to video end"
+            }
+            p {class:"editor-panel-hint","Your source audio stays unchanged."}
+        }
+    } }
 }
 
 fn seek_to_transcript_time(

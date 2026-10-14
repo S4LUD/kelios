@@ -161,6 +161,12 @@ pub(super) fn EditorVideoSlot(
                         ) {
                             playhead_seconds.set(next_timeline);
                         }
+                    } else if timeline_end < editor_media_number(&media,"data-project-duration") {
+                        // Independent audio may continue beyond the last video.
+                        let timeline = editor_playback_timeline_seconds().unwrap_or(timeline_end).max(timeline_end);
+                        playhead_seconds.set(timeline);
+                        sync_editor_audio_tail(timeline);
+                        sync_editor_preview_audio(timeline, playing(), false);
                     } else {
                         playhead_seconds.set(timeline_end);
                         playing.set(false);

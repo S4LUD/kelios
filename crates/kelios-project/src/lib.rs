@@ -584,6 +584,10 @@ pub enum EditOperation {
         track_id: String,
         timeline_start_ticks: u64,
     },
+    DuplicateElement { clip_id: String },
+    DuplicateAudio { clip_id: String },
+    MoveAudioToTrack { clip_id: String, track_id: String, timeline_start_ticks: u64 },
+    TrimAudioToVideoEnd { clip_id: String },
     DeleteClip {
         clip_id: String,
     },
