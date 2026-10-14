@@ -153,7 +153,7 @@ pub(super) fn EditorToolsPanel(
                     }
                 } else if matches!(active_tool().as_str(), "media" | "audio") {
                     if active_tool()=="audio" {
-                        narration_creator::NarrationCreator {session,can_undo,can_redo,playhead_seconds}
+                        narration_creator::NarrationCreator {session,can_undo,can_redo,playhead_seconds,playing}
                         voice_enhancement::VoiceEnhancement {session,can_undo,can_redo}
                     }
                     EditorAssetLibrary {
@@ -552,6 +552,7 @@ pub(super) fn ElementControls(
     can_redo: Signal<bool>,
 ) -> Element {
     let mut error = error;
+    let controls_saving=busy() || editor_commands::editor_edits_pending();
     let initial_text = design.as_ref().and_then(|design| design.text.clone()).or(selected_text.clone()).unwrap_or_default();
     let initial_font = design.as_ref().map(|design| design.font_family.clone()).unwrap_or_else(|| "Arial".into());
     let initial_text_size = design.as_ref().map_or(100, |design| design.text_size_percent).to_string();
@@ -633,10 +634,8 @@ pub(super) fn ElementControls(
         ] {
             {
                 let clip_id = clip.id.clone();
-                rsx! { label {
-                span { "{label}" small { "{value}" } }
-                SettingsSlider { class: "editor-adjustment-slider", aria_label: label.to_owned(), min: min as f64, max: max as f64, step: step as f64, value: value as f64, disabled: false,
-                    oninput: move |_value: f64| {},
+                rsx! {
+                SettingsValueSlider { label:label.to_owned(),aria_label: label.to_owned(), min: min as f64, max: max as f64, step: step as f64, value: value as f64, disabled: controls_saving,format:SliderValueFormat::Integer,
                     oncommit: move |value: f64| {
                         let value = value.round() as i32;
                         let mut next = visual;
@@ -650,7 +649,7 @@ pub(super) fn ElementControls(
                         submit_element_visual_edit(clip_id.clone(), clip_duration, visual, next, EditorElementSignals { session, busy, error, can_undo, can_redo });
                     }
                 }
-            } }
+            }
             }
         }
         p { class: "editor-library-section-label", "Entrance" }
@@ -671,13 +670,9 @@ pub(super) fn ElementControls(
                 }
             }
         }
-        label {
-            span { "Animation duration" small { "{visual.animation_duration_ticks / 1000}ms" } }
-            SettingsSlider { class: "editor-adjustment-slider", aria_label: "Animation duration", min: 100.0, max: 1000.0, step: 50.0, value: (visual.animation_duration_ticks / 1000) as f64, disabled: false,
-                oninput: move |_value: f64| {},
+            SettingsValueSlider {label:"Animation duration", aria_label: "Animation duration", min: 100.0, max: 1000.0, step: 50.0, value: (visual.animation_duration_ticks / 1000) as f64, disabled: controls_saving,format:SliderValueFormat::Milliseconds,
                 oncommit: { let clip_id = clip.id.clone(); move |value: f64| { let mut next = visual; next.animation_duration_ticks = value.round() as u64 * 1000; submit_element_visual_edit(clip_id.clone(), clip_duration, visual, next, EditorElementSignals { session, busy, error, can_undo, can_redo }); } }
             }
-        }
     } }
 }
 
@@ -866,6 +861,7 @@ pub(super) fn AudioClipControls(
     error: Signal<String>, can_undo: Signal<bool>, can_redo: Signal<bool>,
 ) -> Element {
     let clip_id = clip.id.clone();
+    let controls_saving=busy() || editor_commands::editor_edits_pending();
     let trim_id = clip.id.clone();
     let can_trim = session.read().as_ref().is_some_and(|active|
         active.project.audio_duration_trimmed_to_video(&clip.id).is_ok_and(|duration|duration < clip.duration_ticks));
@@ -884,33 +880,21 @@ pub(super) fn AudioClipControls(
                 onchange:move |event|submit_editor_edit(EditOperation::SetAudio{clip_id:mute_id.clone(),gain_milli:gain,muted:event.checked()},session,busy,error,can_undo,can_redo),
             }
         }
-        label {
-            span { "Volume" small { "{gain / 10}%" } }
-            SettingsSlider { class: "editor-adjustment-slider", aria_label: "Selected audio volume", min: 0.0, max: 2000.0, step: 10.0, value: f64::from(gain), disabled: false,
-                oninput: move |_value: f64| {},
+            SettingsValueSlider {label:"Volume", aria_label: "Selected audio volume", min: 0.0, max: 2000.0, step: 10.0, value: f64::from(gain), disabled: controls_saving,format:SliderValueFormat::PercentMilli,
                 oncommit: move |value: f64| submit_editor_edit(EditOperation::SetAudio {
                     clip_id: clip_id.clone(), gain_milli: value.round() as u16, muted,
                 }, session, busy, error, can_undo, can_redo),
             }
-        }
-        label {
-            span { "Fade in" small { "{fade_in_ms as f64 / 1000.0:.1}s" } }
-            SettingsSlider { class: "editor-adjustment-slider", aria_label: "Fade in", min: 0.0, max: duration_ms.saturating_sub(fade_out_ms) as f64, step: 100.0, value: fade_in_ms as f64, disabled: false,
-                oninput: move |_value: f64| {},
+            SettingsValueSlider {label:"Fade in", aria_label: "Fade in", min: 0.0, max: duration_ms.saturating_sub(fade_out_ms) as f64, step: 100.0, value: fade_in_ms as f64, disabled: controls_saving,format:SliderValueFormat::SecondsMillis,
                 oncommit: move |value: f64| submit_editor_edit(EditOperation::PatchAudioFades {
                     clip_id: fade_in_clip_id.clone(), fade_in_ticks: Some(value.round() as u64 * 1_000), fade_out_ticks: None,
                 }, session, busy, error, can_undo, can_redo),
             }
-        }
-        label {
-            span { "Fade out" small { "{fade_out_ms as f64 / 1000.0:.1}s" } }
-            SettingsSlider { class: "editor-adjustment-slider", aria_label: "Fade out", min: 0.0, max: duration_ms.saturating_sub(fade_in_ms) as f64, step: 100.0, value: fade_out_ms as f64, disabled: false,
-                oninput: move |_value: f64| {},
+            SettingsValueSlider {label:"Fade out", aria_label: "Fade out", min: 0.0, max: duration_ms.saturating_sub(fade_in_ms) as f64, step: 100.0, value: fade_out_ms as f64, disabled: controls_saving,format:SliderValueFormat::SecondsMillis,
                 oncommit: move |value: f64| submit_editor_edit(EditOperation::PatchAudioFades {
                     clip_id: fade_out_clip_id.clone(), fade_in_ticks: None, fade_out_ticks: Some(value.round() as u64 * 1_000),
                 }, session, busy, error, can_undo, can_redo),
             }
-        }
         div {class:"audio-clip-trim-action",
             button { disabled:busy() || !can_trim,
                 title:if can_trim {"Shorten this audio clip to the main video's end"}else{"Available when this audio clip crosses the main video's end"},
@@ -1043,25 +1027,7 @@ fn TranscriptEditorPanel(
                         }
                     }
                 }
-                span {class:"editor-caption-style-label","Caption style"}
-                div { class: "segmented app-choice-switch editor-caption-style-picker", role:"group", aria_label: "Caption style",
-                    for (style, label) in [
-                        (kelios_project::CaptionStyle::Box, "Box"),
-                        (kelios_project::CaptionStyle::Outline, "Outline"),
-                        (kelios_project::CaptionStyle::Minimal, "Minimal"),
-                    ] {
-                        button {
-                            class: if session.read().as_ref().is_some_and(|active| active.project.caption_style == style) { "seg active" } else { "seg" },
-                            aria_pressed: session.read().as_ref().is_some_and(|active| active.project.caption_style == style),
-                            disabled: busy(),
-                            onclick: move |_| submit_editor_edit(
-                                EditOperation::SetCaptionStyle { style },
-                                session, busy, error, can_undo, can_redo,
-                            ),
-                            "{label}"
-                        }
-                    }
-                }
+                caption_timeline::CaptionStyleControls {session,busy,error,can_undo,can_redo}
                 p {class:"editor-panel-hint","Double-click a caption on the timeline to edit its words or timing."}
             } else {
                 p { class: "editor-panel-hint", "Manual captions appear in the preview and export." }

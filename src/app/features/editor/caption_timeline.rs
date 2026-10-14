@@ -218,6 +218,20 @@ pub(super) fn CaptionTimeline(
 /// Only the caption fields live here; menu, selection, inspector chrome and
 /// open/close behavior are owned by the shared clip settings flow.
 #[component]
+pub(super) fn CaptionStyleControls(session:Signal<Option<EditorSessionInfo>>,busy:Signal<bool>,error:Signal<String>,can_undo:Signal<bool>,can_redo:Signal<bool>) -> Element {
+    rsx! {
+        span {class:"editor-caption-style-label","Caption style"}
+        div {class:"segmented app-choice-switch editor-caption-style-picker",role:"group",aria_label:"Caption style",
+            for (style,label) in [(kelios_project::CaptionStyle::Box,"Box"),(kelios_project::CaptionStyle::Outline,"Outline"),(kelios_project::CaptionStyle::Minimal,"Minimal")] {
+                button {class:if session.read().as_ref().is_some_and(|active|active.project.caption_style==style){"seg active"}else{"seg"},
+                    aria_pressed:session.read().as_ref().is_some_and(|active|active.project.caption_style==style),disabled:busy(),
+                    onclick:move |_|submit_editor_edit(EditOperation::SetCaptionStyle {style},session,busy,error,can_undo,can_redo),"{label}"}
+            }
+        }
+    }
+}
+
+#[component]
 pub(super) fn CaptionControls(
     transcript_id: String,
     segment: kelios_project::TranscriptSegment,
@@ -241,6 +255,8 @@ pub(super) fn CaptionControls(
                             label {"Start",input {class:"app-text-field",aria_label:"Caption start",value:"{start_text}",disabled:busy(),oninput:move |event|start_text.set(event.value())}}
                             label {"End",input {class:"app-text-field",aria_label:"Caption end",value:"{end_text}",disabled:busy(),oninput:move |event|end_text.set(event.value())}}
                         }
+                        CaptionStyleControls {session,busy,error,can_undo,can_redo}
+                        p {class:"editor-panel-hint","Style applies to all captions in the video."}
                         if !error().is_empty() {p {role:"alert",class:"editor-caption-form-error","{error}"}}
                         button {class:"app-primary-action",disabled:busy()||draft().trim().is_empty()||parse_caption_time(&start_text(),ticks).zip(parse_caption_time(&end_text(),ticks)).is_none_or(|(a,b)|a>=b)
                             || (draft().split_whitespace().collect::<Vec<_>>().join(" ")==segment.text() && start_text()==caption_time(segment.start_ticks,ticks) && end_text()==caption_time(segment.end_ticks,ticks)),

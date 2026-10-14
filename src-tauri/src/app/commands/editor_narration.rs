@@ -16,6 +16,7 @@ struct NarrationJob {
     revision: EditorRevision,
     output_path: String,
     caption_track: Option<String>,
+    preview: bool,
     completed: Arc<AtomicU64>,
     total: u64,
     cancel: Arc<AtomicBool>,
@@ -39,6 +40,8 @@ async fn begin_editor_narration(
     start_ticks: u64,
     caption_track_id: Option<String>,
     expected_revision: EditorRevision,
+    voice: Option<kelios_project::NarrationOptions>,
+    preview: Option<bool>,
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
 ) -> OpResult<String> {
@@ -51,6 +54,18 @@ async fn begin_editor_narration(
     {
         return OpResult::err(e);
     }
+    let voice = voice.unwrap_or_default();
+    if let Err(error) = voice.validate() {
+        return OpResult::err(error);
+    }
+    let preview = preview.unwrap_or(false);
+    let caption_track_id = if preview { None } else { caption_track_id };
+    let text = if preview {
+        "Hello! I'm your narrator. This is how your voiceover will sound.".to_owned()
+    } else {
+        text
+    };
+    let start_ticks = if preview { 0 } else { start_ticks };
     if caption_track_id.is_none() && (text.trim().is_empty() || text.chars().count() > 4000) {
         return OpResult::err("Enter some text, up to 4,000 characters.");
     }
@@ -139,6 +154,7 @@ async fn begin_editor_narration(
         revision: expected_revision,
         output_path: current.output_path,
         caption_track: caption_track_id,
+        preview,
         completed: completed.clone(),
         total: parts.len() as u64,
         cancel: cancel.clone(),
@@ -148,7 +164,7 @@ async fn begin_editor_narration(
     drop(slot);
     tauri::async_runtime::spawn_blocking(move || {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let synth = local_speech::VoiceSynth::open(root)?;
+            let synth = local_speech::VoiceSynth::open_cancellable(root, &cancel)?;
             let mut voices = Vec::new();
             for (index, part) in parts.into_iter().enumerate() {
                 if cancel.load(Ordering::Acquire) {
@@ -158,7 +174,7 @@ async fn begin_editor_narration(
                 let output = temporary.path().join(&filename);
                 let natural = temporary.path().join(format!("natural-{index}.wav"));
                 synth
-                    .generate(
+                    .generate_with_options(
                         &part.text,
                         if part.end.is_some() {
                             &natural
@@ -166,6 +182,7 @@ async fn begin_editor_narration(
                             &output
                         },
                         &cancel,
+                        &voice,
                     )
                     .map_err(|e| {
                         if part.end.is_some() {
@@ -248,6 +265,79 @@ fn cancel_editor_narration(request_id: String, window: tauri::WebviewWindow) -> 
     }
     OpResult::ok(())
 }
+
+#[tauri::command]
+async fn get_editor_narration_preview(
+    request_id: String,
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> OpResult<String> {
+    if !editor_proposal_caller_allowed(&window) {
+        return OpResult::err("Trusted editor required.");
+    }
+    if let Err(error) = native_feature_access(&app)
+        .await
+        .require(licensing::policy::Feature::CreatorTools)
+    {
+        return OpResult::err(error);
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let prepare = || -> Result<String, String> {
+            let job = narration_job_slot()
+                .lock()
+                .unwrap()
+                .as_ref()
+                .filter(|job| job.id == request_id)
+                .cloned()
+                .ok_or("Voice preview is unavailable.")?;
+            let state = app.state::<AppState>();
+            let current = {
+                let _guard = state.20.lock().unwrap();
+                state.10.lock().unwrap().clone()
+            }
+            .ok_or("Open the original project first.")?;
+            if job.output_path != current.output_path {
+                return Err("The project changed. Preview the voice again.".into());
+            }
+            job.revision.require_current(&current.edit_revision)?;
+            let bytes = narration_preview_bytes(&job)?;
+            use base64::Engine;
+            Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+        };
+        match prepare() {
+            Ok(encoded) => OpResult::ok(encoded),
+            Err(error) => OpResult::err(error),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| OpResult::err("Could not prepare the voice preview."))
+}
+
+fn narration_preview_bytes(job: &NarrationJob) -> Result<Vec<u8>, String> {
+    if !job.preview || job.cancel.load(Ordering::Acquire) {
+        return Err("Voice preview is unavailable.".into());
+    }
+    if !matches!(job.outcome.lock().unwrap().as_ref(),Some(Ok(parts)) if parts.len()==1 && parts[0].filename=="voice-0.wav")
+    {
+        return Err("Voice preview is not ready.".into());
+    }
+    use std::io::Read;
+    let path = job.temporary.path().join("voice-0.wav");
+    let file = std::fs::File::open(path).map_err(|_| "Could not read the voice preview.")?;
+    let mut bytes = Vec::new();
+    file.take(4 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Could not read the voice preview.")?;
+    if bytes.len() > 4 * 1024 * 1024
+        || bytes.len() < 44
+        || !bytes.starts_with(b"RIFF")
+        || &bytes[8..12] != b"WAVE"
+        || job.cancel.load(Ordering::Acquire)
+    {
+        return Err("Voice preview is unavailable or too long.".into());
+    }
+    Ok(bytes)
+}
 #[tauri::command]
 async fn apply_editor_narration(
     request_id: String,
@@ -266,6 +356,12 @@ async fn apply_editor_narration(
                 .filter(|j| j.id == request_id)
                 .cloned()
                 .ok_or("Voice creation is unavailable.")?;
+            if job.preview {
+                return Err(
+                    "Voice previews cannot be added to the timeline. Choose Create voiceover."
+                        .into(),
+                );
+            }
             if job.cancel.load(Ordering::Acquire) {
                 return Err("Voice creation canceled.".into());
             }
@@ -407,5 +503,66 @@ impl Drop for NarrationFiles {
                 let _ = std::fs::remove_file(path);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod narration_preview_tests {
+    use super::*;
+    fn job(preview: bool) -> NarrationJob {
+        let temporary = Arc::new(tempfile::tempdir().unwrap());
+        let mut wave = vec![0u8; 44];
+        wave[..4].copy_from_slice(b"RIFF");
+        wave[8..12].copy_from_slice(b"WAVE");
+        std::fs::write(temporary.path().join("voice-0.wav"), wave).unwrap();
+        NarrationJob {
+            id: "preview".into(),
+            revision: EditorRevision::fresh(),
+            output_path: "local-project".into(),
+            caption_track: None,
+            preview,
+            completed: Arc::new(AtomicU64::new(1)),
+            total: 1,
+            cancel: Arc::new(AtomicBool::new(false)),
+            temporary,
+            outcome: Arc::new(Mutex::new(Some(Ok(vec![PreparedVoice {
+                filename: "voice-0.wav".into(),
+                start: 0,
+                duration: 1,
+                waveform: None,
+            }])))),
+        }
+    }
+    #[test]
+    fn only_ready_uncanceled_preview_jobs_expose_audio() {
+        let sample = job(true);
+        assert_eq!(narration_preview_bytes(&sample).unwrap().len(), 44);
+        assert!(narration_preview_bytes(&job(false)).is_err());
+        sample.cancel.store(true, Ordering::Release);
+        assert!(narration_preview_bytes(&sample).is_err());
+        let sample = job(true);
+        *sample.outcome.lock().unwrap() = None;
+        assert!(narration_preview_bytes(&sample).is_err());
+        *sample.outcome.lock().unwrap() = Some(Err("failed".into()));
+        assert!(narration_preview_bytes(&sample).is_err());
+    }
+    #[test]
+    fn preview_payloads_are_size_bounded_and_wav_only() {
+        let sample = job(true);
+        let path = sample.temporary.path().join("voice-0.wav");
+        std::fs::write(&path, vec![0; 4 * 1024 * 1024 + 1]).unwrap();
+        assert!(narration_preview_bytes(&sample).is_err());
+        std::fs::write(&path, b"not audio").unwrap();
+        assert!(narration_preview_bytes(&sample).is_err());
+        sample
+            .outcome
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .as_mut()
+            .unwrap()[0]
+            .filename = "../../elsewhere.wav".into();
+        assert!(narration_preview_bytes(&sample).is_err());
     }
 }

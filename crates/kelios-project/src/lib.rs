@@ -1065,6 +1065,8 @@ mod encoding;
 pub use encoding::*;
 mod edits;
 mod selection;
+mod narration;
+pub use narration::{NarrationOptions, NarrationVoice, NARRATION_VOICES};
 mod validation;
 mod waveform;
 

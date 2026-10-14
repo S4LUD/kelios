@@ -154,6 +154,18 @@ pub(super) fn EditorWindow(
     let mut session = use_signal(move || initial_session.read().clone());
     let mut error = use_signal(String::new);
     let mut selected_clip = use_signal(String::new);
+    let notice=use_signal(String::new);
+    let reveal=use_signal(||None::<(String,Vec<String>)>);
+    let mut narration_feedback=use_context_provider(move ||narration_creator::NarrationFeedback {notice,reveal});
+    let mut feedback_owner=use_signal(String::new);
+    use_effect(move || {
+        let owner=session.read().as_ref().map(|active|format!("{}:{:?}",active.output_path,active.native_session_id())).unwrap_or_default();
+        if *feedback_owner.peek()!=owner {
+            feedback_owner.set(owner);
+            narration_feedback.notice.set(String::new());
+            narration_feedback.reveal.set(None);
+        }
+    });
     let mut element_settings_open = use_signal(|| false);
     let element_text_busy = use_signal(|| false);
     let element_menu = use_signal(|| None::<(String, f64, f64)>);
@@ -551,6 +563,10 @@ pub(super) fn EditorWindow(
                 }
                 if !error.read().is_empty() {
                     ErrorToast { message: error(), on_close: move |_| error.set(String::new()) }
+                } else if !(narration_feedback.notice)().is_empty() {
+                    AppToast {title:"Voiceover added",on_close:move |_|narration_feedback.notice.set(String::new()),
+                        p {class:"editor-error-toast-message","{narration_feedback.notice}"}
+                    }
                 }
             }
         }

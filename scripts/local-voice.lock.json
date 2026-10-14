@@ -5,11 +5,15 @@
     "directory": "sherpa-onnx-v1.13.8-win-x64-shared-MT-Release"
   },
   "model": {
-    "base_url": "https://huggingface.co/csukuangfj/vits-ljs/resolve/7ac337c834f318e45a34037cb3371cc3929187ff",
+    "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-en-v0_19.tar.bz2",
+    "sha256": "912804855a04745fa77a30be545b3f9a5d15c4d66db00b88cbcd4921df605ac7",
+    "directory": "kokoro-en-v0_19",
     "files": [
-      {"name":"vits-ljs.int8.onnx","sha256":"b3aa88de0202a040d7d75bac9dbf1a59d81d60c7369046f32241afa7dec65cc1"},
-      {"name":"tokens.txt","sha256":"5fee2c6b238d712287f2ecb08f34a8a8b413bcb7390862ef6fb6fd6f0f8d3a17"},
-      {"name":"lexicon.txt","sha256":"bdccfc6da71c45c48e2e0056fcf0aab760577c5f959f6c1b5eb3e3e916fd5a0e"}
+      {"name":"model.onnx","sha256":"10ff414106a038ce7e9e0126c6461e4dc8a86efaa89dc91d2009d69fe635e339"},
+      {"name":"tokens.txt","sha256":"4f31c71282d14af4e926cd12462078fe9d20d00c589e63fe2750a8f56d6d7f7b"},
+      {"name":"voices.bin","sha256":"a372c67b056ef0b695c375d39b99630d23fb07ad4c8d87aa32a19a62fca523ad"},
+      {"name":"LICENSE","sha256":"cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"},
+      {"name":"README.md","sha256":"5a6302820ea002390e8da7219b7b03d18fdf8cfd1179440ca739a1504cef95d5"}
     ]
   },
   "sources": [

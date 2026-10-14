@@ -172,7 +172,9 @@ pub(super) fn build_export_graph(
         videos.push(format!("[{label}]"));
     }
     let mut video_label = String::from("screenout");
-    if videos.len() == 1 {
+    if screen.clips.iter().any(|clip|clip.transition_out.is_some()) {
+        append_screen_transitions(screen,timebase,fps,&videos,&mut graph,&video_label);
+    } else if videos.len() == 1 {
         graph.push(format!("{}null[{video_label}]", videos[0]));
     } else {
         graph.push(format!(
@@ -206,7 +208,7 @@ pub(super) fn build_export_graph(
     for (sequence, clip) in project
         .tracks
         .iter()
-        .filter(|track| matches!(track.kind, TrackKind::Media | TrackKind::Stickers))
+        .filter(|track| matches!(track.kind, TrackKind::Media | TrackKind::Stickers) && !track.muted)
         .flat_map(|track| &track.clips)
         .enumerate()
     {
@@ -324,7 +326,7 @@ pub(super) fn build_export_graph(
     for (sequence, clip) in project
         .tracks
         .iter()
-        .filter(|track| track.kind == TrackKind::Camera)
+        .filter(|track| track.kind == TrackKind::Camera && !track.muted)
         .flat_map(|track| &track.clips)
         .enumerate()
     {
@@ -425,6 +427,49 @@ pub(super) fn build_export_graph(
         format!("[{video_label}]"),
         audio_label,
     ))
+}
+
+/// Center transitions on the existing edit boundary. Clone only the adjoining
+/// endpoint frames for the overlap, so clip timing, audio and captions do not
+/// move and no source frames outside the retained trims are read.
+fn transition_overlap(ticks:u64,timebase:f64,fps:f64)->(f64,f64) {
+    let frames=(ticks as f64/timebase*fps).round().max(1.0) as u64;
+    let before=frames/2;
+    (before as f64/fps,(frames-before) as f64/fps)
+}
+
+fn append_screen_transitions(screen:&kelios_project::ProjectTrack,timebase:f64,fps:f64,videos:&[String],graph:&mut Vec<String>,output:&str) {
+    let mut prepared=Vec::new();
+    for (index,clip) in screen.clips.iter().enumerate() {
+        let before=index.checked_sub(1).and_then(|previous|screen.clips[previous].transition_out)
+            .map_or(0.0,|transition|transition_overlap(transition.duration_ticks,timebase,fps).0);
+        let after=clip.transition_out.map_or(0.0,|transition|transition_overlap(transition.duration_ticks,timebase,fps).1);
+        let label=format!("transitionclip{index}");
+        graph.push(format!("{}format=yuv444p,tpad=start_mode=clone:start_duration={before:.9}:stop_mode=clone:stop_duration={after:.9},settb=AVTB,setpts=PTS-STARTPTS[{label}]",videos[index]));
+        prepared.push(label);
+    }
+    let mut current=prepared[0].clone();
+    let mut boundary=screen.clips[0].duration_ticks as f64/timebase;
+    for index in 1..prepared.len() {
+        let next=format!("transitionjoin{index}");
+        if let Some(transition)=screen.clips[index-1].transition_out {
+            // Integral frame padding and overlap prevent cumulative duration
+            // drift for odd-frame and sub-frame transition requests.
+            let (before,after)=transition_overlap(transition.duration_ticks,timebase,fps);
+            let duration=before+after;
+            let kind=match transition.kind {
+                kelios_project::TransitionKind::Fade=>"fade",
+                kelios_project::TransitionKind::DipToBlack=>"fadeblack",
+                kelios_project::TransitionKind::SlideLeft=>"slideleft",
+            };
+            graph.push(format!("[{current}][{}]xfade=transition={kind}:duration={duration:.9}:offset={:.9}[{next}]",prepared[index],boundary-before));
+        } else {
+            graph.push(format!("[{current}][{}]concat=n=2:v=1:a=0[{next}]",prepared[index]));
+        }
+        boundary+=screen.clips[index].duration_ticks as f64/timebase;
+        current=next;
+    }
+    graph.push(format!("[{current}]format=yuv420p[{output}]"));
 }
 
 // Shared by rendered exports and video stream-copy exports. Audio edits,

@@ -24,7 +24,26 @@ pub(super) fn TimelineView(
     let mut resume_after_scrub = use_signal(|| false);
     let dragging_clip = use_signal(|| None::<TimelineClipDrag>);
     let mut magnetic_snapping = use_signal(|| true);
+    let mut timeline_minimized = use_signal(|| false);
     let mut selection=timeline_selection::use_selection(selected_clip_signal,session,busy,error,can_undo,can_redo,playing,magnetic_snapping,playhead_seconds,on_select);
+    let mut narration_feedback=use_context::<narration_creator::NarrationFeedback>();
+    use_effect(move || {
+        let Some((owner,ids))=(narration_feedback.reveal)() else {return;};
+        let active=session.read();
+        let Some(active)=active.as_ref().filter(|active|active.output_path==owner) else {
+            narration_feedback.reveal.set(None);return;
+        };
+        let selectable=active.project.selectable_timeline_ids();
+        if ids.is_empty() || !ids.iter().all(|id|selectable.contains(id)) {narration_feedback.reveal.set(None);return;}
+        let first=ids[0].clone();
+        timeline_minimized.set(false);
+        selection.ids.set(ids.into_iter().take(512).collect());
+        let mut primary=selected_clip_signal;
+        primary.set(first.clone());
+        narration_feedback.reveal.set(None);
+        let target=serde_json::to_string(&timeline_clip_element_id(&first)).unwrap_or_default();
+        let _=document::eval(&format!("requestAnimationFrame(()=>requestAnimationFrame(()=>{{const clip=document.getElementById({target});if(clip)clip.scrollIntoView({{block:'nearest',inline:'nearest',behavior:'instant'}});}}));"));
+    });
     let on_select=use_callback(move |id:String| {
         if id.is_empty() {selection.ids.set(Vec::new());}
         else if !selection.ids.peek().contains(&id) {
@@ -38,7 +57,6 @@ pub(super) fn TimelineView(
     let timeline_viewport_width = use_signal(|| 820.0f64);
     let timeline_scroll_width = use_signal(|| 820.0f64);
     let mut timeline_expanded = use_signal(|| false);
-    let mut timeline_minimized = use_signal(|| false);
     let mut speed_menu_open = use_signal(|| false);
     let speed_busy = use_signal(|| false);
     use_future(move || async move {

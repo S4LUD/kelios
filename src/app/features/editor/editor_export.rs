@@ -134,7 +134,7 @@ pub(super) fn EditorExportControl(project_path: String) -> Element {
                             aria_pressed: selected_quality() == "original",
                             onclick: move |_| { if license.access().source_export { selected_quality.set("original".into()); } else { request_pro("Source-resolution export requires Pro."); } },
                             span { class: "editor-export-quality-copy",
-                                strong { "Source resolution · Pro" }
+                                span {class:"editor-export-quality-title-row",strong { "Source resolution" } em {"Pro"}}
                                 small { "No downscaling · Lossless video copy when possible" }
                             }
                             span { class: "editor-export-quality-check", aria_hidden: "true" }

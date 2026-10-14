@@ -115,6 +115,11 @@ pub(super) fn editor_idle_revision() -> Option<u64> {
         .then(|| (queue.revision)())
 }
 
+pub(super) fn editor_edits_pending() -> bool {
+    try_consume_context::<EditorMutationQueue>().is_some_and(|queue|
+        (queue.active)() || (queue.paused)() || !queue.pending.read().is_empty())
+}
+
 // Imports/history replacement wait for the in-flight write without locking
 // unrelated ordinary controls or dropping the actions queued behind them.
 pub(super) struct EditorTransactionGuard(Option<EditorMutationQueue>);

@@ -350,6 +350,7 @@ pub fn run() {
             begin_editor_voice,
             begin_editor_narration,
             get_editor_narration_status,
+            get_editor_narration_preview,
             cancel_editor_narration,
             apply_editor_narration,
             get_editor_voice_status,

@@ -20,7 +20,10 @@ pub(super) fn prepare_caption_script(
     let margin_v = (height as f64 * 0.05).round() as u32;
     let margin_h = (width as f64 * 0.07).round() as u32;
     let (border_style, outline, shadow, back_color) = match project.caption_style {
-        CaptionStyle::Box => (3, 0, 0, "&H47000000"),
+        // libass BorderStyle 4 draws one event-wide rectangle using BackColour.
+        // BorderStyle 3 uses OutlineColour and a zero outline makes the box
+        // disappear. Shadow here controls padding, not a drop shadow.
+        CaptionStyle::Box => (4, 0, (font_size as f64 * 0.34).round().max(1.0) as u32, "&H47000000"),
         CaptionStyle::Outline => (1, 3, 0, "&HFF000000"),
         CaptionStyle::Minimal => (1, 0, 2, "&HFF000000"),
     };

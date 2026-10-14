@@ -8,6 +8,111 @@ use std::{
 struct Fixture(PathBuf);
 
 #[test]
+fn all_caption_styles_render_distinct_pixels_and_box_has_a_real_background() {
+    let root=Fixture::new();
+    let source=root.video("caption-source.mp4","0xC0C0C0","320x180",1.0,false);
+    let mut project=ProjectManifest::new("styles",1.0,10);
+    project.add_recording_track(TrackKind::Screen,"caption-source.mp4");
+    project.captions_enabled=true;
+    project.transcripts.push(kelios_project::TranscriptTrack {id:"captions".into(),language:"en".into(),source_track_id:None,segments:vec![kelios_project::TranscriptSegment {
+        id:"caption".into(),start_ticks:200_000,end_ticks:800_000,linked_media:false,
+        words:vec![kelios_project::TranscriptWord {id:"word".into(),text:"A caption with a visible background".into(),start_ticks:200_000,end_ticks:800_000}],
+    }]});
+    let mut darkness=Vec::new();
+    for (style,name) in [(kelios_project::CaptionStyle::Box,"box"),(kelios_project::CaptionStyle::Outline,"outline"),(kelios_project::CaptionStyle::Minimal,"minimal")] {
+        project.caption_style=style;
+        let output=root.export(project.clone(),vec![("asset-screen".into(),source.clone())],&format!("{name}.mp4"));
+        let active=frame(&output,0.5);
+        let dark=active.chunks_exact(3).filter(|pixel|pixel.iter().all(|channel|*channel<100)).count();
+        assert!(active.chunks_exact(3).any(|pixel|pixel.iter().all(|channel|*channel>220)),"{name}: missing text");
+        let before=frame(&output,0.0);
+        assert!(!before.chunks_exact(3).any(|pixel|pixel.iter().all(|channel|*channel<100)),"{name}: caption rendered outside its timing");
+        darkness.push(dark);
+    }
+    assert!(darkness[0]>darkness[1]*3/2,"Box must cover more than glyph outlines: {darkness:?}");
+    assert!(darkness[1]>darkness[2],"Outline and Minimal must differ: {darkness:?}");
+}
+
+#[test]
+fn hidden_visual_tracks_do_not_leak_into_export() {
+    let root=Fixture::new();
+    let screen=root.video("black.mp4","black","320x180",1.0,false);
+    let overlay=root.video("overlay.mp4","red","320x180",1.0,false);
+    let camera=root.video("camera.mp4","blue","320x180",1.0,false);
+    let mut project=ProjectManifest::new("hidden",1.0,10);
+    project.add_recording_track(TrackKind::Screen,"black.mp4");
+    element(&mut project,1000);
+    project.tracks.iter_mut().find(|track|track.kind==TrackKind::Stickers).unwrap().muted=true;
+    project.assets.push(kelios_project::ProjectAsset {id:"import".into(),kind:AssetKind::Video,display_name:None,is_element:false,generated:false,relative_path:"overlay.mp4".into(),duration_ticks:1_000_000,waveform:None});
+    project.apply_edit(EditOperation::AddAssetToTimeline {asset_id:"import".into(),timeline_start_ticks:0,as_element:false}).unwrap();
+    project.tracks.iter_mut().find(|track|track.kind==TrackKind::Media).unwrap().muted=true;
+    project.add_recording_track(TrackKind::Camera,"camera.mp4");
+    project.tracks.iter_mut().find(|track|track.kind==TrackKind::Camera).unwrap().muted=true;
+    let image=root.image("element.png","100x100");
+    let element_id=project.tracks.iter().find(|track|track.kind==TrackKind::Stickers).unwrap().clips[0].asset_id.clone();
+    let output=root.export(project,vec![("asset-screen".into(),screen),(element_id,image),("import".into(),overlay),("asset-camera".into(),camera)],"hidden.mp4");
+    assert!(frame(&output,0.5).iter().all(|channel|*channel<12),"A muted visual track leaked into the output");
+}
+
+#[test]
+fn chained_transitions_preserve_timeline_duration_and_audio() {
+    let root=Fixture::new();
+    let red=root.video("red.mp4","red","320x180",1.0,false);
+    let mut project=ProjectManifest::new("transitions",1.0,10);
+    project.add_recording_track(TrackKind::Screen,"red.mp4");
+    let mut assets=vec![("asset-screen".into(),red)];
+    for (id,color) in [("blue","blue"),("green","green"),("white","white")] {
+        let path=root.video(&format!("{id}.mp4"),color,"320x180",1.0,false);
+        project.assets.push(kelios_project::ProjectAsset {id:id.into(),kind:AssetKind::Video,display_name:None,is_element:false,generated:false,relative_path:format!("{id}.mp4"),duration_ticks:1_000_000,waveform:None});
+        project.apply_edit(EditOperation::AppendAssetToVideoTrack {asset_id:id.into()}).unwrap();
+        assets.push((id.into(),path));
+    }
+    for (index,kind) in [kelios_project::TransitionKind::Fade,kelios_project::TransitionKind::DipToBlack,kelios_project::TransitionKind::SlideLeft].into_iter().enumerate() {
+        let id=project.tracks[0].clips[index].id.clone();
+        project.apply_edit(EditOperation::SetTransition {clip_id:id,transition:Some(kelios_project::ClipTransition {kind,duration_ticks:400_000})}).unwrap();
+    }
+    let audio=root.video("tone.mp4","black","320x180",4.0,true);
+    project.add_recording_track(TrackKind::Microphone,"tone.mp4");
+    assets.push(("asset-microphone".into(),audio));
+    let output=root.export(project,assets,"transitions.mp4");
+    assert!((probe_media(&output).unwrap().duration_s-4.0).abs()<0.12);
+    let fade=frame(&output,1.0);
+    let center=pixel(&fade,320,160,90);
+    assert!(center[0]>50 && center[2]>50,"Fade should blend red and blue: {center:?}");
+    let dip=frame(&output,2.0);
+    assert!(pixel(&dip,320,160,90).iter().all(|channel|*channel<35),"Dip must pass through black");
+    let slide=frame(&output,3.0);
+    assert!(slide.chunks_exact(3).any(|p|p[1]>70 && p[0]<30));
+    assert!(slide.chunks_exact(3).any(|p|p.iter().all(|c|*c>200)),"Slide must show incoming and outgoing images");
+    for time in [0.5,1.0,2.0,3.0,3.7] {assert!(rms(&output,time,0.1)>0.02,"Audio shifted or disappeared at {time}");}
+}
+
+#[test]
+fn odd_frame_transitions_and_hard_cuts_do_not_accumulate_timing_drift() {
+    let root=Fixture::new();
+    let red=root.video("red.mp4","red","96x64",1.0,false);
+    let blue=root.video("blue.mp4","blue","96x64",1.0,false);
+    let mut project=ProjectManifest::new("odd-frame-transitions",1.0,10);
+    project.add_recording_track(TrackKind::Screen,"red.mp4");
+    project.assets.push(kelios_project::ProjectAsset {id:"blue".into(),kind:AssetKind::Video,display_name:None,is_element:false,generated:false,relative_path:"blue.mp4".into(),duration_ticks:1_000_000,waveform:None});
+    for index in 1..20 {project.apply_edit(EditOperation::AppendAssetToVideoTrack {asset_id:if index%2==0 {"asset-screen"}else{"blue"}.into()}).unwrap();}
+    for index in 0..19 {
+        if index%3==0 {continue;}
+        let id=project.tracks[0].clips[index].id.clone();
+        let duration_ticks=if index%2==0 {300_000}else{50_000};
+        project.apply_edit(EditOperation::SetTransition {clip_id:id,transition:Some(kelios_project::ClipTransition {kind:kelios_project::TransitionKind::Fade,duration_ticks})}).unwrap();
+    }
+    let output=root.export(project,vec![("asset-screen".into(),red),("blue".into(),blue)],"odd-transitions.mp4");
+    assert!((probe_media(&output).unwrap().duration_s-20.0).abs()<0.12,"Transitions changed timeline length");
+    for index in 0..20 {
+        let pixels=frame(&output,index as f64+0.5);
+        let center=pixel(&pixels,96,48,32);
+        if index%2==0 {assert!(center[0]>220 && center[2]<20,"Clip {index} moved: {center:?}");}
+        else {assert!(center[2]>220 && center[0]<20,"Clip {index} moved: {center:?}");}
+    }
+}
+
+#[test]
 fn exported_drag_selection_keeps_both_endpoints_visible_without_changing_source() {
     let fixture = Fixture::new();
     let source = fixture.0.join("drag-source.mp4");

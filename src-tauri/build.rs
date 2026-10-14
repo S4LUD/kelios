@@ -39,16 +39,20 @@ fn verify_speech_bundle(manifest_path: &Path) {
     let files = manifest["files"]
         .as_array()
         .expect("Missing speech asset inventory");
-    let mut required = if manifest["model"] == "vits-ljs-int8" {
+    let mut required = if manifest["model"] == "kokoro-en-v0_19" {
         vec![
             "runtime/sherpa-onnx-offline-tts.exe",
             "runtime/onnxruntime.dll",
-            "model/vits-ljs.int8.onnx",
+            "model/model.onnx",
+            "model/voices.bin",
             "model/tokens.txt",
-            "model/lexicon.txt",
+            "model/espeak-ng-data/phontab",
+            "model/espeak-ng-data/phondata",
+            "model/espeak-ng-data/phonindex",
+            "model/espeak-ng-data/en_dict",
             "licenses/GPL-3.0.txt",
             "licenses/Voice-model-card.txt",
-            "licenses/CMU-dictionary-LICENSE.txt",
+            "licenses/Kokoro-LICENSE.txt",
             "licenses/Distribution-and-build-information.md",
             "sources/asset-inventory.json",
         ]
@@ -77,7 +81,7 @@ fn verify_speech_bundle(manifest_path: &Path) {
         .map(String::from)
         .collect::<Vec<_>>()
     };
-    if manifest["model"] == "vits-ljs-int8" {
+    if manifest["model"] == "kokoro-en-v0_19" {
         let lock: serde_json::Value =
             serde_json::from_str(include_str!("../scripts/local-voice.lock.json")).unwrap();
         for source in lock["sources"].as_array().unwrap() {
@@ -86,7 +90,7 @@ fn verify_speech_bundle(manifest_path: &Path) {
     }
     assert_eq!(manifest["version"], 1);
     assert_eq!(manifest["engine"], "sherpa-onnx-1.13.8");
-    assert!(manifest["model"]=="parakeet-tdt-0.6b-v2-int8" || manifest["model"]=="vits-ljs-int8", "Outdated or unsupported offline speech model");
+    assert!(manifest["model"]=="parakeet-tdt-0.6b-v2-int8" || manifest["model"]=="kokoro-en-v0_19", "Outdated or unsupported offline speech model");
     for required in required {
         assert!(
             files.iter().any(|entry| entry["path"] == required),

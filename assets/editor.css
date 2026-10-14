@@ -1115,6 +1115,7 @@ button.editor-toggle.active { color: #ffd4d9; background: rgba(255, 104, 121, 0.
 .editor-tools-body .editor-element-controls label { gap: 8px; font-size: 13px; }
 .editor-tools-body .editor-element-controls label > span { color: var(--text); font-size: 13px; line-height: 1.5; }
 .editor-tools-body .editor-element-controls small { color: var(--text-soft); font-size: 12px; font-weight: 500; }
+.editor-tools-body .settings-slider-readout { color:var(--text-soft); font-size:12px; font-weight:500; font-variant-numeric:tabular-nums; white-space:nowrap; }
 .editor-tools-body .editor-element-controls .editor-library-section-label { margin-top: 4px; color: var(--text); font-size: 14px; font-weight: 600; letter-spacing: 0; text-transform: none; }
 .editor-tools-body .editor-text-element-create input,
 .editor-tools-body .editor-text-element-edit input,
@@ -1235,6 +1236,21 @@ button.editor-toggle.active { color: #ffd4d9; background: rgba(255, 104, 121, 0.
 
 /* Voice creation reuses dialog chrome, segmented choices and text fields. */
 .voiceover-intro { display:flex; align-items:center; gap:12px; }
+.voiceover-voice-controls { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; }
+.voiceover-voice-controls > label, .voiceover-script-label { display:flex; flex-direction:column; gap:8px; color:var(--text); font-size:13px; line-height:1.4; }
+.voiceover-voice-controls .picker-wrap { width:100%; max-width:none; }
+.voiceover-sample { display:flex; flex-direction:column; gap:8px; }
+.voiceover-preview-status { display:flex; align-items:center; gap:8px; min-height:20px; font-size:12px; color:var(--text-soft); }
+.voiceover-preview-spinner { width:12px; height:12px; flex-shrink:0; border:2px solid rgba(82,121,232,.25); border-top-color:#5279e8; border-radius:50%; animation:editor-export-spin 800ms linear infinite; }
+@media (prefers-reduced-motion:reduce) { .voiceover-preview-spinner { animation:none; } }
+.voiceover-sample .mic-test-playback { gap:12px; margin:0; padding:10px 12px; min-height:56px; border-radius:10px; background:var(--surface-soft); }
+.voiceover-sample button.mic-test-play { display:grid; place-items:center; flex:0 0 34px; width:34px; min-width:34px; height:34px; min-height:34px; margin:0; padding:0; line-height:0; color:var(--text); border-radius:8px; }
+.voiceover-sample .mic-test-play svg { display:block; width:16px; height:16px; }
+.app-dialog .voiceover-sample input.mic-test-seek { appearance:none; flex:1 1 0; width:0; min-width:0; height:4px; min-height:4px; margin:0; padding:0; border:0; border-radius:999px; background:var(--line-strong); box-shadow:none; }
+.voiceover-sample .mic-test-seek::-webkit-slider-thumb { appearance:none; width:12px; height:12px; border-radius:50%; background:#5279e8; }
+.voiceover-sample .mic-test-seek::-moz-range-thumb { width:12px; height:12px; border:0; border-radius:50%; background:#5279e8; }
+.voiceover-sample .mic-test-seek:focus-visible { outline:2px solid var(--focus-ring); outline-offset:5px; }
+.voiceover-sample .mic-test-time { font-size:12px; line-height:1.4; }
 .voiceover-icon { display:grid; place-items:center; flex:0 0 42px; height:42px; border-radius:12px; color:#8eacff; background:rgba(82,121,232,.13); }
 .voiceover-intro h3 { margin:0; color:var(--text); font-size:15px; font-weight:600; }
 .voiceover-intro p { margin:4px 0 0; color:var(--text-soft); font-size:12px; line-height:1.5; }

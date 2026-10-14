@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "engine": "sherpa-onnx-1.13.8",
+  "model": "kokoro-en-v0_19",
+  "files": [
+    {
+      "speaker": 0,
+      "sha256": "043488ad07cf26a84387db49d8a2bb5764f0b636fe0ab6712492704b5a15ffe4",
+      "bytes": 192604,
+      "voice_id": "af",
+      "file": "af.wav"
+    },
+    {
+      "speaker": 1,
+      "sha256": "a6968a7a54f10b4214c994948c75622eab508b566c22be8e484acad7b12eb0e8",
+      "bytes": 177192,
+      "voice_id": "af_bella",
+      "file": "af_bella.wav"
+    },
+    {
+      "speaker": 2,
+      "sha256": "a993285a4573b22dc2f8e94ca62942a80956d0f511e83203bdde79e7d795b389",
+      "bytes": 215722,
+      "voice_id": "af_nicole",
+      "file": "af_nicole.wav"
+    },
+    {
+      "speaker": 3,
+      "sha256": "8ea398e1f7288324466f99f20235ed7e0a6def449d13f20a186b7a07b534a53e",
+      "bytes": 206768,
+      "voice_id": "af_sarah",
+      "file": "af_sarah.wav"
+    },
+    {
+      "speaker": 4,
+      "sha256": "6fb55e44e9abb5a8bc631947f681a1a861d43da40c2564c33788452ce8e71b04",
+      "bytes": 181032,
+      "voice_id": "af_sky",
+      "file": "af_sky.wav"
+    },
+    {
+      "speaker": 5,
+      "sha256": "00dca2c960f21389113dcac964eb9f8721457ecf3a4cf883d95af96829f9b9f1",
+      "bytes": 183832,
+      "voice_id": "am_adam",
+      "file": "am_adam.wav"
+    },
+    {
+      "speaker": 6,
+      "sha256": "ab53320863296f5984400b613387be85b10b2c420121cea262c5491d0c158562",
+      "bytes": 208206,
+      "voice_id": "am_michael",
+      "file": "am_michael.wav"
+    },
+    {
+      "speaker": 7,
+      "sha256": "8a1602d5765acdcbb20b509a29f53581722d745baf32ecffc5cfeda154da577f",
+      "bytes": 212384,
+      "voice_id": "bf_emma",
+      "file": "bf_emma.wav"
+    },
+    {
+      "speaker": 8,
+      "sha256": "ddcfc2bf031eef4adecbb670b33bace6ed0a0df0d7464856a8b13204867df97a",
+      "bytes": 208330,
+      "voice_id": "bf_isabella",
+      "file": "bf_isabella.wav"
+    },
+    {
+      "speaker": 9,
+      "sha256": "babbcabf8bed817fc928f0dbc9a978eb667a30640f38ca994c8ca1bdde042223",
+      "bytes": 215170,
+      "voice_id": "bm_george",
+      "file": "bm_george.wav"
+    },
+    {
+      "speaker": 10,
+      "sha256": "7a55a7bdb082556c1a87822aa131c0b62d05084e9b9b4d6951e872670a8b5ccc",
+      "bytes": 187294,
+      "voice_id": "bm_lewis",
+      "file": "bm_lewis.wav"
+    }
+  ],
+  "text": "Hello! I'm your narrator. This is how your voiceover will sound.",
+  "speed_percent": 100
+}

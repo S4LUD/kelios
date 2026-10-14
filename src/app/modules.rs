@@ -178,7 +178,7 @@ use runtime::{
 use settings_screen::SettingsScreen;
 use settings_select::{DropdownCheck,SettingsSelect};
 use markdown_reply::MarkdownReply;
-use settings_slider::SettingsSlider;
+use settings_slider::{SettingsSlider,SettingsValueSlider,SliderValueFormat};
 use invisible_notes::{InvisibleNotesOverlay, InvisibleNotesScreen, InvisibleNotesUtility};
 use source_picker::SourcePicker;
 use teleprompter::{TeleprompterOverlay, TeleprompterScreen};

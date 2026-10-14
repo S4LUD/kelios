@@ -796,7 +796,7 @@ pub(super) fn EditorPreview(
     let camera_preview = project
         .tracks
         .iter()
-        .find(|track| track.kind == TrackKind::Camera)
+        .find(|track| track.kind == TrackKind::Camera && !track.muted)
         .and_then(|track| {
             track
                 .clips

@@ -221,9 +221,6 @@ impl Recognizer {
         command
     }
 }
-fn verify_bundle(root: &Path, model: &str, required: &[String]) -> Result<(), String> {
-    verify_bundle_cancellable(root, model, required, None)
-}
 fn verify_bundle_cancellable(
     root: &Path,
     model: &str,
@@ -241,9 +238,9 @@ fn verify_bundle_cancellable(
     if !cfg!(all(target_os = "windows", target_arch = "x86_64")) {
         return Err("Local captions currently require Windows x64.".into());
     }
-    let file = File::open(root.join("bundle.json")).map_err(|_| {
-        "Caption creation is unavailable in this installation. Update or reinstall Kelios."
-    })?;
+    let file = File::open(root.join("bundle.json")).map_err(
+        |_| "Caption creation is unavailable in this installation. Update or reinstall Kelios.",
+    )?;
     let mut bytes = Vec::new();
     file.take(64 * 1024 + 1)
         .read_to_end(&mut bytes)
@@ -296,16 +293,30 @@ fn verify_bundle_cancellable(
 struct ChildGuard(Child);
 pub struct VoiceSynth {
     root: PathBuf,
-    words: std::collections::HashSet<String>,
 }
 impl VoiceSynth {
+    #[cfg(test)]
     pub fn open(root: PathBuf) -> Result<Self, String> {
+        Self::open_cancellable(root, &AtomicBool::new(false))
+    }
+    pub fn open_cancellable(root: PathBuf, cancel: &AtomicBool) -> Result<Self, String> {
+        // Tauri's Windows resource directory is canonical (\\?\C:\...).
+        // eSpeak appends POSIX separators internally, which breaks that prefix.
+        // Resolve the same directory in a legacy-compatible form, without
+        // blindly stripping device prefixes or changing the verified target.
+        let root = dunce::canonicalize(&root)
+            .map_err(|_| "The English voice pack is unavailable. Reinstall Kelios.")?;
         let required = [
             "runtime/sherpa-onnx-offline-tts.exe",
             "runtime/onnxruntime.dll",
-            "model/vits-ljs.int8.onnx",
+            "model/model.onnx",
+            "model/voices.bin",
             "model/tokens.txt",
-            "model/lexicon.txt",
+            "model/espeak-ng-data/phontab",
+            "model/espeak-ng-data/phonindex",
+            "model/espeak-ng-data/phondata",
+            "model/espeak-ng-data/en_dict",
+            "licenses/Kokoro-LICENSE.txt",
             "licenses/GPL-3.0.txt",
             "sources/sherpa-onnx.tar.gz",
             "sources/espeak-ng.zip",
@@ -314,20 +325,36 @@ impl VoiceSynth {
         .into_iter()
         .map(String::from)
         .collect::<Vec<_>>();
-        verify_bundle(&root, "vits-ljs-int8", &required).map_err(|_| {
-            "The English voice pack is missing or damaged. Reinstall Kelios.".to_owned()
-        })?;
-        let lexicon = std::fs::read_to_string(root.join("model/lexicon.txt"))
-            .map_err(|_| "The English voice pack is unavailable.")?;
-        let words = lexicon
-            .lines()
-            .filter_map(|line| line.split_whitespace().next())
-            .map(|word| word.to_lowercase())
-            .collect();
-        Ok(Self { root, words })
+        verify_bundle_cancellable(&root, "kokoro-en-v0_19", &required, Some(cancel)).map_err(
+            |_| {
+                if cancel.load(Ordering::Acquire) {
+                    "Voice creation canceled.".to_owned()
+                } else {
+                    "The English voice pack is missing or damaged. Reinstall Kelios.".to_owned()
+                }
+            },
+        )?;
+        Ok(Self { root })
     }
+    #[cfg(test)]
     pub fn generate(&self, text: &str, output: &Path, cancel: &AtomicBool) -> Result<(), String> {
+        self.generate_with_options(
+            text,
+            output,
+            cancel,
+            &kelios_project::NarrationOptions::default(),
+        )
+    }
+    pub fn generate_with_options(
+        &self,
+        text: &str,
+        output: &Path,
+        cancel: &AtomicBool,
+        options: &kelios_project::NarrationOptions,
+    ) -> Result<(), String> {
+        let speaker = options.validate()?;
         if text.trim().is_empty()
+            || !text.chars().any(char::is_alphanumeric)
             || text.chars().count() > 4000
             || text.chars().any(|c| c.is_control() && !c.is_whitespace())
         {
@@ -336,28 +363,15 @@ impl VoiceSynth {
         if cancel.load(Ordering::Acquire) {
             return Err("Voice creation canceled.".into());
         }
-        // Never silently omit out-of-dictionary words in this lexicon voice.
-        let normalized = text
-            .replace(['-', '—', '\n', '\r'], " ")
-            .replace(['’', '‘'], "'");
-        for part in normalized.split_whitespace() {
-            let word = part
-                .trim_matches(|c: char| !c.is_alphanumeric())
-                .to_lowercase();
-            if word.is_empty() {
-                continue;
-            }
-            if !self.words.contains(&word) {
-                return Err(format!(
-                    "Please try another spelling for “{word}”. Write numbers as words."
-                ));
-            }
-        }
+        // Kokoro's packaged English phonemizer handles ordinary words and
+        // numerals locally; it does not use the former closed word dictionary.
+        let normalized = text.replace(['\n', '\r'], " ").replace(['’', '‘'], "'");
         let mut command = Command::new(self.root.join("runtime/sherpa-onnx-offline-tts.exe"));
         for (flag, name) in [
-            ("vits-model", "vits-ljs.int8.onnx"),
-            ("vits-tokens", "tokens.txt"),
-            ("vits-lexicon", "lexicon.txt"),
+            ("kokoro-model", "model.onnx"),
+            ("kokoro-tokens", "tokens.txt"),
+            ("kokoro-voices", "voices.bin"),
+            ("kokoro-data-dir", "espeak-ng-data"),
         ] {
             let mut arg = std::ffi::OsString::from(format!("--{flag}="));
             arg.push(self.root.join("model").join(name));
@@ -367,8 +381,15 @@ impl VoiceSynth {
         output_arg.push(output);
         command
             .args(["--provider=cpu", "--num-threads=2", "--debug=false"])
+            .arg(format!("--sid={speaker}"))
+            .arg(format!(
+                "--speed={:.2}",
+                f64::from(options.speed_percent) / 100.0
+            ))
             .arg(output_arg)
-            .arg(normalized)
+            // Prefix whitespace prevents text beginning with '-' from being
+            // interpreted as a worker option while preserving negative numbers.
+            .arg(format!(" {normalized}"))
             .current_dir(output.parent().ok_or("Voice output is unavailable.")?)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -381,11 +402,12 @@ impl VoiceSynth {
                 command.env("PATH", PathBuf::from(root).join("System32"));
             }
         }
-        run_bounded(
+        run_captured_for(
             command
                 .spawn()
                 .map_err(|_| "Could not start voice creation.")?,
             cancel,
+            SpeechTask::Voice,
         )?;
         let size = std::fs::metadata(output)
             .map_err(|_| "Voice creation produced no audio.")?
@@ -421,6 +443,40 @@ fn run_bounded(child: Child, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
     Ok(run_captured(child, cancel)?.stdout)
 }
 fn run_captured(child: Child, cancel: &AtomicBool) -> Result<Captured, String> {
+    run_captured_for(child, cancel, SpeechTask::Captions)
+}
+#[derive(Clone, Copy)]
+enum SpeechTask {
+    Captions,
+    Voice,
+}
+impl SpeechTask {
+    fn canceled(self) -> &'static str {
+        match self {
+            Self::Captions => "Caption generation canceled. Existing captions were kept.",
+            Self::Voice => "Voice creation canceled. No audio was added.",
+        }
+    }
+    fn timeout(self) -> &'static str {
+        match self {
+            Self::Captions => "Local transcription timed out. Try a shorter audio clip.",
+            Self::Voice => "Voice creation took too long. Try a shorter line.",
+        }
+    }
+    fn failed(self) -> &'static str {
+        match self {
+            Self::Captions => "Local transcription failed. Check the speech pack and audio source.",
+            Self::Voice => {
+                "Voice creation failed. The local voice engine could not finish. Try again."
+            }
+        }
+    }
+}
+fn run_captured_for(
+    child: Child,
+    cancel: &AtomicBool,
+    task: SpeechTask,
+) -> Result<Captured, String> {
     let mut child = ChildGuard(child);
     let stdout = child
         .0
@@ -441,9 +497,9 @@ fn run_captured(child: Child, cancel: &AtomicBool) -> Result<Captured, String> {
                 let _ = child.0.kill();
                 let _ = child.0.wait();
                 return Err(if cancel.load(Ordering::Acquire) {
-                    "Caption generation canceled. Existing captions were kept."
+                    task.canceled()
                 } else {
-                    "Local transcription timed out. Try a shorter audio clip."
+                    task.timeout()
                 }
                 .into());
             }
@@ -466,9 +522,7 @@ fn run_captured(child: Child, cancel: &AtomicBool) -> Result<Captured, String> {
         if !status.success() {
             #[cfg(test)]
             eprintln!("Speech worker failed: {}", String::from_utf8_lossy(&stderr));
-            return Err(
-                "Local transcription failed. Check the speech pack and audio source.".into(),
-            );
+            return Err(task.failed().into());
         }
         Ok(Captured {
             stdout: bytes,
@@ -607,6 +661,63 @@ fn aligned_words(bytes: &[u8], offset: u64, end: u64, ticks: u32) -> Result<Vec<
 mod tests {
     use super::*;
     #[test]
+    fn voice_worker_errors_never_claim_that_transcription_failed() {
+        for message in [
+            SpeechTask::Voice.failed(),
+            SpeechTask::Voice.canceled(),
+            SpeechTask::Voice.timeout(),
+        ] {
+            assert!(message.to_lowercase().contains("voice"));
+            assert!(!message.to_lowercase().contains("transcription"));
+            assert!(!message.to_lowercase().contains("caption"));
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn unsuccessful_voice_child_uses_voice_specific_error() {
+        use std::os::windows::process::CommandExt;
+        let child = Command::new(
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe"),
+        )
+        .args(["/D", "/C", "exit", "/B", "1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(0x0800_0000)
+        .spawn()
+        .unwrap();
+        let error = run_captured_for(child, &AtomicBool::new(false), SpeechTask::Voice)
+            .err()
+            .unwrap();
+        assert_eq!(error, SpeechTask::Voice.failed());
+    }
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "Requires the verified offline voice pack; exercises Tauri-style resource paths"]
+    fn voice_preview_works_from_canonical_windows_resource_directory() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/voice")
+            .canonicalize()
+            .unwrap();
+        assert!(root.to_string_lossy().starts_with(r"\\?\"));
+        let synth = VoiceSynth::open(root).unwrap();
+        assert!(!synth.root.to_string_lossy().starts_with(r"\\?\"));
+        let scratch = tempfile::tempdir().unwrap();
+        let output = scratch.path().join("preview.wav");
+        synth
+            .generate_with_options(
+                "Hello! I'm your narrator. This is how your voiceover will sound.",
+                &output,
+                &AtomicBool::new(false),
+                &kelios_project::NarrationOptions {
+                    voice_id: "af".into(),
+                    speed_percent: 100,
+                },
+            )
+            .unwrap();
+        let audio = std::fs::read(output).unwrap();
+        assert!(audio.starts_with(b"RIFF") && audio.len() > 32000);
+    }
+    #[test]
     #[ignore = "Requires the verified offline voice pack and source archives"]
     fn english_voice_creates_audio_and_cancels() {
         let synth =
@@ -625,14 +736,78 @@ mod tests {
         assert!(audio.starts_with(b"RIFF"));
         assert!(audio.len() > 32000);
         assert!(audio[44..].iter().any(|byte| *byte != 0));
-        assert!(synth
-            .generate(
-                "Hello",
-                &scratch.path().join("canceled.wav"),
-                &AtomicBool::new(true)
-            )
-            .unwrap_err()
-            .contains("canceled"));
+        assert!(
+            synth
+                .generate(
+                    "Hello",
+                    &scratch.path().join("canceled.wav"),
+                    &AtomicBool::new(true)
+                )
+                .unwrap_err()
+                .contains("canceled")
+        );
+    }
+    #[test]
+    #[ignore = "Requires the verified offline Kokoro voice pack"]
+    fn all_english_voices_and_speaking_speeds_generate_real_audio() {
+        let synth =
+            VoiceSynth::open(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/voice"))
+                .unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut hashes = std::collections::HashSet::new();
+        for voice in kelios_project::NARRATION_VOICES {
+            let output = scratch.path().join(format!("{}.wav", voice.id));
+            synth
+                .generate_with_options(
+                    "Hello. Your voiceover is ready.",
+                    &output,
+                    &cancel,
+                    &kelios_project::NarrationOptions {
+                        voice_id: voice.id.into(),
+                        speed_percent: 100,
+                    },
+                )
+                .unwrap();
+            let bytes = std::fs::read(&output).unwrap();
+            assert!(bytes.starts_with(b"RIFF") && bytes.len() > 32000);
+            assert!(bytes[44..].iter().any(|value| *value != 0));
+            assert!(
+                hashes.insert(format!("{:x}", Sha256::digest(&bytes))),
+                "Each selectable speaker must produce distinct speech"
+            );
+            eprintln!("Qualified speaker {}: {} bytes", voice.id, bytes.len());
+        }
+        let mut durations = Vec::new();
+        for speed_percent in [75, 100, 150] {
+            let output = scratch.path().join(format!("speed-{speed_percent}.wav"));
+            synth
+                .generate_with_options(
+                    "One hundred sixteen project tests passed.",
+                    &output,
+                    &cancel,
+                    &kelios_project::NarrationOptions {
+                        speed_percent,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let duration = kelios_encode::probe_media(&output).unwrap().duration_s;
+            assert!(duration > 0.0);
+            durations.push(duration);
+        }
+        assert!(
+            durations[0] > durations[1] && durations[1] > durations[2],
+            "Speaking speed must change synthesized duration"
+        );
+        let number = scratch.path().join("number.wav");
+        synth
+            .generate("116 project tests passed.", &number, &cancel)
+            .unwrap();
+        let number_duration = kelios_encode::probe_media(&number).unwrap().duration_s;
+        // A skipped number is much shorter than its fully spoken equivalent.
+        assert!(number_duration >= durations[1] * 0.8 && number_duration <= durations[1] * 1.3);
+        eprintln!("Speed durations: {durations:?}; spoken 116: {number_duration}");
     }
     #[test]
     #[ignore = "Requires the verified local English pack; no network access in this test"]
@@ -651,10 +826,12 @@ mod tests {
         );
         assert!(words.windows(2).all(|w| w[0].end <= w[1].start));
         assert!(words.last().unwrap().end <= duration);
-        assert!(recognizer
-            .transcribe(&wav, 0, duration, 1_000_000, &AtomicBool::new(true))
-            .unwrap_err()
-            .contains("canceled"));
+        assert!(
+            recognizer
+                .transcribe(&wav, 0, duration, 1_000_000, &AtomicBool::new(true))
+                .unwrap_err()
+                .contains("canceled")
+        );
     }
     #[test]
     fn subwords_use_reported_onsets_without_filling_silence() {
@@ -702,9 +879,11 @@ mod tests {
             speech_ranges(b"diagnostics\n3.050 -- 3.720\n4.298 -- 11.080\n", 200_000).unwrap(),
             vec![(48800, 59520), (68768, 177280)]
         );
-        assert!(speech_ranges(b"diagnostics only", 16000)
-            .unwrap()
-            .is_empty());
+        assert!(
+            speech_ranges(b"diagnostics only", 16000)
+                .unwrap()
+                .is_empty()
+        );
         for bytes in [
             b"0.900 -- 0.200".as_slice(),
             b"-1.000 -- 0.400",
@@ -837,14 +1016,16 @@ mod tests {
         ] {
             assert!(aligned_words(json.as_bytes(), 0, 2_000_000, 1_000_000).is_err());
         }
-        assert!(aligned_words(
-            br#"{"text":"","tokens":[],"timestamps":[]}"#,
-            0,
-            2_000_000,
-            1_000_000
-        )
-        .unwrap()
-        .is_empty());
+        assert!(
+            aligned_words(
+                br#"{"text":"","tokens":[],"timestamps":[]}"#,
+                0,
+                2_000_000,
+                1_000_000
+            )
+            .unwrap()
+            .is_empty()
+        );
     }
     #[test]
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
@@ -872,9 +1053,11 @@ mod tests {
         })).unwrap()).unwrap();
         assert!(Recognizer::open(fixture.path().to_path_buf()).is_ok());
         std::fs::write(fixture.path().join(&paths[0]), b"corrupted").unwrap();
-        assert!(Recognizer::open(fixture.path().to_path_buf())
-            .err()
-            .unwrap()
-            .contains("integrity check"));
+        assert!(
+            Recognizer::open(fixture.path().to_path_buf())
+                .err()
+                .unwrap()
+                .contains("integrity check")
+        );
     }
 }

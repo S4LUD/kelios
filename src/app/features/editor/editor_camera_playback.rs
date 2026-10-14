@@ -5,7 +5,7 @@ pub(super) fn layout_ranges(project: &ProjectManifest) -> Vec<(f64, f64)> {
     project
         .tracks
         .iter()
-        .find(|track| track.kind == TrackKind::Camera)
+        .find(|track| track.kind == TrackKind::Camera && !track.muted)
         .map(|track| {
             track
                 .clips
@@ -33,6 +33,15 @@ pub(super) fn active_layout(ranges: &[(f64, f64)], timeline_seconds: f64) -> usi
 #[cfg(test)]
 mod tests {
     use super::active_layout;
+
+    #[test]
+    fn hidden_camera_has_no_preview_layout_ranges() {
+        let mut project=kelios_project::ProjectManifest::new("camera",1.0,30);
+        project.add_recording_track(kelios_project::TrackKind::Camera,"camera.mp4");
+        assert_eq!(super::layout_ranges(&project),vec![(0.0,1.0)]);
+        project.tracks.iter_mut().find(|track|track.kind==kelios_project::TrackKind::Camera).unwrap().muted=true;
+        assert!(super::layout_ranges(&project).is_empty());
+    }
 
     #[test]
     fn camera_layout_switches_at_the_exact_segment_boundary() {

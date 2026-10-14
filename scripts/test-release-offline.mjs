@@ -18,6 +18,8 @@ const checks = [
   'test-local-captions.mjs',
   'test-audio-scheduling.mjs',
   'test-timeline-selection.mjs',
+  'test-voiceover-options.mjs',
+  'test-slider-feedback.mjs',
 ];
 const git = args => {
   const result = spawnSync('git', args, {cwd:root, encoding:'utf8', timeout:10000});
