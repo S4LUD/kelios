@@ -60,7 +60,6 @@ pub(super) fn VideoAdjustmentPanel(
 ) -> Element {
     let mut draft = draft;
     let mut dragging = use_signal(|| false);
-    let mut open_section = use_signal(|| Some("Light"));
     use_drop(move || draft.set(None));
     use_effect(move || {
         if !dragging() && draft().is_some() && editor_commands::editor_idle_revision().is_some() {
@@ -84,18 +83,7 @@ pub(super) fn VideoAdjustmentPanel(
                 }, "Reset all"
             }
             }
-            for group in ["Light", "Color", "Texture"] {
-                details { class: "editor-adjustment-group", open: open_section() == Some(group),
-                    summary {
-                        aria_expanded: open_section() == Some(group),
-                        onclick: move |event| {
-                            event.prevent_default();
-                            open_section.set(toggle_adjustment_section(open_section(), group));
-                        },
-                        "{group}"
-                    }
-                    div { class: "editor-adjustment-group-controls",
-            for (property, label) in VideoAdjustmentProperty::ALL.into_iter().filter(|(property, _)| adjustment_group(*property) == group) {
+            for (property, label) in VideoAdjustmentProperty::ALL {
                 {
                     let value = settings.get(property);
                     let display = if property == VideoAdjustmentProperty::Exposure {
@@ -129,47 +117,30 @@ pub(super) fn VideoAdjustmentPanel(
                     } }
                 }
             }
-                    }
-                }
-            }
         }
     }
-}
-
-fn adjustment_group(property: VideoAdjustmentProperty) -> &'static str {
-    use VideoAdjustmentProperty::*;
-    match property {
-        Exposure | Brightness | Contrast | Highlights | Shadows => "Light",
-        Saturation | Vibrance | Warmth | Tint => "Color",
-        Sharpness | Fade | Grain | Vignette => "Texture",
-    }
-}
-
-fn toggle_adjustment_section(current: Option<&'static str>, selected: &'static str) -> Option<&'static str> {
-    if current == Some(selected) { None } else { Some(selected) }
 }
 
 #[cfg(test)]
 mod panel_tests {
     use super::*;
 
-    #[test]
-    fn opening_a_section_closes_the_previous_one_and_can_close_itself() {
-        let mut current = Some("Light");
-        for selected in ["Color", "Texture", "Light", "Light", "Texture"] {
-            let previous = current;
-            current = toggle_adjustment_section(current, selected);
-            assert_eq!(current, if previous == Some(selected) { None } else { Some(selected) });
-            assert!(["Light", "Color", "Texture"].into_iter()
-                .filter(|group| current == Some(*group)).count() <= 1);
-        }
+    fn panel_fixture()->Element {
+        let session=use_signal(||None::<EditorSessionInfo>);
+        let draft=use_signal(||None::<VideoAdjustments>);
+        let busy=use_signal(||false);
+        let error=use_signal(String::new);
+        let can_undo=use_signal(||false);
+        let can_redo=use_signal(||false);
+        rsx! {VideoAdjustmentPanel {session,draft,busy,error,can_undo,can_redo}}
     }
 
     #[test]
-    fn every_adjustment_is_accessible_in_exactly_one_section() {
-        let counts: Vec<_> = ["Light", "Color", "Texture"].into_iter()
-            .map(|group| VideoAdjustmentProperty::ALL.iter().filter(|(property, _)| adjustment_group(*property) == group).count()).collect();
-        assert_eq!(counts, [5, 4, 4]);
-        assert_eq!(counts.into_iter().sum::<usize>(), VideoAdjustmentProperty::ALL.len());
+    fn every_adjustment_slider_renders_immediately() {
+        use dioxus::dioxus_core::{Mutation,VirtualDom};
+        let mut dom=VirtualDom::new(panel_fixture);
+        let mutations=dom.rebuild_to_vec();
+        let inputs=mutations.edits.iter().filter(|edit|matches!(edit,Mutation::NewEventListener {name,..} if name=="input")).count();
+        assert_eq!(inputs,VideoAdjustmentProperty::ALL.len());
     }
 }

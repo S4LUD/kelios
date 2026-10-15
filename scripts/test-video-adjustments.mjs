@@ -2,6 +2,10 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 const source = await readFile(new URL('../assets/video-adjustments.js', import.meta.url), 'utf8');
+const panel = await readFile(new URL('../src/app/features/editor/editor_video_adjustments.rs', import.meta.url), 'utf8');
+assert(panel.includes('for (property, label) in VideoAdjustmentProperty::ALL {'));
+assert(!panel.includes('details {'),'Enhance must display all adjustments without collapsible groups');
+assert(!panel.includes('open_section'));
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
 function fixture({ unsupported = false } = {}) {

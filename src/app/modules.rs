@@ -21,6 +21,8 @@ mod settings_select;
 mod markdown_reply;
 #[path = "components/settings_slider.rs"]
 mod settings_slider;
+#[path = "components/color_wheel.rs"]
+mod color_wheel;
 #[path = "components/dev_recording_settings.rs"]
 mod dev_recording_settings;
 #[path = "components/license_settings.rs"]

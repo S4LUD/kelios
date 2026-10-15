@@ -741,7 +741,6 @@ button.editor-preview-element-resize:hover { background: var(--accent-light); fi
 .editor-canvas-aspects button { min-width: 0; min-height: 34px; color: var(--text-soft); background: rgba(255,255,255,.055); border: 1px solid var(--line); border-radius: 8px; box-shadow: none; }
 .editor-canvas-aspects button.selected { color:#fff; background:#5279e8; border-color:#5279e8; }
 .editor-canvas-setting { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 12px; }
-.editor-canvas-setting input[type="color"] { width: 46px; min-width: 46px; height: 32px; padding: 2px; border: 1px solid var(--line); border-radius: 7px; background: transparent; }
 .editor-canvas-setting input[type="range"] { min-width: 70px; width: 48%; }
 .editor-click-ripple { position: absolute; display: none; box-sizing: border-box; border: 3px solid rgba(255,255,255,.9); border-radius: 50%; box-shadow: 0 0 0 1.5px rgba(10,10,10,.7); transform: translate(-50%, -50%); pointer-events: none; }
   .editor-annotation-layer { position: absolute; top: var(--preview-inset-y, 0); left: var(--preview-inset-x, 0); display: block; width: calc(100% - var(--preview-inset-x, 0px) - var(--preview-inset-x, 0px)); height: calc(100% - var(--preview-inset-y, 0px) - var(--preview-inset-y, 0px)); overflow: hidden; }
@@ -1146,12 +1145,20 @@ button.editor-toggle.active { color: #ffd4d9; background: rgba(255, 104, 121, 0.
 .editor-tools-body .editor-caption-output-row { flex-wrap: wrap; gap: 8px; font-size: 12px; }
 .editor-tools-body .editor-canvas-setting { display: flex; align-items: stretch; flex-direction: column; gap: 8px; }
 .editor-tools-body .editor-canvas-setting > span { font-size: 13px; }
-.editor-canvas-color-control { display:flex; align-items:center; gap:12px; padding:8px 10px; background:var(--control-surface); border-radius:8px; cursor:pointer; }
-.editor-canvas-color-value { color:var(--text); font-family:ui-monospace, monospace; font-size:13px; letter-spacing:.03em; }
-.editor-tools-body .editor-canvas-setting input[type="color"] { width:32px; min-width:32px; height:32px; min-height:32px; padding:0; border:1px solid var(--line-strong); border-radius:6px; overflow:hidden; cursor:pointer; }
-.editor-canvas-color-control input::-webkit-color-swatch-wrapper { padding:0; }
-.editor-canvas-color-control input::-webkit-color-swatch { border:0; border-radius:5px; }
-.editor-canvas-color-control input:focus-visible { outline:2px solid var(--focus-ring); outline-offset:2px; }
+.editor-canvas-background, .canvas-color-picker { display:flex; flex-direction:column; gap:12px; min-width:0; }
+.editor-canvas-background > span { color:var(--text-soft); font-size:13px; }
+.editor-tools-body button.canvas-color-wheel { position:relative; display:block; align-self:center; flex:none; width:184px; min-width:184px; height:184px; min-height:184px; margin:4px 0; padding:0; border:0; border-radius:50%; background:radial-gradient(closest-side,#fff,rgba(255,255,255,0)),conic-gradient(from 90deg,#f00,#f0f,#00f,#0ff,#0f0,#ff0,#f00); box-shadow:0 0 0 1px var(--line-strong); cursor:crosshair; touch-action:none; }
+.editor-tools-body button.canvas-color-wheel:hover { filter:none; transform:none; }
+.editor-tools-body button.canvas-color-wheel:active { transform:none; }
+.canvas-color-wheel:focus-visible { outline:2px solid var(--focus-ring); outline-offset:4px; }
+.canvas-color-marker { position:absolute; z-index:1; width:12px; height:12px; border:2px solid #fff; border-radius:50%; transform:translate(-50%,-50%); box-shadow:0 0 0 1px rgba(0,0,0,.65); pointer-events:none; }
+.canvas-color-brightness { display:flex; flex-direction:column; gap:8px; }
+.canvas-color-brightness > span { display:flex; justify-content:space-between; color:var(--text-soft); font-size:13px; }
+.canvas-color-brightness output { font-size:12px; font-variant-numeric:tabular-nums; }
+.canvas-color-brightness input.settings-slider { width:100%; }
+.canvas-color-hex-row { display:flex; align-items:center; gap:10px; color:var(--text-soft); font-size:13px; }
+.canvas-color-swatch { width:32px; height:32px; flex:0 0 32px; border:1px solid var(--line-strong); border-radius:7px; }
+.canvas-color-hex-row input { flex:1; min-width:0; font-family:var(--mono); }
 .editor-tools-body .editor-canvas-setting input[type="range"] { width: 100%; min-width: 0; }
 .editor-adjustment-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .editor-adjustment-toolbar .editor-adjustment-reset-all { margin: 0; align-self: auto; white-space: nowrap; }
@@ -1159,19 +1166,12 @@ button.editor-toggle.active { color: #ffd4d9; background: rgba(255, 104, 121, 0.
 .editor-tools-body .editor-video-adjustment-label small { flex: 0 0 auto; font-size: 12px; white-space: nowrap; }
 .editor-tools-body .editor-video-adjustment-label button { color: var(--text-soft); }
 .editor-tools-body .editor-adjustment-reset-all { color: var(--text-soft); background: transparent; border: 1px solid var(--line-strong); font-size: 12px; }
-.editor-adjustment-group,
 .editor-caption-create { min-width: 0; border: 0; border-radius: 0; }
-.editor-adjustment-group > summary,
 .editor-caption-create > summary { display: flex; min-height: 38px; padding: 0; align-items: center; justify-content: space-between; color: var(--text); cursor: pointer; list-style: none; font-size: 14px; font-weight: 600; line-height: 1.4; }
-.editor-adjustment-group > summary::-webkit-details-marker,
 .editor-caption-create > summary::-webkit-details-marker { display: none; }
-.editor-adjustment-group > summary::after,
 .editor-caption-create > summary::after { width: 6px; height: 6px; margin-right: 3px; content: ""; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(45deg); }
-.editor-adjustment-group[open] > summary::after,
 .editor-caption-create[open] > summary::after { transform: rotate(225deg); }
-.editor-adjustment-group > summary:focus-visible,
 .editor-caption-create > summary:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; border-radius: 9px; }
-.editor-adjustment-group-controls { display: flex; padding: 8px 10px 12px; flex-direction: column; gap: 14px; }
 .editor-tools-body .editor-manual-caption-form { margin: 0; padding: 12px 0 0; gap: 12px; border: 0; background: transparent; }
 .editor-ai-header { min-height: 44px; padding: 8px 12px; flex: 0 0 auto; }
 .editor-ai-header strong { flex: 1; color: var(--text); font-size: 15px; }

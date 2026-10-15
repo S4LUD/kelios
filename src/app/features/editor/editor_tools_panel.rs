@@ -204,24 +204,10 @@ pub(super) fn EditorToolsPanel(
                                         }
                                     }
                                 }
-                                label { class: "editor-canvas-setting",
-                                    span { "Background" }
-                                    span { class: "editor-canvas-color-control",
-                                    input {
-                                        r#type: "color",
-                                        aria_label: "Canvas background color",
-                                        value: "#{canvas.background_rgb:06X}",
-                                        onchange: move |event| {
-                                            if let Ok(rgb) = u32::from_str_radix(event.value().trim_start_matches('#'), 16) {
-                                                submit_editor_edit(
-                                                    EditOperation::PatchOutputCanvas { aspect: None, background_rgb: Some(rgb), padding_percent: None },
-                                                    session, busy, error, can_undo, can_redo,
-                                                );
-                                            }
-                                        }
-                                    }
-                                    span { class: "editor-canvas-color-value", "#{canvas.background_rgb:06X}" }
-                                    }
+                                div {class:"editor-canvas-background",
+                                    span {"Background"}
+                                    color_wheel::ColorWheel {key:"canvas-color-{active.output_path}",value:canvas.background_rgb,disabled:busy(),saving:editor_commands::editor_edits_pending(),
+                                        oncommit:move |rgb|submit_editor_edit(EditOperation::PatchOutputCanvas {aspect:None,background_rgb:Some(rgb),padding_percent:None},session,busy,error,can_undo,can_redo)}
                                 }
                                 label { class: "editor-canvas-setting",
                                     span { "Padding: {shown_padding}%" }
