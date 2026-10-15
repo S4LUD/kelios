@@ -57,6 +57,7 @@ pub(super) fn CaptionTimeline(
     mut playing: Signal<bool>,
     mut playhead_seconds: Signal<f64>,
     magnetic_snapping: Signal<bool>,
+    trim_edge:Option<u64>,
 ) -> Element {
     let mut actions = consume_context::<element_editor::ElementActionContext>();
     let mut dragging = use_signal(|| None::<CaptionDrag>);
@@ -69,6 +70,9 @@ pub(super) fn CaptionTimeline(
                 div {class:"timeline-track-label",title:"Captions",aria_label:"Captions",Captions {size:18,stroke_width:2}}
                 div {class:"timeline-lane",id:"caption-lane-{transcript.id}",onclick:move |_|on_select.call(String::new()),
                     span {class:"timeline-playhead-segment",aria_hidden:"true"}
+                    if let Some(edge)=trim_edge {
+                        span {class:"timeline-trim-guide",style:format!("left:{:.8}%;",(edge as f64*100.0/duration).clamp(0.0,100.0)),aria_hidden:"true"}
+                    }
                     if let Some(target)=timeline_selection::snap_target() {
                         span {class:"timeline-snap-guide",style:format!("left:{:.8}%;",target as f64*100.0/duration),aria_hidden:"true"}
                     }

@@ -33,6 +33,7 @@ pub(super) fn TimelineTracks(
     playhead_seconds: Signal<f64>,
     dragging_clip: Signal<Option<TimelineClipDrag>>,
     drag_snapshot: Option<TimelineClipDrag>,
+    trim_edge:Option<u64>,
     drag_positions: std::collections::HashMap<String, u64>,
     duration: u64,
     ticks_per_second: u32,
@@ -112,6 +113,9 @@ pub(super) fn TimelineTracks(
                     span {
                         class: "timeline-playhead-segment",
                         aria_hidden: "true"
+                    }
+                    if let Some(edge)=trim_edge {
+                        span {class:"timeline-trim-guide",style:format!("left:{:.8}%;",(edge as f64*100.0/duration.max(1) as f64).clamp(0.0,100.0)),aria_hidden:"true"}
                     }
                     if let Some(target)=timeline_selection::snap_target() {
                         span {class:"timeline-snap-guide",style:format!("left:{:.8}%;",target as f64*100.0/duration as f64),aria_hidden:"true"}

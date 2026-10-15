@@ -137,6 +137,11 @@ pub(super) fn TimelineView(
     let delete_clip_id = selected_clip.clone();
     let can_delete_selected=can_delete_selected && selection_count<=1;
     let drag_snapshot = dragging_clip.read().clone().filter(|drag| drag.active);
+    let trim_readout=timeline_selection::trim_readout().or_else(||drag_snapshot.as_ref().and_then(|drag|match drag.kind {
+        TimelineClipDragKind::TrimStart=>Some((true,drag.proposed_start_ticks,drag.proposed_duration_ticks)),
+        TimelineClipDragKind::TrimEnd=>Some((false,drag.proposed_start_ticks.saturating_add(drag.proposed_duration_ticks),drag.proposed_duration_ticks)),
+        TimelineClipDragKind::Move=>None,
+    }));
     let drag_positions = timeline_drag_positions(&project, drag_snapshot.as_ref());
     let zoom = TIMELINE_ZOOM_LEVELS[zoom_index().min(TIMELINE_ZOOM_LEVELS.len() - 1)];
     let timeline_width_percent = zoom * 100.0;
@@ -330,12 +335,18 @@ pub(super) fn TimelineView(
                     }
                 }
                 div { class: "timeline-toolbar-group timeline-toolbar-end",
+                    if let Some((start,edge,length))=trim_readout {
+                        span {class:"timeline-duration timeline-trim-time",role:"status",aria_live:"off",
+                            {format!("{} {} · Length {}",if start {"Start"}else{"End"},fmt_timeline_time(edge as f64/f64::from(ticks_per_second),true),fmt_timeline_time(length as f64/f64::from(ticks_per_second),true))}
+                        }
+                    } else {
                     span { class: "timeline-duration", "data-editor-playback-clock": "true", "data-clock-milliseconds": show_milliseconds.to_string(),
                         {format!(
                             "{} / {}",
                             fmt_timeline_time(current_seconds, show_milliseconds),
                             fmt_timeline_time(duration_seconds, show_milliseconds)
                         )}
+                    }
                     }
                     div { class: "timeline-zoom-control", aria_label: "Timeline zoom",
                         button {
@@ -569,6 +580,12 @@ pub(super) fn TimelineView(
                         if magnetic_snapping() && let Some(target)=drag_snapshot.as_ref().and_then(|drag|drag.snap_target) {
                             span {class:"timeline-snap-guide",style:format!("left:{:.8}%;",target as f64*100.0/duration as f64),aria_hidden:"true"}
                         }
+                        if let Some((start,edge,_))=trim_readout {
+                            span {class:"timeline-trim-guide",style:format!("left:{:.8}%;",(edge as f64*100.0/duration.max(1) as f64).clamp(0.0,100.0)),aria_hidden:"true"}
+                            span {class:"timeline-trim-label",style:format!("left:clamp(68px,{:.8}%,calc(100% - 68px));",(edge as f64*100.0/duration.max(1) as f64).clamp(0.0,100.0)),aria_hidden:"true",
+                                {format!("{} {}",if start {"Start"}else{"End"},fmt_timeline_time(edge as f64/f64::from(ticks_per_second),true))}
+                            }
+                        }
                     }
                     div { class: "timeline-ruler-add-spacer" }
                     TimelineTracks {
@@ -586,6 +603,7 @@ pub(super) fn TimelineView(
                         playhead_seconds,
                         dragging_clip,
                         drag_snapshot: drag_snapshot.clone(),
+                        trim_edge:trim_readout.map(|(_,edge,_)|edge),
                         drag_positions: drag_positions.clone(),
                         duration,
                         ticks_per_second,
@@ -595,6 +613,7 @@ pub(super) fn TimelineView(
                     }
                     caption_timeline::CaptionTimeline {
                         magnetic_snapping,
+                        trim_edge:trim_readout.map(|(_,edge,_)|edge),
                         project: project.clone(), selected_clip: selected_clip.clone(), on_select,
                         session, busy, error, can_undo, can_redo, playing, playhead_seconds,
                     }

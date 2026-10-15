@@ -9,6 +9,7 @@ struct VoicePart {
     text: String,
     start: u64,
     end: Option<u64>,
+    limit:Option<u64>,
 }
 #[derive(Clone)]
 struct NarrationJob {
@@ -93,7 +94,7 @@ async fn begin_editor_narration(
         let mut parts = Vec::new();
         let mut letters = 0usize;
         let mut duration = 0u64;
-        for segment in &transcript.segments {
+        for (index,segment) in transcript.segments.iter().enumerate() {
             let text = segment.text();
             let count = text.chars().count();
             letters = letters.saturating_add(count);
@@ -111,6 +112,7 @@ async fn begin_editor_narration(
                 text,
                 start: segment.start_ticks,
                 end: Some(segment.end_ticks),
+                limit:match current.project.caption_voice_span_limit(id,index) {Ok(limit)=>Some(limit),Err(error)=>return OpResult::err(error)},
             });
         }
         parts
@@ -119,6 +121,7 @@ async fn begin_editor_narration(
             text,
             start: start_ticks,
             end: None,
+            limit:None,
         }]
     };
     let root = match app.path().resource_dir() {
@@ -192,15 +195,18 @@ async fn begin_editor_narration(
                         }
                     })?;
                 let duration = if let Some(end) = part.end {
+                    let ticks=f64::from(current.project.timebase.ticks_per_second);
+                    let limit=part.limit.ok_or("Caption timing is unavailable.")?;
+                    let duration=end-part.start;
+                    if duration!=limit {return Err("Caption timing changed. Create the voice again.".into());}
                     kelios_encode::fit_caption_voice(
                         &natural,
                         &output,
-                        (end - part.start) as f64
-                            / f64::from(current.project.timebase.ticks_per_second),
+                        duration as f64 / ticks,
                         &cancel,
                     )
                     .map_err(|e| format!("Caption {}: {e}", index + 1))?;
-                    end - part.start
+                    duration
                 } else {
                     let probe = kelios_encode::probe_media(&output)
                         .map_err(|_| "Could not read the created voice.")?;

@@ -153,7 +153,7 @@ pub(super) fn EditorToolsPanel(
                     }
                 } else if matches!(active_tool().as_str(), "media" | "audio") {
                     if active_tool()=="audio" {
-                        narration_creator::NarrationCreator {session,can_undo,can_redo,playhead_seconds,playing}
+                        narration_creator::NarrationTrigger {}
                         voice_enhancement::VoiceEnhancement {session,can_undo,can_redo}
                     }
                     EditorAssetLibrary {

@@ -3,7 +3,16 @@
 use super::*;
 
 impl ProjectManifest {
-    /// Each voice asset was fitted to its caption's exact timeline span.
+    /// Caption voiceovers occupy exactly the visible caption window. Never
+    /// borrow gaps, move caption timing, or extend the project.
+    pub fn caption_voice_span_limit(&self,transcript_id:&str,index:usize)->Result<u64,String> {
+        let track=self.transcripts.iter().find(|track|track.id==transcript_id).ok_or("Captions are unavailable.")?;
+        let segment=track.segments.get(index).ok_or("Caption is unavailable.")?;
+        if segment.end_ticks>self.duration_ticks {return Err("Caption timing is outside the video.".into());}
+        segment.end_ticks.checked_sub(segment.start_ticks).filter(|span|*span>0).ok_or_else(||"Caption timing is invalid.".into())
+    }
+    /// Each voice asset retains natural speed, padded to the caption's
+    /// duration when shorter. Longer speech is rejected before publication.
     /// Replaces only the explicitly owned caption voice lane; music and other
     /// imported audio remain untouched. Publication remains caller-transactional.
     pub fn install_caption_voice(&mut self,transcript_id:&str,track_id:String,asset_ids:&[String])->Result<(),String> {
@@ -17,10 +26,11 @@ impl ProjectManifest {
         candidate.caption_voice_track_id=None;
         if candidate.tracks.iter().any(|t|t.id==track_id) {return Err("Voice track already exists.".into());}
         let mut clips=Vec::new();
-        for (segment,asset_id) in transcript.segments.iter().zip(asset_ids) {
+        for (index,(segment,asset_id)) in transcript.segments.iter().zip(asset_ids).enumerate() {
             let asset=candidate.assets.iter().find(|a|&a.id==asset_id).ok_or("Created voice is missing.")?;
-            let duration=segment.end_ticks-segment.start_ticks;
-            if asset.kind!=AssetKind::Audio || !asset.generated || asset.duration_ticks!=duration {return Err("Created voice has incorrect timing.".into());}
+            let duration=asset.duration_ticks;
+            if asset.kind!=AssetKind::Audio || !asset.generated
+                || duration!=self.caption_voice_span_limit(transcript_id,index)? {return Err("Created voice has incorrect timing.".into());}
             clips.push(TimelineClip{id:format!("clip-{asset_id}"),asset_id:asset_id.clone(),timeline_start_ticks:segment.start_ticks,
                 source_start_ticks:0,duration_ticks:duration,source_duration_ticks:None,speed_milli:1000,
                 visual:Default::default(),audio:Default::default(),transition_out:None});
@@ -207,14 +217,39 @@ mod tests {
         assert_eq!(p.duration_ticks,10_000_000);
         add(&mut p,"music",1_000_000,false);
         p.apply_edit(EditOperation::AddAssetToTimeline{asset_id:"music".into(),timeline_start_ticks:0,as_element:false}).unwrap();
+        let captions=p.transcripts.clone();
         add(&mut p,"c",1_000_000,true);add(&mut p,"d",2_000_000,true);
         p.install_caption_voice(&transcript,"voice-2".into(),&["c".into(),"d".into()]).unwrap();
         assert!(p.tracks.iter().flat_map(|t|&t.clips).any(|c|c.asset_id=="music"));
         assert!(!p.tracks.iter().flat_map(|t|&t.clips).any(|c|c.asset_id=="a" || c.asset_id=="b"));
         assert_eq!(p.caption_voice_track_id.as_deref(),Some("voice-2"));
+        let regenerated=p.tracks.iter().find(|track|track.id=="voice-2").unwrap();
+        assert_eq!(regenerated.clips.iter().map(|clip|(clip.timeline_start_ticks,clip.duration_ticks,clip.speed_milli)).collect::<Vec<_>>(),vec![(2_000_000,1_000_000,1000),(5_000_000,2_000_000,1000)]);
+        assert_eq!(p.transcripts,captions);
+        assert_eq!(p.duration_ticks,10_000_000);
         let before=p.clone();
         assert!(p.install_caption_voice(&transcript,"bad".into(),&["a".into()]).is_err());
         assert_eq!(p,before);p.validate().unwrap();
+    }
+    #[test]
+    fn caption_voice_rejects_overlap_and_overflow_without_replacing_existing_audio() {
+        let mut project=ProjectManifest::new("voice-gaps",5.0,30);
+        project.add_recording_track(TrackKind::Screen,"screen.mp4");
+        project.apply_edit(EditOperation::AddCaption {start_ticks:0,end_ticks:1_000_000,text:"First".into()}).unwrap();
+        project.apply_edit(EditOperation::AddCaption {start_ticks:2_000_000,end_ticks:3_000_000,text:"Second".into()}).unwrap();
+        let track=project.transcripts[0].id.clone();
+        assert_eq!(project.caption_voice_span_limit(&track,0).unwrap(),1_000_000);
+        assert_eq!(project.caption_voice_span_limit(&track,1).unwrap(),1_000_000);
+        assert!(project.caption_voice_span_limit(&track,2).is_err());
+        for (a,b) in [(1_000_001,1_000_000),(1_000_000,1_000_001),(999_999,1_000_000),(2_000_000,1_000_000)] {
+            let mut candidate=project.clone();
+            for (id,duration) in [("a",a),("b",b)] {
+                candidate.assets.push(ProjectAsset {id:id.into(),kind:AssetKind::Audio,display_name:None,is_element:false,generated:true,relative_path:format!("{id}.wav"),duration_ticks:duration,waveform:None});
+            }
+            let original=candidate.clone();
+            assert!(candidate.install_caption_voice(&track,"voice".into(),&["a".into(),"b".into()]).is_err());
+            assert_eq!(candidate,original);
+        }
     }
     #[test]
     fn caption_timing_moves_resizes_and_rejects_overlap_transactionally() {

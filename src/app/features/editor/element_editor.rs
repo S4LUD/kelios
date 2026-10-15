@@ -283,6 +283,7 @@ fn ClipSettings(
             }
         });
     };
+    let voice_segment=selected_id.clone();
     rsx! {
         if !open() {
             if let Some((id,x,y))=(actions.menu)().filter(|(id,..)|id==&selected_id) {
@@ -292,6 +293,7 @@ fn ClipSettings(
                     on_duplicate,
                     on_delete:move |_|{actions.menu.set(None);on_delete.call(());},
                     on_trim:move |_|{actions.menu.set(None);on_trim.call(());},
+                    on_create_voice:move |_|{actions.menu.set(None);narration_creator::request_voiceover(Some(voice_segment.clone()));},
                 }
             }
         } else {
@@ -316,6 +318,7 @@ fn ElementContextMenu(
     caption: bool,
     can_trim: bool,
     on_trim: EventHandler<()>,
+    #[props(default)] on_create_voice:Option<EventHandler<()>>,
 ) -> Element {
     rsx! {
         button { class:"element-context-dismiss", aria_label:"Dismiss clip menu", tabindex:"-1",
@@ -323,7 +326,7 @@ fn ElementContextMenu(
             oncontextmenu:move |event|{event.prevent_default();event.stop_propagation();on_close.call(());},
         }
         div { id:"editor-element-context-menu", class:"dropdown-menu element-context-menu", role:"menu", aria_label:if caption {"Caption actions"}else if audio {"Audio clip actions"}else{"Element actions"},
-            style:format!("left:clamp(8px,{x}px,calc(100vw - 198px));top:clamp(8px,{y}px,calc(100dvh - {}px));",if caption {100}else if audio && can_trim {180}else{140}),
+            style:format!("left:clamp(8px,{x}px,calc(100vw - 198px));top:clamp(8px,{y}px,calc(100dvh - {}px));",if audio && can_trim {180}else{140}),
             onmounted:move |_| {
                 spawn(async move { next_animation_frame().await; focus_element_menu_item(0); });
             },
@@ -339,7 +342,7 @@ fn ElementContextMenu(
                         event.prevent_default();
                         let active = web_sys::window().and_then(|w|w.document()).and_then(|d|d.active_element())
                             .and_then(|e|e.get_attribute("data-menu-index")).and_then(|v|v.parse::<i32>().ok()).unwrap_or(0);
-                        let count=if on_duplicate.is_none() {2}else if audio && can_trim {4}else{3};
+                        let count=if caption && on_create_voice.is_some() {3}else if on_duplicate.is_none() {2}else if audio && can_trim {4}else{3};
                         let next = match event.key() {Key::Home=>0,Key::End=>count-1,Key::ArrowUp=>(active+count-1)%count,_=>(active+1)%count};
                         focus_element_menu_item(next);
                     },
@@ -350,7 +353,12 @@ fn ElementContextMenu(
             if let Some(on_duplicate)=on_duplicate {
                 button { class:"dropdown-option", role:"menuitem", "data-menu-index":"1", disabled:busy(), onclick:move |_|on_duplicate.call(()), Copy {size:15} "Duplicate" }
             }
-            button { class:"dropdown-option", role:"menuitem", "data-menu-index":if on_duplicate.is_some() {"2"}else{"1"}, disabled:busy(), onclick:move |_|on_delete.call(()), Trash {size:15} "Delete" }
+            if caption {
+                if let Some(on_create_voice)=on_create_voice {
+                    button {class:"dropdown-option",role:"menuitem","data-menu-index":"1",disabled:busy(),onclick:move |_|on_create_voice.call(()),Volume2 {size:15}"Create voiceover"}
+                }
+            }
+            button { class:"dropdown-option", role:"menuitem", "data-menu-index":if on_duplicate.is_some() || (caption && on_create_voice.is_some()) {"2"}else{"1"}, disabled:busy(), onclick:move |_|on_delete.call(()), Trash {size:15} "Delete" }
             if audio && can_trim {
                 button {class:"dropdown-option",role:"menuitem","data-menu-index":"3",disabled:busy(),onclick:move |_|on_trim.call(()), Scissors {size:15} "Trim to video end"}
             }
@@ -383,7 +391,7 @@ mod tests {
         let busy = use_signal(|| false);
         rsx! {ElementContextMenu {x:0.0,y:0.0,busy,caption:true,audio:false,can_trim:false,
         on_close:move |_|{},on_edit:move |_|{},on_duplicate:None,
-        on_delete:move |_|{},on_trim:move |_|{},}}
+        on_delete:move |_|{},on_trim:move |_|{},on_create_voice:move |_|{},}}
     }
     fn element_menu() -> Element {
         let busy = use_signal(|| false);
@@ -400,9 +408,10 @@ mod tests {
 
     #[test]
     fn shared_clip_menu_exposes_only_supported_actions() {
-        // Dismiss + Edit + Delete; elements also Duplicate, audio also Trim.
+        // Dismiss + Edit + Delete; captions add voiceover, elements Duplicate,
+        // and audio adds both Duplicate and Trim.
         for (fixture, expected) in [
-            (caption_menu as fn() -> Element, 3),
+            (caption_menu as fn() -> Element, 4),
             (element_menu, 4),
             (audio_menu, 5),
         ] {

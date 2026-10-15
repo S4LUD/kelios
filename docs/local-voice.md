@@ -23,10 +23,14 @@ SHA-256; test-voiceover-options.mjs checks every packaged sample. Samples are
 not regenerated on application startup or when a user chooses a voice.
 Create a voice from Audio → Create voiceover. When captions exist, caption
 mode is the default. It creates one voice clip per caption at that caption's
-start/end, preserves gaps, and publishes the completed voice clips together.
-Shorter speech retains natural speed and is padded with silence; longer speech
-is sped up without pitch changes, up to 2x. If a line cannot fit, creation stops
-without publishing partial clips and asks for more time or shorter text.
+start and end and publishes the completed voice clips together. Shorter speech
+keeps its natural speed and is padded to the caption duration. Longer speech
+uses the exact required pitch-preserving tempo increase, at most 1.2x (20%),
+rather than rounding to a fixed rate or borrowing a gap. Caption text and timing
+remain unchanged. If a line needs more acceleration,
+creation stops without publishing partial clips and reports the caption number,
+required speech duration and caption length, asking to extend that caption or
+shorten its text.
 Regeneration replaces only the explicitly tracked generated clips, preserving
 other audio even when it shares their lane. Original assets remain for Undo.
 Caption text/timing changes after creation require explicit regeneration.
@@ -90,9 +94,12 @@ existing atomic publication, revision checking, original audio and undo behavior
 Example options: George at 0.85x is
 `{"voice_id":"bm_george","speed_percent":85}`. An unavailable voice or speed
 returns an error without starting a job. After cancel or a project edit, a
-preview must be regenerated. Caption-based creation still fits speech to each
-caption window: long speech may speed up to fit, so the chosen speed is a
-preferred delivery rather than a guarantee that overrides caption timing.
+preview must be regenerated. Caption-based creation respects the requested
+synthesis speed as its starting point, with at most 20% extra tempo compression
+when needed. Audio start and duration
+must exactly match the corresponding caption, even when a following gap is free.
+An overlong line fails the entire job before any timeline publication; existing
+voiceover clips, captions and microphone audio remain intact.
 
 Every copy of the voice worker must include resources/voice/licenses and
 resources/voice/sources; do not distribute just the executable/DLLs.

@@ -5,6 +5,7 @@ use kelios_project::SelectionTransform;
 struct GroupDrag {
     project: ProjectManifest,
     ids: Vec<String>,
+    anchor:String,
     mode: SelectionTransform,
     pointer: i32,
     element: String,
@@ -160,8 +161,8 @@ pub(super) fn consume_click() -> bool {
     value
 }
 
-/// Ctrl-click only toggles selection. An ordinary press on one of several
-/// selected clips arms a horizontal group gesture without changing lanes.
+/// Ctrl-click only toggles selection. Single edge resizes and presses
+/// on a selected group share a horizontal gesture and pending-save preview.
 pub(super) fn arm(id: &str, element: &str, event: &PointerEvent, mode: SelectionTransform) -> bool {
     let Some(mut context) = try_consume_context::<TimelineSelection>() else {
         return false;
@@ -193,10 +194,8 @@ pub(super) fn arm(id: &str, element: &str, event: &PointerEvent, mode: Selection
         context.suppress_click.set(true);
         return true;
     }
-    let ids = context.ids.peek().clone();
-    if ids.len() < 2 || !ids.iter().any(|item| item == id) {
-        return false;
-    }
+    let Some(ids)=gesture_ids(context.ids.peek().clone(),id,mode) else {return false;};
+    if ids!=*context.ids.peek() {context.ids.set(ids.clone());context.on_select.call(id.to_owned());}
     event.prevent_default();
     event.stop_propagation();
     context.suppress_click.set(false);
@@ -219,6 +218,7 @@ pub(super) fn arm(id: &str, element: &str, event: &PointerEvent, mode: Selection
     context.drag.set(Some(GroupDrag {
         project: active.project,
         ids,
+        anchor:id.to_owned(),
         mode,
         pointer: event.data().pointer_id(),
         element: element.to_owned(),
@@ -233,6 +233,14 @@ pub(super) fn arm(id: &str, element: &str, event: &PointerEvent, mode: Selection
         timings: Vec::new(),
     }));
     true
+}
+
+/// Single edge resizes need the same pending-save preview as groups. Single
+/// clip moves retain their existing reorder and cross-lane gestures.
+fn gesture_ids(selected:Vec<String>,id:&str,mode:SelectionTransform)->Option<Vec<String>> {
+    if selected.len()>1 && selected.iter().any(|item|item==id) {return Some(selected);}
+    if mode!=SelectionTransform::Move {return Some(vec![id.to_owned()]);}
+    None
 }
 
 pub(super) fn move_pointer(event: &PointerEvent) -> bool {
@@ -433,6 +441,22 @@ pub(super) fn snap_target() -> Option<u64> {
         .and_then(|d| d.snap)
 }
 
+fn resized_edge(mode:SelectionTransform,start:u64,duration:u64)->Option<(bool,u64,u64)> {
+    match mode {
+        SelectionTransform::TrimStart=>Some((true,start,duration)),
+        SelectionTransform::TrimEnd=>Some((false,start.saturating_add(duration),duration)),
+        SelectionTransform::Move=>None,
+    }
+}
+
+pub(super) fn trim_readout()->Option<(bool,u64,u64)> {
+    let context=try_consume_context::<TimelineSelection>()?;
+    let drag=context.drag.read();
+    let drag=drag.as_ref().filter(|drag|drag.active)?;
+    let (_,start,duration)=drag.timings.iter().find(|(id,..)|id==&drag.anchor)?;
+    resized_edge(drag.mode,*start,*duration)
+}
+
 pub(super) fn cancel() {
     let Some(mut context) = try_consume_context::<TimelineSelection>() else {
         return;
@@ -501,6 +525,27 @@ fn magnetic_group_delta(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resize_readout_uses_the_actual_edge_and_length_without_snapping() {
+        assert_eq!(resized_edge(SelectionTransform::TrimStart,1_234_567,2_345_678),Some((true,1_234_567,2_345_678)));
+        assert_eq!(resized_edge(SelectionTransform::TrimEnd,1_234_567,2_345_678),Some((false,3_580_245,2_345_678)));
+        assert_eq!(resized_edge(SelectionTransform::Move,1,2),None);
+    }
+
+    #[test]
+    fn single_edge_resizes_use_the_pending_save_gesture_without_changing_moves() {
+        for mode in [SelectionTransform::TrimStart,SelectionTransform::TrimEnd] {
+            assert_eq!(gesture_ids(Vec::new(),"caption-segment:a",mode),Some(vec!["caption-segment:a".into()]));
+        }
+        for mode in [SelectionTransform::TrimStart,SelectionTransform::TrimEnd] {
+            assert_eq!(gesture_ids(vec!["other".into()],"audio",mode),Some(vec!["audio".into()]));
+        }
+        assert_eq!(gesture_ids(vec!["audio".into()],"audio",SelectionTransform::Move),None);
+        assert_eq!(gesture_ids(vec!["caption-segment:a".into()],"caption-segment:a",SelectionTransform::Move),None);
+        assert_eq!(gesture_ids(vec!["element".into()],"element",SelectionTransform::Move),None);
+        assert_eq!(gesture_ids(vec!["audio".into(),"caption-segment:a".into()],"audio",SelectionTransform::TrimEnd),Some(vec!["audio".into(),"caption-segment:a".into()]));
+    }
     #[test]
     fn ctrl_click_adds_and_removes_without_losing_the_other_clips() {
         let (selected, primary) = toggle_selection(vec!["a".into()], "b");

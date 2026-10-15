@@ -2,6 +2,26 @@ use super::*;
 use automatic_captions::caption_call;
 
 #[derive(Clone,Copy)]
+pub(super) struct NarrationLaunch {pub request:Signal<Option<Option<String>>>}
+
+fn voiceover_caption_track(project:&ProjectManifest,selected:Option<&str>)->Option<String> {
+    project.transcripts.iter().find(|track|!track.segments.is_empty()
+        && selected.is_none_or(|id|track.segments.iter().any(|segment|format!("caption-segment:{}",segment.id)==id)))
+        .map(|track|track.id.clone())
+}
+
+pub(super) fn request_voiceover(caption_segment:Option<String>) {
+    if !pro_ui().access().ai_editing {request_pro("Voice creation requires Pro.");return;}
+    if let Some(mut launch)=try_consume_context::<NarrationLaunch>() {launch.request.set(Some(caption_segment));}
+}
+
+#[component]
+pub(super) fn NarrationTrigger() -> Element {
+    rsx! {button {class:"editor-caption-generate",onclick:move |_|request_voiceover(None),
+        Volume2 {size:16},span {"Create voiceover"},span {class:"editor-pro-badge","Pro"}}}
+}
+
+#[derive(Clone,Copy)]
 pub(super) struct NarrationFeedback {
     pub notice:Signal<String>,
     pub reveal:Signal<Option<(String,Vec<String>)>>,
@@ -41,6 +61,19 @@ mod preview_tests {
         for voice in kelios_project::NARRATION_VOICES {assert!(voice_preview_source(voice.id).is_some());}
         assert_eq!(VOICE_PREVIEWS.len(),kelios_project::NARRATION_VOICES.len());
         assert!(voice_preview_source("../../anything").is_none());
+    }
+    #[test]
+    fn context_menu_uses_the_clicked_caption_track_and_rejects_deleted_captions() {
+        let mut project=ProjectManifest::new("captions",5.0,30);
+        for id in ["first","second"] {
+            project.transcripts.push(kelios_project::TranscriptTrack {id:id.into(),language:"en".into(),source_track_id:None,
+                segments:vec![kelios_project::TranscriptSegment {id:format!("segment-{id}"),start_ticks:0,end_ticks:1_000_000,linked_media:false,words:Vec::new()}]});
+        }
+        assert_eq!(voiceover_caption_track(&project,None),Some("first".into()));
+        assert_eq!(voiceover_caption_track(&project,Some("caption-segment:segment-second")),Some("second".into()));
+        assert_eq!(voiceover_caption_track(&project,Some("caption-segment:deleted")),None);
+        project.transcripts.clear();
+        assert_eq!(voiceover_caption_track(&project,None),None);
     }
     #[test]
     fn completion_selects_only_new_generated_audio_not_existing_media() {
@@ -110,6 +143,18 @@ pub(super) fn NarrationCreator(
     let mut error = use_signal(String::new);
     let mut epoch = use_signal(|| 0u64);
     let mut owner = use_signal(|| None::<EditorRevisionInfo>);
+    let mut launch=use_context::<NarrationLaunch>();
+    use_effect(move || {
+        let Some(segment)=(launch.request)() else {return;};
+        launch.request.set(None);
+        if *busy.peek() || *applying.peek() {return;}
+        if !pro_ui().access().ai_editing {request_pro("Voice creation requires Pro.");return;}
+        let track=session.peek().as_ref().and_then(|active|voiceover_caption_track(&active.project,segment.as_deref()));
+        if segment.is_some() && track.is_none() {return;}
+        caption_track.set(track);
+        error.set(String::new());
+        open.set(true);
+    });
     let disposed = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
     let disposal = disposed.clone();
     let cancel = use_callback(move |()| {
@@ -274,13 +319,6 @@ pub(super) fn NarrationCreator(
     let selected_voice_name=kelios_project::NARRATION_VOICES.iter()
         .find(|voice|voice.id==voice_id()).map_or("Selected voice",|voice|voice.name);
     rsx! {
-        button {class:"editor-caption-generate",onclick:move |_|{
-            if !pro_ui().access().ai_editing {request_pro("Voice creation requires Pro.");return;}
-            if let Some(transcript)=session.read().as_ref().and_then(|s|s.project.transcripts.iter().find(|t|!t.segments.is_empty())) {
-                caption_track.set(Some(transcript.id.clone()));
-            } else {caption_track.set(None);}
-            error.set(String::new());open.set(true);
-        },Volume2 {size:16},span {"Create voiceover"},span {class:"editor-pro-badge","Pro"}}
         AppDialog {id:"create-voice-dialog",title:"Create voiceover",close_disabled:applying(),
             on_close:move |_|{cancel.call(());open.set(false);},
             div {class:"app-dialog-body editor-tools-body voiceover-body",
@@ -319,7 +357,7 @@ pub(super) fn NarrationCreator(
                 }
                 if caption_track().is_some() {
                     if let Some(transcript)=transcript {
-                        div {class:"voiceover-preview-heading",span {"Caption preview"} span {"{transcript.segments.len()} clips · Matches caption timing"}}
+                        div {class:"voiceover-preview-heading",span {"Caption preview"} span {"{transcript.segments.len()} clips · Matches caption length"}}
                         div {class:"voiceover-caption-preview",role:"region",aria_label:"Timed caption preview",tabindex:"0",
                             for segment in transcript.segments.iter().take(50) {
                                 div {class:"voiceover-caption-row",key:"{segment.id}",
@@ -330,7 +368,7 @@ pub(super) fn NarrationCreator(
                             if transcript.segments.len()>50 {p {class:"voiceover-note","Showing the first 50 clips. All captions will be used."}}
                         }
                     }
-                    p {class:"voiceover-note","Caption timing is kept. Long lines may speed up to fit. Edit words and timing on the timeline."}
+                    p {class:"voiceover-note","Starts at normal speed. If needed, speech speeds up only enough to fit—up to 20%. Voice clips match your captions’ start and end. Longer lines need more caption time or shorter text."}
                 } else {
                     label {class:"voiceover-script-label","Your script",
                         textarea {class:"app-text-field",aria_label:"Voiceover text",rows:"5",maxlength:"4000",value:"{text}",disabled:busy()||applying(),placeholder:"What would you like the narrator to say?",oninput:move |event|text.set(event.value())}}

@@ -157,6 +157,8 @@ pub(super) fn EditorWindow(
     let notice=use_signal(String::new);
     let reveal=use_signal(||None::<(String,Vec<String>)>);
     let mut narration_feedback=use_context_provider(move ||narration_creator::NarrationFeedback {notice,reveal});
+    let voiceover_launch=use_signal(||None::<Option<String>>);
+    use_context_provider(move ||narration_creator::NarrationLaunch {request:voiceover_launch});
     let mut feedback_owner=use_signal(String::new);
     use_effect(move || {
         let owner=session.read().as_ref().map(|active|format!("{}:{:?}",active.output_path,active.native_session_id())).unwrap_or_default();
@@ -526,6 +528,8 @@ pub(super) fn EditorWindow(
                                 busy: edit_busy, error, can_undo, can_redo,
                             }
                         }
+                        narration_creator::NarrationCreator {key:format!("voiceover-{}",active.native_session_id().unwrap_or_default()),
+                            session,can_undo,can_redo,playhead_seconds:preview_time,playing:preview_playing}
                         TimelineView {
                             project: active.project.clone(),
                             asset_paths: active.asset_paths.clone(),

@@ -8,8 +8,19 @@ pub fn decode_creator_audio(source: &Path, destination: &Path, cancel: &AtomicBo
 }
 
 /// Fit spoken audio into a caption window without changing pitch or silently
-/// dropping words. Short speech keeps its natural speed; remaining time is
-/// silence. Long speech may be sped up at most 2x.
+/// dropping words. Use only the necessary pitch-preserving tempo increase,
+/// capped at 20%; shorter speech keeps its natural speed with silence padding.
+pub fn caption_voice_fit_rate(natural_seconds:f64,caption_seconds:f64)->Result<f64> {
+    if !natural_seconds.is_finite() || natural_seconds<=0.0 || !caption_seconds.is_finite() || !(0.01..=600.0).contains(&caption_seconds) {
+        bail!("Invalid voice or caption duration.");
+    }
+    let rate=(natural_seconds/caption_seconds).max(1.0);
+    if rate>1.2 {
+        bail!("This caption needs more time: {:.1}s of speech for {:.1}s. It won’t fit within the gentle 20% speed-up limit. Extend the caption or shorten its text. Nothing was added.",natural_seconds,caption_seconds);
+    }
+    Ok(rate)
+}
+
 pub fn fit_caption_voice(
     source: &Path,
     destination: &Path,
@@ -26,10 +37,7 @@ pub fn fit_caption_voice(
     if !probe.has_audio || !probe.duration_s.is_finite() || probe.duration_s <= 0.0 {
         bail!("Invalid generated voice.");
     }
-    let speed = (probe.duration_s / seconds).max(1.0);
-    if speed > 2.0 {
-        bail!("This caption needs more time for its voice. Extend it or shorten the text.");
-    }
+    let speed=caption_voice_fit_rate(probe.duration_s,seconds)?;
     let samples = (seconds * 48000.0).ceil() as u64;
     let filter = format!("aresample=48000,atempo={speed:.9},apad,atrim=end_sample={samples}");
     decode_creator_audio_filtered(source, destination, cancel, Some(&filter))
@@ -152,6 +160,16 @@ fn decode_creator_audio_filtered(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gentle_fitting_uses_exact_fractional_rates_and_never_exceeds_twenty_percent() {
+        assert_eq!(caption_voice_fit_rate(3.0,4.0).unwrap(),1.0);
+        assert!((caption_voice_fit_rate(4.4,4.0).unwrap()-1.1).abs()<1e-9);
+        assert!((caption_voice_fit_rate(5.1,4.366).unwrap()-1.1681172698).abs()<1e-9);
+        assert_eq!(caption_voice_fit_rate(6.0,5.0).unwrap(),1.2);
+        for natural in [6.01,9.5,10.0,14.5] {assert!(caption_voice_fit_rate(natural,5.0).is_err());}
+        for (natural,caption) in [(f64::NAN,5.0),(5.0,f64::INFINITY),(5.0,0.0),(-1.0,5.0)] {assert!(caption_voice_fit_rate(natural,caption).is_err());}
+    }
     #[test]
     fn decoder_streams_canonical_audio_and_preserves_source() {
         let root = std::env::temp_dir().join(format!(
@@ -208,8 +226,12 @@ mod tests {
         assert_eq!(fitted.len(), 44 + 19200 * 2);
         assert!((probe_media(&padded).unwrap().duration_s - 0.4).abs() < 1.0 / 48000.0);
         let faster = root.join("faster.wav");
-        fit_caption_voice(&source, &faster, 0.15, &AtomicBool::new(false)).unwrap();
-        assert_eq!(std::fs::read(&faster).unwrap().len(), 44 + 7200 * 2);
+        let gentle=root.join("gentle.wav");
+        fit_caption_voice(&source,&gentle,0.18,&AtomicBool::new(false)).unwrap();
+        assert_eq!(std::fs::read(&gentle).unwrap().len(),44+8640*2);
+        assert!((probe_media(&gentle).unwrap().duration_s-0.18).abs()<1.0/48000.0);
+        assert!(fit_caption_voice(&source, &faster, 0.15, &AtomicBool::new(false)).unwrap_err().to_string().contains("needs more time"));
+        assert!(!faster.exists());
         let too_short = root.join("too-short.wav");
         assert!(
             fit_caption_voice(&source, &too_short, 0.05, &AtomicBool::new(false))
