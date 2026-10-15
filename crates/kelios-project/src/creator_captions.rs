@@ -3,6 +3,25 @@
 use super::*;
 
 impl ProjectManifest {
+    pub fn is_generated_voiceover(asset: &ProjectAsset) -> bool {
+        asset.kind==AssetKind::Audio && asset.generated && asset.id.starts_with("voice-")
+            && asset.relative_path.rsplit('/').next().is_some_and(|name|name==format!("{}.wav",asset.id))
+    }
+
+    pub fn asset_is_in_use(&self,id:&str) -> bool {
+        self.tracks.iter().flat_map(|t|&t.clips).any(|c|c.asset_id==id)
+            || self.recording_source_asset_id.as_deref()==Some(id)
+            || self.original_audio_assets.contains_key(id) || self.original_audio_assets.values().any(|v|v==id)
+    }
+
+    /// Only generated narration is disposable. Imported audio, recording stems
+    /// and shared/derived sources stay available. File removal is native-owned.
+    pub fn retire_unused_voiceovers(&mut self) {
+        let removed=self.assets.iter().filter(|a|Self::is_generated_voiceover(a) && !self.asset_is_in_use(&a.id)).map(|a|(a.id.clone(),a.relative_path.clone())).collect::<Vec<_>>();
+        let ids=removed.iter().map(|(id,_)|id.as_str()).collect::<HashSet<_>>();
+        self.assets.retain(|a|!ids.contains(a.id.as_str()));
+        for (_,path) in removed {if !self.retired_voice_files.contains(&path){self.retired_voice_files.push(path);}}
+    }
     /// Caption voiceovers occupy exactly the visible caption window. Never
     /// borrow gaps, move caption timing, or extend the project.
     pub fn caption_voice_span_limit(&self,transcript_id:&str,index:usize)->Result<u64,String> {
@@ -38,6 +57,7 @@ impl ProjectManifest {
         candidate.caption_voice_track_id=Some(track_id.clone());
         candidate.caption_voice_clip_ids=clips.iter().map(|clip|clip.id.clone()).collect();
         candidate.tracks.push(ProjectTrack{id:track_id,kind:TrackKind::Audio,name:"Caption voice".into(),muted:false,clips});
+        candidate.retire_unused_voiceovers();
         candidate.validate().map_err(|e|e.to_string())?;*self=candidate;Ok(())
     }
     pub fn original_audio_asset(&self,id:&str)->Result<&ProjectAsset,String> {

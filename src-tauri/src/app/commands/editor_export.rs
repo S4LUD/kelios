@@ -70,18 +70,13 @@ async fn start_editor_export(
 ) -> Result<OpResult<EditorExportStatus>, String> {
     if !editor_proposal_caller_allowed(&window) { return Ok(OpResult::err("Trusted editor required.")); }
     let access = native_feature_access(&app).await;
-    let quality = match quality.as_str() {
+    let requested_quality = match quality.as_str() {
         "standard" => kelios_encode::EditorExportQuality::Standard,
         "high" => kelios_encode::EditorExportQuality::High,
         "original" => kelios_encode::EditorExportQuality::Original,
         _ => return Ok(OpResult::err("invalid export quality")),
     };
-    let mut quality = match quality {
-        kelios_encode::EditorExportQuality::High => { if let Err(e) = access.require(licensing::policy::Feature::HighExport) { return Ok(OpResult::err(e)); } quality },
-        kelios_encode::EditorExportQuality::Original => { if let Err(e) = access.require(licensing::policy::Feature::SourceExport) { return Ok(OpResult::err(e)); } quality },
-        _ if !access.high_export => kelios_encode::EditorExportQuality::FreeStandard,
-        _ => quality,
-    };
+    if let Err(error) = licensed_export_quality(requested_quality, access) { return Ok(OpResult::err(error)); }
     let mut session = {
         let _mutation = state.20.lock().unwrap();
         match state.10.lock().unwrap().clone() {
@@ -90,6 +85,9 @@ async fn start_editor_export(
         }
     };
     let saved_render_project = session.project.clone();
+    if !session.project.has_timeline_content() || session.project.duration_ticks==0 {
+        return Ok(OpResult::err("Your timeline is empty. Add media or audio before exporting."));
+    }
     if let Err(error) = prepare_licensed_export(&mut session.project, access, free_compatible.unwrap_or(false)) {
         return Ok(OpResult::err(error));
     }
@@ -127,12 +125,10 @@ async fn start_editor_export(
     // Choosing a destination is not a running render. Re-authorize immediately
     // before reserving the job; once reserved, the worker keeps this snapshot.
     let access = native_feature_access(&app).await;
-    match quality {
-        kelios_encode::EditorExportQuality::High => if let Err(e) = access.require(licensing::policy::Feature::HighExport) { return Ok(OpResult::err(e)); },
-        kelios_encode::EditorExportQuality::Original => if let Err(e) = access.require(licensing::policy::Feature::SourceExport) { return Ok(OpResult::err(e)); },
-        kelios_encode::EditorExportQuality::Standard if !access.high_export => quality = kelios_encode::EditorExportQuality::FreeStandard,
-        _ => {},
-    }
+    let quality = match licensed_export_quality(requested_quality, access) {
+        Ok(quality) => quality,
+        Err(error) => return Ok(OpResult::err(error)),
+    };
     session.project = saved_render_project;
     if let Err(e) = prepare_licensed_export(&mut session.project,access,free_compatible.unwrap_or(false)) { return Ok(OpResult::err(e)); }
     if !destination
@@ -200,11 +196,22 @@ async fn start_editor_export(
     )))
 }
 
+fn licensed_export_quality(quality: kelios_encode::EditorExportQuality, access: licensing::policy::FeatureAccess) -> Result<kelios_encode::EditorExportQuality, &'static str> {
+    use kelios_encode::EditorExportQuality as Quality;
+    match quality {
+        Quality::High => { access.require(licensing::policy::Feature::HighExport)?; Ok(quality) },
+        Quality::Original => { access.require(licensing::policy::Feature::SourceExport)?; Ok(quality) },
+        Quality::Standard | Quality::FreeStandard => Ok(if access.high_export { Quality::Standard } else { Quality::FreeStandard }),
+    }
+}
+
 fn prepare_licensed_export(project: &mut ProjectManifest, access: licensing::policy::FeatureAccess, free_compatible: bool) -> Result<(), &'static str> {
     use licensing::policy::Feature;
     let zoom = project.auto_zoom.is_some() || !project.zoom_overrides.is_empty();
     let cursor = project.cursor_size_percent != kelios_project::default_cursor_size_percent();
-    let camera = project.tracks.iter().filter(|track| track.kind == TrackKind::Camera).flat_map(|track| &track.clips).any(|clip| clip.visual.mask != kelios_project::VisualMask::Circle);
+    let camera = project.tracks.iter().any(|track|track.clips.iter().any(|clip|
+        (track.kind==TrackKind::Camera || track.kind==TrackKind::Media && clip.visual.composition.is_some())
+            && clip.visual.mask!=kelios_project::VisualMask::Circle));
     if !free_compatible {
         if zoom { access.require(Feature::SmartZoom)?; }
         if cursor { access.require(Feature::AdvancedCursor)?; }
@@ -215,7 +222,10 @@ fn prepare_licensed_export(project: &mut ProjectManifest, access: licensing::pol
     // project, edits, generated media, raw assets and history are untouched.
     if !access.smart_zoom { project.auto_zoom = None; project.zoom_overrides.clear(); }
     if !access.advanced_cursor { project.cursor_size_percent = kelios_project::default_cursor_size_percent(); }
-    if !access.advanced_camera { project.set_camera_mask(kelios_project::VisualMask::Circle); }
+    if !access.advanced_camera {
+        project.set_camera_mask(kelios_project::VisualMask::Circle);
+        for clip in project.tracks.iter_mut().filter(|track|track.kind==TrackKind::Media).flat_map(|track|&mut track.clips).filter(|clip|clip.visual.composition.is_some()) {clip.visual.mask=kelios_project::VisualMask::Circle;}
+    }
     Ok(())
 }
 
@@ -223,7 +233,7 @@ fn prepare_licensed_export(project: &mut ProjectManifest, access: licensing::pol
 mod editor_export_status_tests {
     use super::*;
     #[test]
-    fn phase4_reopen_pro_project_free_export_preserves_files_and_has_no_watermark() {
+    fn free_export_preserves_files_and_burns_in_kelios_watermark() {
         use kelios_encode::{EditorExportControl, EditorExportQuality, EditorExportRequest};
         let root = std::env::temp_dir().join(format!("kelios-licensing-export-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
@@ -275,12 +285,25 @@ mod editor_export_status_tests {
             .args(["-frames:v","1","-f","rawvideo","-pix_fmt","rgb24","pipe:1"]).output().unwrap();
         assert!(pixels.status.success());
         assert!(!pixels.stdout.is_empty());
-        // The synthetic source is blue everywhere. A watermark would introduce
-        // differently colored pixels into this otherwise unmodified Free frame.
-        assert!(pixels.stdout.chunks_exact(3).all(|rgb|rgb[0]<20 && rgb[1]<20 && rgb[2]>220));
+        // Only the bottom-right branding should change this synthetic blue frame.
+        assert!(pixels.stdout.chunks_exact(3).any(|rgb|rgb[0]>100 && rgb[1]>100));
+        assert!(pixels.stdout[..320*3].chunks_exact(3).all(|rgb|rgb[0]<20 && rgb[1]<20 && rgb[2]>220));
         assert_eq!(std::fs::read(&manifest).unwrap(),bytes);
         assert_eq!(std::fs::read(&source).unwrap(),media_before);
         assert_eq!(read_editor_project(&root).unwrap().1,original);
+    }
+    #[test]
+    fn final_native_access_controls_branding_even_if_plan_changes_in_save_dialog() {
+        use kelios_encode::EditorExportQuality as Q;
+        let free=licensing::policy::FeatureAccess::default();
+        let pro=licensing::policy::FeatureAccess { high_export:true, source_export:true, ..free };
+        assert_eq!(licensed_export_quality(Q::Standard,free),Ok(Q::FreeStandard));
+        assert_eq!(licensed_export_quality(Q::Standard,pro),Ok(Q::Standard));
+        assert_eq!(licensed_export_quality(Q::FreeStandard,pro),Ok(Q::Standard));
+        assert!(licensed_export_quality(Q::High,free).is_err());
+        assert!(licensed_export_quality(Q::Original,free).is_err());
+        assert_eq!(licensed_export_quality(Q::High,pro),Ok(Q::High));
+        assert_eq!(licensed_export_quality(Q::Original,pro),Ok(Q::Original));
     }
     #[test]
     fn free_export_is_explicit_and_does_not_modify_saved_effects() {
@@ -295,6 +318,19 @@ mod editor_export_status_tests {
         assert_eq!(original,before);
         assert_eq!(render.assets,original.assets);
         assert_eq!(render.tracks,original.tracks);
+    }
+    #[test]
+    fn imported_camera_layers_keep_the_existing_native_shape_gate() {
+        let mut project=ProjectManifest::new("imported-camera",1.0,30);
+        project.add_recording_track(TrackKind::Media,"camera.mp4");
+        project.tracks[0].clips[0].visual.composition=Some(kelios_project::default_camera_composition(kelios_project::VisualMask::None,16.0/9.0));
+        let original=project.clone();
+        let free=licensing::policy::FeatureAccess::default();
+        assert!(prepare_licensed_export(&mut project,free,false).is_err());
+        assert_eq!(project,original);
+        prepare_licensed_export(&mut project,free,true).unwrap();
+        assert_eq!(project.tracks[0].clips[0].visual.mask,kelios_project::VisualMask::Circle);
+        assert_eq!(project.tracks[0].clips[0].visual.composition,original.tracks[0].clips[0].visual.composition);
     }
 
     fn task(outcome: Option<Result<(), String>>) -> EditorExportTask {

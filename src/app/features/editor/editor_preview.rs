@@ -70,6 +70,50 @@ mod element_drag_tests {
         drag.committing = true;
         assert!(!drag.accepts_pointer("text-clip", 1));
     }
+
+    fn background_preview_fixture()->Element {
+        let pro=try_consume_context::<bool>().unwrap_or(false);
+        let access=use_signal(move ||crate::app::pro_features::FeatureAccess {high_export:pro,..Default::default()});
+        let prompt=use_signal(||None::<String>);
+        use_context_provider(||crate::app::pro_features::ProUi {access,prompt});
+        let mut project=ProjectManifest::new("background-preview",2.0,30);
+        project.add_recording_track(TrackKind::Screen,"screen.mp4");
+        for (id,kind,is_element) in [("voice",AssetKind::Audio,false),("shape",AssetKind::Image,true)] {
+            project.assets.push(kelios_project::ProjectAsset {id:id.into(),kind,display_name:None,is_element,generated:false,relative_path:format!("{id}.bin"),duration_ticks:2_000_000,waveform:None});
+            project.apply_edit(EditOperation::AddAssetToTimeline {asset_id:id.into(),timeline_start_ticks:0,as_element:is_element}).unwrap();
+        }
+        project.apply_edit(EditOperation::DeleteClip {clip_id:"clip-screen".into()}).unwrap();
+        project.output_canvas.background_rgb=0x2040c0;
+        let paths=["voice","shape"].into_iter().map(|id|EditorAssetPath {asset_id:id.into(),path:format!("data:image/png;base64,{id}"),thumbnail_path:None}).collect();
+        let session=use_signal(||None::<EditorSessionInfo>);
+        let error=use_signal(String::new);
+        let playing=use_signal(||false);
+        let playhead_seconds=use_signal(||0.0);
+        rsx! {EditorPreview {video_adjustments:Default::default(),error,session,project,selected_clip:String::new(),asset_paths:paths,playing,playhead_seconds,
+            on_clear_selection:move |_|{},on_select_clip:move |_|{},on_edit_element:move |_|{},on_edit:move |_|{}}}
+    }
+
+    #[test]
+    fn background_preview_keeps_overlays_and_audio_mounted_without_promoting_an_element() {
+        use dioxus::dioxus_core::{Mutation,VirtualDom};
+        let mut dom=VirtualDom::new(background_preview_fixture);
+        let mutations=dom.rebuild_to_vec();
+        assert!(mutations.edits.iter().any(|edit|matches!(edit,Mutation::NewEventListener {name,..} if name=="contextmenu")),"The shape must still have its normal editing interaction");
+        let debug=format!("{:?}",mutations.edits);
+        assert!(debug.contains("data:image/png;base64,voice"),"Independent audio must remain mounted");
+        assert!(debug.contains("data:image/png;base64,shape"),"The element must remain mounted");
+        assert!(debug.contains("background-color:#2040C0"),"The selected canvas color must fill the empty content region");
+        assert!(!debug.contains("editor-video-slot-a"),"An element must never become the main-video clock");
+        assert!(debug.contains("Kelios mark with fixed export colors"),"Free preview must mount the shared branding artwork");
+    }
+
+    #[test]
+    fn pro_preview_does_not_mount_free_export_branding() {
+        let mut dom=dioxus::dioxus_core::VirtualDom::new(background_preview_fixture);
+        dom.provide_root_context(true);
+        let debug=format!("{:?}",dom.rebuild_to_vec().edits);
+        assert!(!debug.contains("Kelios mark with fixed export colors"));
+    }
 }
 
 fn preview_element_id(clip_id: &str) -> String {
@@ -91,6 +135,16 @@ fn preview_overlay_active(start: u64, duration: u64, ticks: u64) -> bool {
 }
 
 fn preview_overlay_style(visual: VisualAdjustment, is_element: bool, start: u64, duration: u64, ticks: u64) -> String {
+    if !is_element && let Some(rect)=visual.composition {
+        let size=if visual.mask==kelios_project::VisualMask::Circle {
+            let side=format!("min(calc(var(--preview-content-width,0px)*{:.6}),calc(var(--preview-content-height,0px)*{:.6}))",f64::from(rect.width_milli)/1000.0,f64::from(rect.height_milli)/1000.0);
+            format!("width:{side};height:{side};")
+        }else{format!("width:{:.3}%;height:{:.3}%;",f64::from(rect.width_milli)/10.0,f64::from(rect.height_milli)/10.0)};
+        return format!("visibility:{};left:{:.3}%;top:{:.3}%;{size}opacity:{:.3};transform:none;border-radius:{};",
+            if preview_overlay_active(start,duration,ticks) {"visible"}else{"hidden"},
+            f64::from(rect.x_milli)/10.0,f64::from(rect.y_milli)/10.0,
+            f64::from(visual.opacity_milli)/1000.0,if visual.mask==kelios_project::VisualMask::Circle {"50%"}else{"0"});
+    }
     let local = ticks.saturating_sub(start);
     let animation_duration = visual.animation_duration_ticks.max(1) as f64;
     let animation = |kind, progress: f64| match kind {
@@ -112,12 +166,13 @@ fn preview_overlay_style(visual: VisualAdjustment, is_element: bool, start: u64,
 
 /// Drive mounted overlays from the same clock as video, without rerendering
 /// the editor for every animation frame. Only membership changes need a render.
-fn sync_preview_element_overlays(project: &ProjectManifest, ticks: u64, drag: Option<&PreviewElementDrag>) {
+fn sync_preview_element_overlays(project: &ProjectManifest, ticks: u64, drag: Option<&PreviewElementDrag>, live:bool) {
     let Some(document) = web_sys::window().and_then(|window| window.document()) else { return; };
     for track in project.tracks.iter().filter(|track| matches!(track.kind, TrackKind::Media | TrackKind::Stickers) && !track.muted) {
         for clip in &track.clips {
             let Some(element) = document.get_element_by_id(&preview_element_id(&clip.id)) else { continue; };
-            let visual = drag.filter(|drag| drag.clip_id == clip.id).map(|drag| drag.current).unwrap_or(clip.visual);
+            let visual=drag.filter(|drag| drag.clip_id == clip.id).map(|drag| drag.current).unwrap_or(clip.visual);
+            let visual=if live {element_editor::preview_visual(&clip.id,visual)}else{visual};
             let _ = element.set_attribute("style", &preview_overlay_style(visual, track.kind == TrackKind::Stickers, clip.timeline_start_ticks, clip.duration_ticks, ticks));
         }
     }
@@ -148,6 +203,7 @@ fn begin_preview_element_drag(
         }
         let _ = element.set_pointer_capture(pointer_id);
     }
+    element_editor::set_visual_preview(&clip_id,visual,false);
     drag.set(Some(PreviewElementDrag {
         clip_id,
         pointer_id,
@@ -204,6 +260,7 @@ fn update_preview_element_drag(
                 current.initial_width, current.initial_height, cos*delta_x+sin*delta_y, -sin*delta_x+cos*delta_y);
         }
     }
+    element_editor::set_visual_preview(&current.clip_id,current.current,false);
     drag.set(Some(current));
 }
 
@@ -239,24 +296,15 @@ fn finish_preview_element_drag(
     }
     if current.current == current.original {
         drag.set(None);
+        element_editor::clear_visual_preview(clip_id);
         return;
     }
     let mut visual = current.current;
     visual.animation_duration_ticks = visual.animation_duration_ticks.min(current.clip_duration);
+    element_editor::set_visual_preview(&current.clip_id,visual,true);
     on_edit.call(EditOperation::PatchElementVisual {
         clip_id: current.clip_id,
         patch: kelios_project::ElementVisualPatch::between(current.original, visual),
-    });
-    spawn(async move {
-        sleep_ms(3_000).await;
-        let should_clear = drag.read().as_ref().is_some_and(|active| {
-            active.committing
-                && active.clip_id == committed.clip_id
-                && active.current == committed.current
-        });
-        if should_clear {
-            drag.set(None);
-        }
     });
 }
 
@@ -293,6 +341,7 @@ pub(super) fn EditorPreview(
     #[props(default=false)] read_only:bool,
 ) -> Element {
     let playing = playing;
+    let license = pro_ui();
     let mut native_editor=use_signal(||None::<document::Eval>);
     use_effect(use_reactive!(|(read_only,)|{
         let revision=session.read().as_ref().and_then(|s|s.edit_revision.clone());
@@ -308,6 +357,9 @@ pub(super) fn EditorPreview(
     let preview_fullscreen = use_signal(|| false);
     use_drop(editor_audio_playback::clear_editor_audio_routes);
     let mut element_drag = use_signal(|| None::<PreviewElementDrag>);
+    use_effect(move || {
+        if !editor_commands::editor_edits_pending() && element_drag.peek().as_ref().is_some_and(|d|d.committing) {element_drag.set(None);}
+    });
     let active_video_slot = use_signal(|| true);
     let preview_aspect_ratio = use_signal(|| 16.0 / 9.0);
     let timeline_metadata = use_memo(move || {
@@ -322,7 +374,7 @@ pub(super) fn EditorPreview(
     // not only edits dispatched through the ordinary mutation queue.
     use_effect(move || {
         let duration = session.read().as_ref().map(|active| active.project.duration_seconds()).unwrap_or_default();
-        if *playback_playhead.peek() > duration {
+        if duration == 0.0 || *playback_playhead.peek() > duration {
             playback_playhead.set(duration);
             playback_clock.set(false);
             seek_editor_media_to_timeline(duration, false);
@@ -359,9 +411,10 @@ pub(super) fn EditorPreview(
                                 .query_selector("#editor-preview-canvas")
                                 .ok()
                                 .flatten();
+                            let bounds=stage.get_bounding_client_rect();
                             (
-                                stage.client_width(),
-                                stage.client_height(),
+                                bounds.width(),
+                                bounds.height(),
                                 canvas.as_ref().and_then(|canvas| canvas.get_attribute("data-canvas-aspect")),
                                 canvas.as_ref().and_then(|canvas| canvas.get_attribute("data-source-aspect")),
                                 canvas.and_then(|canvas| canvas.get_attribute("data-canvas-padding")),
@@ -438,7 +491,7 @@ pub(super) fn EditorPreview(
                             last_overlay_membership = membership;
                             playback_playhead.set(timeline);
                         }
-                        sync_preview_element_overlays(project, timeline_ticks, element_drag.peek().as_ref());
+                        sync_preview_element_overlays(project, timeline_ticks, element_drag.peek().as_ref(),!read_only);
                         let mapped = timeline_metadata.read();
                         if let Some((interactions, plan)) = mapped
                             .as_ref()
@@ -483,9 +536,10 @@ pub(super) fn EditorPreview(
                                 .query_selector("#editor-preview-canvas")
                                 .ok()
                                 .flatten();
+                            let bounds=stage.get_bounding_client_rect();
                             (
-                                stage.client_width(),
-                                stage.client_height(),
+                                bounds.width(),
+                                bounds.height(),
                                 canvas.as_ref().and_then(|canvas| canvas.get_attribute("data-canvas-aspect")),
                                 canvas.as_ref().and_then(|canvas| canvas.get_attribute("data-source-aspect")),
                                 canvas.and_then(|canvas| canvas.get_attribute("data-canvas-padding")),
@@ -520,7 +574,7 @@ pub(super) fn EditorPreview(
                     if let Some(active) = session.peek().as_ref() {
                         let ticks = (playback_playhead().max(0.0)
                             * f64::from(active.project.timebase.ticks_per_second.max(1))).round() as u64;
-                        sync_preview_element_overlays(&active.project, ticks, element_drag.peek().as_ref());
+                        sync_preview_element_overlays(&active.project, ticks, element_drag.peek().as_ref(),!read_only);
                     }
                     // Keep canvas, captions and pointer geometry synchronized
                     // with each layout-animation frame even while paused.
@@ -546,16 +600,6 @@ pub(super) fn EditorPreview(
                             && matches!(asset.kind, AssetKind::Video | AssetKind::Image)
                     })
                 })
-        })
-        .or_else(|| {
-            project.tracks.iter().find(|track| {
-                track.clips.iter().any(|clip| {
-                    project.assets.iter().any(|asset| {
-                        asset.id == clip.asset_id
-                            && matches!(asset.kind, AssetKind::Video | AssetKind::Image)
-                    })
-                })
-            })
         });
     let mut visual_clips = visual_track
         .map(|track| track.clips.iter().collect::<Vec<_>>())
@@ -601,6 +645,21 @@ pub(super) fn EditorPreview(
     let effect_cursor_size_percent = project.cursor_size_percent;
     let effect_ticks_per_second = project.timebase.ticks_per_second;
     let effect_recording_active = project.recording_source_time_at(timeline_ticks).is_some();
+    let background_only=preview_clip.is_none();
+    use_effect(move || {
+        let timeline=playhead_seconds();
+        let _project=session.read();
+        if background_only && !playing() {
+            spawn(async move {
+                next_animation_frame().await;
+                if playing() || playhead_seconds()!=timeline {return;}
+                if let Some(active)=session.peek().as_ref() {
+                    apply_editor_caption_overlay(&active.project,timeline);
+                }
+                seek_editor_media_to_timeline(timeline,false);
+            });
+        }
+    });
     use_effect(move || {
         let timeline = playhead_seconds();
         let Some((clip_id, source, timeline_start, timeline_end, source_start, source_duration)) =
@@ -649,43 +708,36 @@ pub(super) fn EditorPreview(
             apply_editor_caption_overlay(project, timeline);
         }
     });
-    let Some(clip) = preview_clip else {
-        return rsx! {
-            section { class: "editor-preview editor-preview-empty",
-                p { "No visual track is available for preview." }
-            }
-        };
-    };
-    let next_visual_clip = visual_clips
+    let next_visual_clip = preview_clip.and_then(|clip| visual_clips
         .iter()
         .position(|candidate| candidate.id == clip.id)
         .and_then(|index| visual_clips.get(index + 1))
-        .copied();
+        .copied());
     let has_next_visual_clip = next_visual_clip.is_some();
-    let Some(asset) = project
+    let asset = preview_clip.and_then(|clip| project
         .assets
         .iter()
-        .find(|asset| asset.id == clip.asset_id)
-    else {
+        .find(|asset| asset.id == clip.asset_id));
+    if preview_clip.is_some() && asset.is_none() {
         return rsx! {
             section { class: "editor-preview editor-preview-empty",
                 p { "The selected media is unavailable." }
             }
         };
     };
-    let Some(path) = asset_paths
+    let path = asset.and_then(|asset| asset_paths
         .iter()
         .find(|location| location.asset_id == asset.id)
-        .map(|location| location.path.as_str())
-    else {
+        .map(|location| location.path.as_str()));
+    if asset.is_some() && path.is_none() {
         return rsx! {
             section { class: "editor-preview editor-preview-empty",
                 p { "The selected media path is unavailable." }
             }
         };
     };
-    let source = editor_asset_source(path);
-    let visual = clip.visual;
+    let source = path.map(editor_asset_source).unwrap_or_default();
+    let visual = preview_clip.map(|clip|clip.visual).unwrap_or_default();
     let mapped = timeline_metadata.read();
     let auto_zoom = project
         .recording_source_time_at(timeline_ticks)
@@ -718,12 +770,9 @@ pub(super) fn EditorPreview(
         visual.position_y_milli as f64 / 10.0,
         visual.scale_milli as f64 / 1_000.0 * auto_zoom.scale,
     );
-    let clip_timeline_start = clip.timeline_start_ticks as f64 / ticks_per_second;
-    let clip_timeline_end = clip
-        .timeline_start_ticks
-        .saturating_add(clip.duration_ticks) as f64
-        / ticks_per_second;
-    let clip_source_start = clip.source_start_ticks as f64 / ticks_per_second;
+    let clip_timeline_start = preview_clip.map_or(0.0,|clip|clip.timeline_start_ticks as f64 / ticks_per_second);
+    let clip_timeline_end = preview_clip.map_or(0.0,|clip|clip.timeline_start_ticks.saturating_add(clip.duration_ticks) as f64 / ticks_per_second);
+    let clip_source_start = preview_clip.map_or(0.0,|clip|clip.source_start_ticks as f64 / ticks_per_second);
     let project_duration = project.duration_seconds();
     let next_video_preview = next_visual_clip.and_then(|next_clip| {
         let next_asset = project
@@ -753,7 +802,7 @@ pub(super) fn EditorPreview(
             ),
         ))
     });
-    let current_video = EditorPreviewVideo {
+    let current_video = preview_clip.map(|clip| EditorPreviewVideo {
         clip_id: clip.id.clone(),
         source: source.clone(),
         timeline_start: clip_timeline_start,
@@ -768,7 +817,7 @@ pub(super) fn EditorPreview(
         scale: visual.scale_milli as f64 / 1_000.0,
         active: true,
         has_next: has_next_visual_clip,
-    };
+    });
     let next_video = next_video_preview.map(|(clip_id, source, source_start, duration, style)| {
         let next_visual = next_visual_clip.map(|clip| clip.visual).unwrap_or_default();
         EditorPreviewVideo {
@@ -789,9 +838,9 @@ pub(super) fn EditorPreview(
         }
     });
     let (slot_a, slot_b) = if active_video_slot() {
-        (Some(current_video), next_video)
+        (current_video, next_video)
     } else {
-        (next_video, Some(current_video))
+        (next_video, current_video)
     };
     let camera_preview = project
         .tracks
@@ -912,6 +961,7 @@ pub(super) fn EditorPreview(
                 .filter(|drag| drag.clip_id == overlay.id)
                 .map(|drag| drag.current)
                 .unwrap_or(overlay.visual);
+            let visual=if read_only {visual}else{element_editor::preview_visual(&overlay.id,visual)};
             let is_element = project
                 .tracks
                 .iter()
@@ -932,7 +982,8 @@ pub(super) fn EditorPreview(
                 overlay.id == selected_clip,
                 preview_overlay_style(visual, is_element, overlay.timeline_start_ticks, overlay.duration_ticks, timeline_ticks),
                 format!(
-                    "clip-path: inset({:.2}% {:.2}% {:.2}% {:.2}%);",
+                    "{}clip-path: inset({:.2}% {:.2}% {:.2}% {:.2}%);",
+                    if visual.composition.is_some() {"height:100%;object-fit:cover;"}else{""},
                     visual.crop_top as f64 / 100.0,
                     visual.crop_right as f64 / 100.0,
                     visual.crop_bottom as f64 / 100.0,
@@ -1038,6 +1089,7 @@ pub(super) fn EditorPreview(
                     div {
                         id: "editor-preview-content",
                         class: "editor-preview-content",
+                        style:if background_only {format!("background-color:{canvas_color};")}else{String::new()},
                 if visual_clips.last().is_some_and(|clip|clip.timeline_start_ticks.saturating_add(clip.duration_ticks) < project.duration_ticks) {
                     div { id:"editor-preview-audio-tail", class:"editor-preview-audio-tail",
                         "data-video-end":visual_clips.last().map(|clip|clip.timeline_start_ticks.saturating_add(clip.duration_ticks) as f64 / ticks_per_second).unwrap_or(project_duration),
@@ -1045,7 +1097,7 @@ pub(super) fn EditorPreview(
                         aria_hidden:"true",
                     }
                 }
-                if asset.kind == AssetKind::Image {
+                if asset.is_some_and(|asset|asset.kind == AssetKind::Image) {
                     img {
                         class: "editor-preview-media",
                         crossorigin: "anonymous",
@@ -1054,7 +1106,7 @@ pub(super) fn EditorPreview(
                         alt: "Selected visual clip",
                         onload: move |_| position_editor_camera_overlay(),
                     }
-                } else {
+                } else if preview_clip.is_some() {
                     EditorVideoSlot {
                         slot_id: "editor-video-slot-a",
                         video: slot_a,
@@ -1071,6 +1123,8 @@ pub(super) fn EditorPreview(
                         active_video_slot,
                         preview_aspect_ratio,
                     }
+                }
+                div { class: "editor-preview-overlays",
                     for (overlay_id, overlay_kind, overlay_source, overlay_start, overlay_end, overlay_source_start, overlay_source_duration, overlay_duration, overlay_visual, is_element, selected, overlay_shell_style, overlay_media_style) in media_overlays {
                         {
                             let element_id = preview_element_id(&overlay_id);
@@ -1089,7 +1143,7 @@ pub(super) fn EditorPreview(
                             rsx! { div {
                                 key: "{overlay_id}",
                                 id: "{element_id}",
-                                class: if is_element && selected { "editor-preview-overlay-shell element selected" } else if is_element { "editor-preview-overlay-shell element" } else { "editor-preview-overlay-shell" },
+                                class: if is_element && selected { "editor-preview-overlay-shell element selected" } else if is_element { "editor-preview-overlay-shell element" } else if overlay_visual.composition.is_some() {"editor-preview-overlay-shell recorded-camera"}else{ "editor-preview-overlay-shell" },
                                 style: "{overlay_shell_style}",
                                 onclick: move |event| { if is_element { event.stop_propagation(); } },
                                 oncontextmenu:move |event| {
@@ -1280,6 +1334,12 @@ pub(super) fn EditorPreview(
                         aria_hidden: "true"
                     }
                 }
+                if !project.has_timeline_content() {
+                    div {class:"editor-preview-empty-prompt",role:"status",
+                        p {"Your timeline is empty"}
+                        span {"Add media or audio to get started. You can also Undo the deletion."}
+                    }
+                }
                 canvas {
                     id: "editor-preview-freeze-frame",
                     class: "editor-preview-freeze-frame",
@@ -1288,6 +1348,10 @@ pub(super) fn EditorPreview(
                     style: "{media_style}",
                     aria_hidden: "true"
                 }
+                    }
+                if !license.access().high_export && project.has_timeline_content() {
+                    div {class:"editor-export-watermark",aria_hidden:"true",
+                        dangerous_inner_html:kelios_project::EXPORT_WATERMARK_SVG
                     }
                 }
                 if !preview_fullscreen() {
@@ -1302,6 +1366,7 @@ pub(super) fn EditorPreview(
                         },
                         Maximize2 { size: 19, stroke_width: 2 }
                     }
+                }
                 }
             }
             if preview_fullscreen() {
@@ -1340,6 +1405,7 @@ pub(super) fn EditorPreview(
                             class: "editor-transport-button",
                             title: "Back 10 seconds",
                             aria_label: "Back 10 seconds",
+                            disabled: !project.has_timeline_content(),
                             onclick: move |_| seek_editor_preview(
                                 -10.0, project_duration, playhead_seconds, playing,
                             ),
@@ -1347,6 +1413,7 @@ pub(super) fn EditorPreview(
                         }
                         button {
                             class: "editor-transport-button editor-transport-play",
+                            disabled: !project.has_timeline_content(),
                             title: if playing() { "Pause" } else { "Play" },
                             aria_label: if playing() { "Pause preview" } else { "Play preview" },
                             onclick: move |_| toggle_editor_preview(playing, playhead_seconds),
@@ -1360,6 +1427,7 @@ pub(super) fn EditorPreview(
                             class: "editor-transport-button",
                             title: "Forward 10 seconds",
                             aria_label: "Forward 10 seconds",
+                            disabled: !project.has_timeline_content(),
                             onclick: move |_| seek_editor_preview(
                                 10.0, project_duration, playhead_seconds, playing,
                             ),

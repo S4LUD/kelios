@@ -7,7 +7,6 @@ pub(super) struct PreferenceSignals {
     pub(super) autosave_status: Signal<String>,
     pub(super) autosave_error: Signal<String>,
     pub(super) autosave_saved: Signal<Option<AppPreferences>>,
-    pub(super) theme: Signal<String>,
     pub(super) format: Signal<String>,
     pub(super) fps: Signal<String>,
     pub(super) separate_media: Signal<bool>,
@@ -40,11 +39,6 @@ pub(super) struct PreferenceSignals {
 
 impl PreferenceSignals {
     fn apply(mut self, preferences: AppPreferences) {
-        // Theme changes apply immediately, independently of the explicit
-        // save action used by the remaining recording preferences.
-        let theme = stored_theme_preference_override().unwrap_or(preferences.theme);
-        apply_theme_preference(&theme, true);
-        self.theme.set(theme);
         self.format.set(preferences.format);
         self.fps.set(preferences.fps);
         self.separate_media
@@ -85,7 +79,8 @@ impl PreferenceSignals {
         AppPreferences {
             // Peeks deliberately keep the single long-lived save task from
             // restarting or being cancelled when a setting changes.
-            theme: self.theme.peek().clone(),
+            // Retain the persisted field for compatibility with older builds.
+            theme: String::from("dark"),
             format: self.format.peek().clone(),
             fps: self.fps.peek().clone(),
             separate_media: *self.separate_media.peek() || *self.auto_zoom_enabled.peek(),

@@ -113,12 +113,9 @@ pub fn export_editor_project(
         bail!("export canceled");
     }
     request.project.validate().map_err(anyhow::Error::msg)?;
-    let screen = request
-        .project
-        .tracks
-        .iter()
-        .find(|track| track.kind == TrackKind::Screen && !track.clips.is_empty())
-        .context("project has no screen video clips to export")?;
+    if !request.project.has_timeline_content() || request.project.duration_ticks==0 {
+        bail!("Your timeline is empty. Add media or audio before exporting.");
+    }
     let destination_identity = canonical_identity(&request.destination);
     if request
         .assets
@@ -130,16 +127,9 @@ pub fn export_editor_project(
     let mut asset_map = request.assets.into_iter().collect::<HashMap<_, _>>();
     let first_asset = request
         .project
-        .recording_source_asset_id
-        .as_ref()
-        .and_then(|id| asset_map.get(id))
-        .or_else(|| {
-            screen
-                .clips
-                .first()
-                .and_then(|clip| asset_map.get(&clip.asset_id))
-        })
-        .context("first screen asset is unavailable")?;
+        .canvas_reference_asset()
+        .and_then(|asset| asset_map.get(&asset.id))
+        .context("original canvas reference is unavailable")?;
     let probe = probe_media(first_asset)?;
     let source_width = probe.width.context("could not determine export width")?;
     let source_height = probe.height.context("could not determine export height")?;
@@ -160,7 +150,7 @@ pub fn export_editor_project(
     control.progress_milli.store(10, Ordering::Release);
     let generated_assets = ExportWorkspace::new()?;
     prepare_vector_element_inputs(&request.project, &mut asset_map, width, &generated_assets.path, &control.cancel)?;
-    let (inputs, mut filter, mut video_label, audio_label) = if let Some((id, path)) = copy_asset {
+    let (mut inputs, mut filter, mut video_label, audio_label) = if let Some((id, path)) = copy_asset {
         let mut inputs = vec![path.clone()];
         let mut indices = HashMap::from([(id.to_owned(), 0)]);
         let mut graph = Vec::new();
@@ -191,6 +181,15 @@ pub fn export_editor_project(
             filter.push_str(&format!(";{video_label}scale={}:{}:flags=lanczos,setsar=1[free_output]", capped.0, capped.1));
             video_label = "[free_output]".into();
         }
+        // Native policy alone selects FreeStandard. Branding is applied last,
+        // outside editable tracks, so neither captions nor canvas edits hide it.
+        let (size, inset) = kelios_project::export_watermark_layout(f64::from(capped.0), f64::from(capped.1));
+        let artwork = generated_assets.path.join("kelios-export-watermark.png");
+        super::render_svg_asset_at_width(kelios_project::EXPORT_WATERMARK_SVG.as_bytes(), &artwork, size.round().max(1.0) as u32)?;
+        let input = inputs.len();
+        inputs.push(artwork);
+        filter.push_str(&format!(";[{input}:v:0]format=rgba[export_mark];{video_label}[export_mark]overlay=x=main_w-overlay_w-{inset:.3}:y=main_h-overlay_h-{inset:.3}:eof_action=repeat:repeatlast=1:shortest=0:format=auto,format=yuv420p[branded_output]"));
+        video_label = "[branded_output]".into();
     }
     if control.cancel.load(Ordering::Acquire) {
         bail!("export canceled");
@@ -383,6 +382,98 @@ fn free_output_dimensions(width: u32, height: u32) -> (u32,u32) {
 #[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_only_export_keeps_canvas_elements_captions_and_audio() {
+        use kelios_project::{AssetKind,EditOperation,OutputAspect,ProjectAsset};
+        let directory=tempfile::tempdir().unwrap();
+        let video=directory.path().join("screen.mp4");
+        let audio=directory.path().join("voice.wav");
+        let vector=directory.path().join("element.svg");
+        let output=directory.path().join("background.mp4");
+        assert!(ffmpeg_command().args(["-v","error","-f","lavfi","-i","color=c=green:s=320x180:r=12:d=3","-c:v","libx264","-pix_fmt","yuv420p"]).arg(&video).status().unwrap().success());
+        assert!(ffmpeg_command().args(["-v","error","-f","lavfi","-i","sine=frequency=440:duration=1.5","-c:a","pcm_s16le"]).arg(&audio).status().unwrap().success());
+        std::fs::write(&vector,br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="#ff0000"/></svg>"##).unwrap();
+        let mut project=ProjectManifest::new("background-export",3.0,12);
+        project.add_recording_track(TrackKind::Screen,"screen.mp4");
+        project.assets.push(ProjectAsset {id:"voice".into(),kind:AssetKind::Audio,display_name:Some("Voiceover".into()),is_element:false,generated:true,relative_path:"voice.wav".into(),duration_ticks:1_500_000,waveform:None});
+        project.assets.push(ProjectAsset {id:"element".into(),kind:AssetKind::Image,display_name:None,is_element:true,generated:true,relative_path:"element.svg".into(),duration_ticks:1_000_000,waveform:None});
+        project.apply_edit(EditOperation::AddAssetToTimeline {asset_id:"voice".into(),timeline_start_ticks:250_000,as_element:false}).unwrap();
+        project.apply_edit(EditOperation::AddAssetToTimeline {asset_id:"element".into(),timeline_start_ticks:500_000,as_element:true}).unwrap();
+        project.apply_edit(EditOperation::AddCaption {start_ticks:250_000,end_ticks:1_600_000,text:"Hello world".into()}).unwrap();
+        project.captions_enabled=true;
+        project.output_canvas.background_rgb=0x2040c0;
+        project.output_canvas.aspect=OutputAspect::Square;
+        project.output_canvas.padding_percent=10;
+        project.apply_edit(EditOperation::DeleteClip {clip_id:"clip-screen".into()}).unwrap();
+        assert_eq!(project.duration_ticks,1_750_000);
+        let expected_size=project.output_canvas.dimensions(320,180);
+        let originals=[std::fs::read(&video).unwrap(),std::fs::read(&audio).unwrap(),std::fs::read(&vector).unwrap()];
+        export_editor_project(EditorExportRequest {
+            project,assets:vec![("asset-screen".into(),video.clone()),("voice".into(),audio.clone()),("element".into(),vector.clone())],
+            destination:output.clone(),quality:EditorExportQuality::Original,
+        },EditorExportControl {cancel:Arc::new(AtomicBool::new(false)),progress_milli:Arc::new(AtomicU64::new(0))}).unwrap();
+        let probe=probe_media(&output).unwrap();
+        assert_eq!((probe.width,probe.height),(Some(expected_size.0),Some(expected_size.1)));
+        assert!((f64::from(probe.fps)-12.0).abs()<0.01);
+        assert!((probe.duration_s-1.75).abs()<0.1);
+        assert!(probe.has_audio);
+        let frame=ffmpeg_command().args(["-v","error","-ss","0.8","-i"]).arg(&output)
+            .args(["-frames:v","1","-f","rawvideo","-pix_fmt","rgb24","pipe:1"]).output().unwrap();
+        assert!(frame.status.success(),"{}",String::from_utf8_lossy(&frame.stderr));
+        let (w,h)=(expected_size.0 as usize,expected_size.1 as usize);
+        assert_eq!(frame.stdout.len(),w*h*3);
+        let pixel=|x:usize,y:usize|&frame.stdout[(y*w+x)*3..(y*w+x)*3+3];
+        assert!(pixel(2,2)[2]>150 && pixel(2,2)[0]<60,"Canvas padding must be blue");
+        assert!(pixel(w/2,h/2)[0]>180 && pixel(w/2,h/2)[2]<60,"The element must render without a main video");
+        assert!(frame.stdout.chunks_exact(3).any(|p|p.iter().all(|channel|*channel>220)),"Captions must render on the background");
+        let samples=ffmpeg_command().args(["-v","error","-ss","0.6","-i"]).arg(&output)
+            .args(["-t","0.3","-vn","-ac","1","-ar","8000","-f","s16le","pipe:1"]).output().unwrap();
+        assert!(samples.status.success());
+        assert!(samples.stdout.chunks_exact(2).any(|b|i16::from_le_bytes([b[0],b[1]]).unsigned_abs()>500),"Voiceover must remain audible");
+        assert_eq!([std::fs::read(video).unwrap(),std::fs::read(audio).unwrap(),std::fs::read(vector).unwrap()],originals);
+    }
+
+    #[test]
+    fn empty_background_timeline_cannot_export_or_publish_a_file() {
+        let directory=tempfile::tempdir().unwrap();
+        let mut project=ProjectManifest::new("empty-export",1.0,30);
+        project.add_recording_track(TrackKind::Screen,"screen.mp4");
+        project.apply_edit(kelios_project::EditOperation::DeleteClip {clip_id:"clip-screen".into()}).unwrap();
+        let destination=directory.path().join("empty.mp4");
+        let error=export_editor_project(EditorExportRequest {project,assets:vec![],destination:destination.clone(),quality:EditorExportQuality::Standard},
+            EditorExportControl {cancel:Arc::new(AtomicBool::new(false)),progress_milli:Arc::new(AtomicU64::new(0))}).unwrap_err();
+        assert!(error.to_string().contains("Your timeline is empty"));
+        assert!(!destination.exists());
+    }
+
+    #[test]
+    fn caption_only_background_exports_with_no_timeline_media_inputs() {
+        use kelios_project::EditOperation;
+        let directory=tempfile::tempdir().unwrap();
+        let video=directory.path().join("screen.mp4");
+        assert!(ffmpeg_command().args(["-v","error","-f","lavfi","-i","color=c=red:s=180x320:r=24:d=1","-c:v","libx264","-pix_fmt","yuv420p"]).arg(&video).status().unwrap().success());
+        let mut project=ProjectManifest::new("caption-only",1.0,24);
+        project.add_recording_track(TrackKind::Screen,"screen.mp4");
+        project.apply_edit(EditOperation::AddCaption {start_ticks:0,end_ticks:1_000_000,text:"Only captions remain".into()}).unwrap();
+        project.captions_enabled=true;
+        project.output_canvas.background_rgb=0x2040c0;
+        project.apply_edit(EditOperation::DeleteClip {clip_id:"clip-screen".into()}).unwrap();
+        assert_eq!(project.duration_ticks,1_000_000);
+        let output=directory.path().join("captions.mp4");
+        export_editor_project(EditorExportRequest {project,assets:vec![("asset-screen".into(),video)],destination:output.clone(),quality:EditorExportQuality::FreeStandard},
+            EditorExportControl {cancel:Arc::new(AtomicBool::new(false)),progress_milli:Arc::new(AtomicU64::new(0))}).unwrap();
+        let probe=probe_media(&output).unwrap();
+        assert_eq!((probe.width,probe.height),(Some(180),Some(320)));
+        assert!((f64::from(probe.fps)-24.0).abs()<0.01);
+        assert!(!probe.has_audio);
+        let frame=ffmpeg_command().args(["-v","error","-ss","0.5","-i"]).arg(output)
+            .args(["-frames:v","1","-f","rawvideo","-pix_fmt","rgb24","pipe:1"]).output().unwrap();
+        assert!(frame.status.success());
+        assert_eq!(frame.stdout.len(),180*320*3);
+        assert!(frame.stdout[2]>150 && frame.stdout[0]<60,"The full frame, not just padding, must use the canvas background");
+        assert!(frame.stdout.chunks_exact(3).any(|p|p.iter().all(|channel|*channel>220)),"Caption text must be present");
+    }
 
     #[test]
     fn full_length_imported_audio_exports_beyond_video_with_black_tail() {

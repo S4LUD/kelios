@@ -1,6 +1,25 @@
 use super::*;
 use lucide_dioxus::{Copy, Pencil, Trash};
 
+#[derive(Clone,PartialEq)]
+pub(super) struct ElementVisualDraft {pub clip_id:String,pub visual:VisualAdjustment,pub committing:bool}
+#[derive(Clone,Copy)]
+pub(super) struct ElementVisualPreview {pub draft:Signal<Option<ElementVisualDraft>>}
+pub(super) fn preview_visual(clip_id:&str,visual:VisualAdjustment) -> VisualAdjustment {
+    try_consume_context::<ElementVisualPreview>().and_then(|state|state.draft.read().as_ref().filter(|d|d.clip_id==clip_id).map(|d|d.visual)).unwrap_or(visual)
+}
+pub(super) fn set_visual_preview(clip_id:&str,visual:VisualAdjustment,committing:bool) {
+    if let Some(mut state)=try_consume_context::<ElementVisualPreview>() {
+        let next=Some(ElementVisualDraft{clip_id:clip_id.into(),visual,committing});
+        if *state.draft.peek()!=next {state.draft.set(next);}
+    }
+}
+pub(super) fn clear_visual_preview(clip_id:&str) {
+    if let Some(mut state)=try_consume_context::<ElementVisualPreview>() {
+        if state.draft.peek().as_ref().is_some_and(|d|d.clip_id==clip_id){state.draft.set(None);}
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct ElementActionContext {
     pub menu: Signal<Option<(String, f64, f64)>>,
@@ -386,6 +405,35 @@ fn focus_element_menu_item(index: i32) {
 mod tests {
     use super::*;
     use dioxus::dioxus_core::{Mutation, VirtualDom};
+
+    #[derive(Default)]
+    struct LiveState(std::cell::RefCell<Option<Signal<Option<ElementVisualDraft>>>>);
+    fn live_fixture()->Element {
+        let fixture=consume_context::<std::rc::Rc<LiveState>>();
+        let draft=use_signal(||None::<ElementVisualDraft>);
+        use_context_provider(move ||ElementVisualPreview{draft});
+        *fixture.0.borrow_mut()=Some(draft);
+        let visual=preview_visual("text",VisualAdjustment::default());
+        rsx! {p {"{visual.position_x_milli}:{visual.position_y_milli}"}}
+    }
+    #[test]
+    fn shared_live_preview_is_clip_scoped_and_survives_old_server_values() {
+        let state=std::rc::Rc::new(LiveState::default());
+        let mut dom=VirtualDom::new(live_fixture);dom.provide_root_context(state.clone());dom.rebuild_in_place();
+        let signal=state.0.borrow().unwrap();
+        let mut next=VisualAdjustment::default();next.position_x_milli=300;next.position_y_milli=-250;
+        dom.runtime().in_scope(signal.origin_scope(),|| {
+            set_visual_preview("text",next,false);
+            assert_eq!(preview_visual("text",VisualAdjustment::default()),next);
+            assert_eq!(preview_visual("other",VisualAdjustment::default()),VisualAdjustment::default());
+            set_visual_preview("text",next,true);
+            assert_eq!(preview_visual("text",VisualAdjustment::default()),next);
+            clear_visual_preview("other");assert!(signal.read().is_some());
+        });
+        dom.process_events();let mut mutations=dioxus::dioxus_core::Mutations::default();dom.render_immediate(&mut mutations);
+        assert!(format!("{:?}",mutations.edits).contains("300:-250"));
+        dom.runtime().in_scope(signal.origin_scope(),||{clear_visual_preview("text");assert_eq!(preview_visual("text",VisualAdjustment::default()),VisualAdjustment::default());});
+    }
 
     fn caption_menu() -> Element {
         let busy = use_signal(|| false);

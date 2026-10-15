@@ -9,6 +9,7 @@ impl EditOperation {
                 | Self::TrimEnd { .. }
                 | Self::TrimAudioToVideoEnd { .. }
                 | Self::DeleteClip { .. }
+                | Self::DuplicateVideo { .. }
                 | Self::Move { .. }
                 | Self::MoveElementToTrack { .. }
                 | Self::MoveAudioToTrack { .. }
@@ -16,20 +17,40 @@ impl EditOperation {
                 | Self::SetTrackSpeed { .. }
                 | Self::StitchTrack { .. }
                 | Self::DeleteRange { .. }
+                | Self::RemoveCaption { .. }
+                | Self::SetCaptionTiming { .. }
+                | Self::UpdateCaption { .. }
+                | Self::DeleteTranscriptWords { .. }
         )
     }
 }
 
 impl ProjectManifest {
-    /// Assets retain original source lengths; only placed timeline clips own
+    /// Editing never deletes source assets. Keep using the original visual
+    /// reference for canvas geometry, even when its last timeline clip is gone.
+    pub fn canvas_reference_asset(&self) -> Option<&ProjectAsset> {
+        self.recording_source_asset_id.as_ref()
+            .and_then(|id|self.assets.iter().find(|asset| &asset.id==id
+                && matches!(asset.kind,AssetKind::Video|AssetKind::Image)))
+            .or_else(||self.assets.iter().find(|asset|matches!(asset.kind,AssetKind::Video|AssetKind::Image) && !asset.is_element))
+    }
+
+    pub fn has_timeline_content(&self) -> bool {
+        self.tracks.iter().any(|track|track.clips.iter().any(|clip|clip.duration_ticks>0))
+            || self.transcripts.iter().any(|track|!track.segments.is_empty())
+    }
+
+    /// Assets retain original source lengths; placed clips and caption cues own
     /// the edited end. Internal gaps and independently positioned media count.
     pub fn timeline_content_end_ticks(&self) -> Option<u64> {
-        self.tracks
+        let media_end=self.tracks
             .iter()
             .flat_map(|track| &track.clips)
             .try_fold(0, |end, clip| {
                 Some(end.max(clip.timeline_start_ticks.checked_add(clip.duration_ticks)?))
-            })
+            })?;
+        Some(self.transcripts.iter().flat_map(|track|&track.segments)
+            .fold(media_end,|end,segment|end.max(segment.end_ticks)))
     }
 
     pub(super) fn refresh_edited_duration(&mut self) -> Result<(), ProjectEditError> {
@@ -232,5 +253,58 @@ mod tests {
         project.refresh_edited_duration().unwrap();
         assert_eq!(project.duration_ticks, 6_000_000);
         assert_eq!(project.tracks[0].clips[0].timeline_start_ticks, 5_000_000);
+    }
+    #[test]
+    fn deleting_last_main_video_preserves_independent_content_and_source_geometry() {
+        let mut project=ProjectManifest::new("background-timeline",3.0,30);
+        for (kind,path) in [(TrackKind::Screen,"screen.mp4"),(TrackKind::Microphone,"mic.wav"),(TrackKind::SystemAudio,"system.wav"),(TrackKind::Camera,"camera.mp4"),(TrackKind::Annotations,"drawings.json")] {
+            project.add_recording_track(kind,path);
+        }
+        for (id,kind,duration,is_element) in [("music",AssetKind::Audio,2_000_000,false),("element",AssetKind::Image,1_000_000,true)] {
+            project.assets.push(ProjectAsset {id:id.into(),kind,display_name:Some(id.into()),is_element,generated:false,relative_path:format!("{id}.bin"),duration_ticks:duration,waveform:None});
+            project.apply_edit(EditOperation::AddAssetToTimeline {asset_id:id.into(),timeline_start_ticks:500_000,as_element:is_element}).unwrap();
+        }
+        project.apply_edit(EditOperation::AddCaption {start_ticks:500_000,end_ticks:1_750_000,text:"Still here".into()}).unwrap();
+        let before=project.clone();
+        let independent=project.tracks.iter().filter(|track|matches!(track.kind,TrackKind::Audio|TrackKind::Stickers|TrackKind::Captions)).cloned().collect::<Vec<_>>();
+        project.apply_edit(EditOperation::DeleteClip {clip_id:"clip-screen".into()}).unwrap();
+        assert_eq!(project.duration_ticks,2_500_000);
+        assert!(project.has_timeline_content());
+        assert!(project.tracks.iter().filter(|track|matches!(track.kind,TrackKind::Screen|TrackKind::Microphone|TrackKind::SystemAudio|TrackKind::Camera|TrackKind::Annotations)).all(|track|track.clips.is_empty()));
+        assert_eq!(project.tracks.iter().filter(|track|matches!(track.kind,TrackKind::Audio|TrackKind::Stickers|TrackKind::Captions)).cloned().collect::<Vec<_>>(),independent);
+        assert_eq!(project.transcripts,before.transcripts);
+        assert_eq!(project.assets,before.assets);
+        assert_eq!(project.frame_rate,before.frame_rate);
+        assert_eq!(project.output_canvas,before.output_canvas);
+        assert_eq!(project.canvas_reference_asset(),before.canvas_reference_asset());
+        let reopened=decode_manifest(&encode_manifest(&project).unwrap(),"background-timeline").unwrap();
+        assert_eq!(reopened,project);
+    }
+    #[test]
+    fn empty_timeline_keeps_reference_and_can_accept_media_again() {
+        let mut project=recording();
+        let reference=project.canvas_reference_asset().unwrap().id.clone();
+        project.apply_edit(EditOperation::DeleteClip {clip_id:"clip-screen".into()}).unwrap();
+        assert!(!project.has_timeline_content());
+        assert_eq!(project.canvas_reference_asset().unwrap().id,reference);
+        project.apply_edit(EditOperation::AppendAssetToVideoTrack {asset_id:reference}).unwrap();
+        assert!(project.has_timeline_content());
+        project.validate().unwrap();
+    }
+    #[test]
+    fn captions_alone_own_duration_until_the_last_caption_is_removed() {
+        let mut project=ProjectManifest::new("captions-only",4.0,24);
+        project.add_recording_track(TrackKind::Screen,"screen.mp4");
+        project.apply_edit(EditOperation::AddCaption {start_ticks:1_000_000,end_ticks:3_000_000,text:"Still visible".into()}).unwrap();
+        project.apply_edit(EditOperation::DeleteClip {clip_id:"clip-screen".into()}).unwrap();
+        assert!(project.has_timeline_content());
+        assert_eq!(project.duration_ticks,3_000_000);
+        let id=project.transcripts[0].segments[0].id.clone();
+        project.apply_edit(EditOperation::SetCaptionTiming {segment_id:id.clone(),start_ticks:500_000,end_ticks:2_000_000}).unwrap();
+        assert_eq!(project.duration_ticks,2_000_000);
+        project.apply_edit(EditOperation::RemoveCaption {segment_id:id}).unwrap();
+        assert_eq!(project.duration_ticks,0);
+        assert!(!project.has_timeline_content());
+        project.validate().unwrap();
     }
 }

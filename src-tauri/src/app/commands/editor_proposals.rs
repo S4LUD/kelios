@@ -504,6 +504,7 @@ fn compile_editor_steps(
                     | EditOperation::MoveElementToTrack { clip_id, .. }
                     | EditOperation::DuplicateElement { clip_id }
                     | EditOperation::DuplicateAudio { clip_id }
+                    | EditOperation::DuplicateVideo { clip_id }
                     | EditOperation::MoveAudioToTrack { clip_id, .. }
                     | EditOperation::TrimAudioToVideoEnd { clip_id }
                     | EditOperation::DeleteClip { clip_id }

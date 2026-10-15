@@ -106,7 +106,7 @@ pub(super) struct AppPreferences {
 impl Default for AppPreferences {
     fn default() -> Self {
         Self {
-            theme: String::from("system"),
+            theme: String::from("dark"),
             format: String::from("mp4"),
             fps: String::from("auto"),
             separate_media: true,
@@ -567,18 +567,6 @@ pub(super) struct EditorExportResp {
     pub(super) error: Option<String>,
 }
 
-#[derive(Deserialize)]
-pub(super) struct EditorRenameResp {
-    pub(super) ok: bool,
-    pub(super) data: Option<EditorSessionInfo>,
-    pub(super) error: Option<String>,
-}
-
-#[derive(Serialize)]
-pub(super) struct EditorRenameArgs {
-    pub(super) name: String,
-}
-
 #[derive(Serialize)]
 pub(super) struct EditorEditArgs {
     pub(super) operation: EditOperation,
@@ -602,6 +590,7 @@ pub(super) struct EditorCreateElementArgs {
     pub(super) clip_id: Option<String>,
     pub(super) font_family: Option<String>,
     pub(super) text_size_percent: Option<u16>,
+    pub(super) text_style: Option<kelios_project::ElementTextStyle>,
 }
 
 #[derive(Serialize)]

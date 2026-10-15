@@ -5,10 +5,6 @@
     --dropdown-glass-hover: rgba(255, 255, 255, .065);
     --dropdown-glass-blur: 18px;
 }
-:root[data-theme="light"] {
-    --dropdown-glass-surface: rgba(248, 249, 253, .95);
-    --dropdown-glass-hover: rgba(28, 36, 52, .065);
-}
 .dropdown-menu,
 .timeline-speed-menu {
     color:var(--text);

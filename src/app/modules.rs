@@ -173,9 +173,8 @@ use recording_toast::RecordingToast;
 use toast::{AppToast, ErrorToast};
 use app_dialog::AppDialog;
 use runtime::{
-    Stylesheets, ack_command, apply_theme_preference, complete_startup, next_animation_frame,
-    prefers_reduced_motion, set_cursor_suppressed, sleep_ms, stored_theme_preference,
-    stored_theme_preference_override,
+    Stylesheets, ack_command, complete_startup, next_animation_frame,
+    prefers_reduced_motion, set_cursor_suppressed, sleep_ms,
 };
 use settings_screen::SettingsScreen;
 use settings_select::{DropdownCheck,SettingsSelect};

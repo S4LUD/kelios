@@ -38,7 +38,7 @@ body:has(.teleprompter-overlay) { min-height: 0; overflow: hidden; background: t
 .teleprompter-reset-button { display:flex; width:max-content; min-height:36px; padding:0 12px; justify-self:end; align-items:center; gap:7px; color:#596482; background:rgba(255,255,255,.5); border:0; border-radius:9px; box-shadow:none; font-size:12px; font-weight:600; }
 .teleprompter-reset-button:hover { color:#3557ad; background:rgba(255,255,255,.72); filter:none; transform:none; }
 .teleprompter-error { padding:10px 14px; color:#963747; background:rgba(235,91,111,.1); border-radius:10px; font-size:12px; }
-body:has(.teleprompter-settings-page) { overflow:hidden; color-scheme:light; background:transparent; }
+body:has(.teleprompter-settings-page) { overflow:hidden; color-scheme: dark; background:transparent; }
 body:has(.teleprompter-settings-page) .app-titlebar { top:0; right:0; left:0; height:58px; padding:0 18px 0 28px; color:#27304d; background:transparent; border:0; border-radius:0; }
 body:has(.teleprompter-settings-page) .app-titlebar-brand { gap:0; }
 body:has(.teleprompter-settings-page) .app-titlebar-brand .kelios-logo { width:36px; height:36px; }

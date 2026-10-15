@@ -77,8 +77,8 @@ pub(super) fn build_export_graph(
     let screen = project
         .tracks
         .iter()
-        .find(|track| track.kind == TrackKind::Screen)
-        .context("screen track is unavailable")?;
+        .find(|track| track.kind == TrackKind::Screen);
+    let screen_clips=screen.map(|track|track.clips.as_slice()).unwrap_or_default();
     let timebase = f64::from(project.timebase.ticks_per_second.max(1));
     let mut graph = Vec::new();
     let timeline_interactions = project.timeline_recording_interactions();
@@ -89,7 +89,7 @@ pub(super) fn build_export_graph(
         project.video_adjustments,
         generated_assets,
     )?;
-    for (sequence, clip) in screen.clips.iter().enumerate() {
+    for (sequence, clip) in screen_clips.iter().enumerate() {
         let input = input_for(&clip.asset_id, assets, &mut inputs, &mut indices)?;
         let start = clip.source_start_ticks as f64 / timebase;
         let duration = clip.duration_ticks as f64 / timebase;
@@ -172,7 +172,10 @@ pub(super) fn build_export_graph(
         videos.push(format!("[{label}]"));
     }
     let mut video_label = String::from("screenout");
-    if screen.clips.iter().any(|clip|clip.transition_out.is_some()) {
+    if videos.is_empty() {
+        graph.push(format!("color=c=0x{:06X}:s={width}x{height}:r={fps:.6}:d={:.6},setsar=1[{video_label}]",
+            project.output_canvas.background_rgb,project.duration_seconds()));
+    } else if let Some(screen)=screen.filter(|track|track.clips.iter().any(|clip|clip.transition_out.is_some())) {
         append_screen_transitions(screen,timebase,fps,&videos,&mut graph,&video_label);
     } else if videos.len() == 1 {
         graph.push(format!("{}null[{video_label}]", videos[0]));
@@ -209,7 +212,7 @@ pub(super) fn build_export_graph(
         .tracks
         .iter()
         .filter(|track| matches!(track.kind, TrackKind::Media | TrackKind::Stickers) && !track.muted)
-        .flat_map(|track| &track.clips)
+        .flat_map(|track|track.clips.iter().filter(move |clip|track.kind!=TrackKind::Media || clip.visual.composition.is_none()))
         .enumerate()
     {
         let Some(asset) = project
@@ -326,8 +329,8 @@ pub(super) fn build_export_graph(
     for (sequence, clip) in project
         .tracks
         .iter()
-        .filter(|track| track.kind == TrackKind::Camera && !track.muted)
-        .flat_map(|track| &track.clips)
+        .filter(|track| matches!(track.kind,TrackKind::Camera|TrackKind::Media) && !track.muted)
+        .flat_map(|track|track.clips.iter().filter(move |clip|track.kind==TrackKind::Camera || clip.visual.composition.is_some()))
         .enumerate()
     {
         let rect = clip.visual.composition.unwrap_or_else(|| {

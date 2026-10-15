@@ -21,7 +21,7 @@ console.log('Playback timer guards passed: media-clock updates for normal/fullsc
 const mutations=readFileSync(new URL('../src/app/features/editor/editor_commands.rs',import.meta.url),'utf8');
 assert(mutations.includes('request.operation.changes_timeline_extent()'));
 assert(mutations.includes('if resume && target < updated_duration'));
-assert(preview.includes('if *playback_playhead.peek() > duration'));
+assert(preview.includes('if duration == 0.0 || *playback_playhead.peek() > duration'),'History replacement must stop playback on an empty timeline as well as clamp an out-of-range playhead');
 console.log('Timeline extent guards passed: timing edits retime playback; project/history replacement clamps an out-of-range playhead.');
 const tracks=readFileSync(new URL('../src/app/features/editor/editor_timeline_tracks.rs',import.meta.url),'utf8');
 assert(tracks.includes('oncontextmenu: move |event|'));

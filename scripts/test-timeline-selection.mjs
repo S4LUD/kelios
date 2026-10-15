@@ -45,4 +45,7 @@ assert(css.includes('.timeline-track-row ~ .timeline-track-row .timeline-lane'),
 assert(!css.includes('.timeline-track-row + .timeline-track-row .timeline-lane'),'An adjacent-sibling divider disappears when the main-video menu opens');
 assert.match(css,/\.timeline-track-row\s*\{[^}]*height:\s*56px;[^}]*min-height:\s*56px;/);
 assert.match(css,/\.timeline-recorded-audio-row\s*\{[^}]*height:\s*32px;[^}]*min-height:\s*32px;/);
+assert.match(css,/\.timeline-track-row ~ \.timeline-track-row \.timeline-lane\s*\{\s*border-top:\s*0;/,'Clipped lane borders must not break the playhead at track boundaries');
+assert.match(css,/\.timeline-track-row ~ \.timeline-track-row \.timeline-lane::before\s*\{[^}]*z-index:0;/,'Dividers must paint below the playhead');
+assert.match(css,/\.timeline-playhead-segment\s*\{[^}]*z-index:\s*80;/,'Playhead must remain above clips, drop previews and snap/trim guides');
 console.log('PASS: Ctrl-selection, shared group move/resize, previews, cancel, revision-safe atomic save and bounded independent-track edits are connected.');

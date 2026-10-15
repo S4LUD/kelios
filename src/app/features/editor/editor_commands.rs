@@ -182,106 +182,10 @@ pub(super) async fn delete_editor_recording_path(path: String) -> Result<(), Str
     }
 }
 
-pub(super) struct EditorRenameSignals {
-    pub project_name: Signal<String>,
-    pub session: Signal<Option<EditorSessionInfo>>,
-    pub recordings: Signal<Vec<EditorRecordingEntry>>,
-    pub busy: Signal<bool>,
-    pub error: Signal<String>,
-    pub can_undo: Signal<bool>,
-    pub can_redo: Signal<bool>,
-}
-
+#[cfg(test)]
 fn editor_rename_needed(name: &str, current_name: &str) -> bool {
     let name = name.trim();
     !name.is_empty() && name != current_name
-}
-
-pub(super) fn submit_editor_rename(name: String, signals: EditorRenameSignals) {
-    let EditorRenameSignals {
-        mut project_name,
-        mut session,
-        mut recordings,
-        mut busy,
-        mut error,
-        mut can_undo,
-        mut can_redo,
-    } = signals;
-    if busy() {
-        return;
-    }
-    let name = name.trim().to_owned();
-    let current_name = session
-        .read()
-        .as_ref()
-        .map(|current| current.project.project_id.clone())
-        .unwrap_or_default();
-    // Leaving an empty draft cancels the rename. Never send an invalid empty
-    // name to the backend, or rename just because the input lost focus.
-    if !editor_rename_needed(&name, &current_name) {
-        project_name.set(current_name);
-        return;
-    }
-    busy.set(true);
-    spawn(async move {
-        let _transaction = wait_for_editor_edits().await;
-        let args = match serde_wasm_bindgen::to_value(&EditorRenameArgs { name }) {
-            Ok(args) => args,
-            Err(_) => {
-                project_name.set(current_name);
-                error.set(String::from("Could not prepare the new project name."));
-                busy.set(false);
-                return;
-            }
-        };
-        match serde_wasm_bindgen::from_value::<EditorRenameResp>(
-            invoke("rename_editor_project", args).await,
-        ) {
-            Ok(EditorRenameResp {
-                ok: true,
-                data: Some(next),
-                ..
-            }) => {
-                project_name.set(next.project.project_id.clone());
-                // Renaming changes the path, not the editing target. Preserve
-                // actions made while that transaction was finishing.
-                if let Some(mut queue) = try_consume_context::<EditorMutationQueue>() {
-                    let previous_path = session.read().as_ref().map(|current| current.output_path.clone());
-                    for request in queue.pending.write().iter_mut() {
-                        if previous_path.as_ref() == Some(&request.output_path) {
-                            request.output_path = next.output_path.clone();
-                        }
-                    }
-                }
-                session.set(Some(next));
-                can_undo.set(false);
-                can_redo.set(false);
-                error.set(String::new());
-                if let Ok(EditorRecordingListResp {
-                    ok: true,
-                    data: Some(entries),
-                    ..
-                }) = serde_wasm_bindgen::from_value::<EditorRecordingListResp>(
-                    invoke("list_editor_recordings", JsValue::UNDEFINED).await,
-                ) {
-                    recordings.set(entries);
-                }
-            }
-            Ok(response) => {
-                project_name.set(current_name);
-                error.set(
-                    response
-                        .error
-                        .unwrap_or_else(|| String::from("Could not rename the project.")),
-                );
-            }
-            Err(_) => {
-                project_name.set(current_name);
-                error.set(String::from("Unexpected project rename response."));
-            }
-        }
-        busy.set(false);
-    });
 }
 
 pub(super) fn submit_editor_edit(
@@ -558,6 +462,7 @@ pub(super) fn submit_editor_element_create(
     clip_id: Option<String>,
     font_family: Option<String>,
     text_size_percent: Option<u16>,
+    text_style: Option<kelios_project::ElementTextStyle>,
     mut session: Signal<Option<EditorSessionInfo>>,
     mut busy: Signal<bool>,
     mut error: Signal<String>,
@@ -578,6 +483,7 @@ pub(super) fn submit_editor_element_create(
             clip_id,
             font_family,
             text_size_percent,
+            text_style,
         })
         .unwrap();
         match serde_wasm_bindgen::from_value::<EditorEditResp>(

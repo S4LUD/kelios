@@ -1,0 +1,27 @@
+// Offline wiring guards; actual media and model behavior are covered by Rust tests.
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const source=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
+const preview=source('src/app/features/editor/editor_preview.rs');
+assert(!preview.includes('No visual track is available for preview.'),'A missing video must not unmount the editor stage');
+assert(preview.includes('class: "editor-preview-overlays"'));
+assert(source('assets/editor.css').includes('.editor-preview-overlays { display:contents; }'),'Separating overlays from video must not add grid rows or a new positioning box');
+assert(preview.includes('style:if background_only {format!("background-color:{canvas_color};")}'));
+assert(preview.includes('background_only && !playing()'),'Background playback must not force-seek audio every reactive clock tick');
+assert(preview.includes('Your timeline is empty'));
+const playback=source('src/app/features/editor/editor_playback.rs');
+assert(playback.includes('.or_else(||canvas.get_attribute("data-source-aspect")'),'Canvas layout must work without loaded video dimensions');
+const clock=playback.split('pub(super) fn sync_editor_playhead_position()')[1].split('// Continuous playback')[0];
+assert(!clock.includes('editor_preview_media()?'),'Audio-only clock must not require a main video');
+assert(clock.includes('editor_playback_timeline_seconds()?'));
+assert(playback.includes('seek_editor_media_to_timeline(timeline_seconds, false);'),'Pause must stop overlay videos too');
+const exportGraph=source('crates/kelios-encode/src/editor_export_graph.rs');
+assert(exportGraph.includes('if videos.is_empty()'));
+assert(exportGraph.includes('project.output_canvas.background_rgb,project.duration_seconds()'));
+assert(source('crates/kelios-encode/src/editor_export.rs').includes('.canvas_reference_asset()'));
+assert(source('src-tauri/src/app/commands/editor_loading.rs').includes('project.canvas_reference_asset()'));
+const native=source('src-tauri/src/app/commands/editor_export.rs');
+assert(native.indexOf('!session.project.has_timeline_content()')<native.indexOf('dialog.save_file()'),'Native empty-export validation must precede the file picker');
+assert(source('src/app/features/editor/editor_export.rs').includes('export_starting() || !has_content'));
+assert(source('src/app/features/editor/editor_timeline.rs').includes('disabled: !project.has_timeline_content()'));
+console.log('PASS: background-only stage, clocks, original canvas reference, export and empty-timeline guards are connected. Desktop visual interaction is not covered.');

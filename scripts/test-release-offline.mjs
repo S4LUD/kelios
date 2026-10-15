@@ -20,6 +20,13 @@ const checks = [
   'test-timeline-selection.mjs',
   'test-voiceover-options.mjs',
   'test-slider-feedback.mjs',
+  'test-background-timeline.mjs',
+  'test-recording-import.mjs',
+  'test-dark-theme.mjs',
+  'test-editor-rails.mjs',
+  'test-generated-voice-cleanup.mjs',
+  'test-export-branding.mjs',
+  'test-track-density.mjs',
 ];
 const git = args => {
   const result = spawnSync('git', args, {cwd:root, encoding:'utf8', timeout:10000});

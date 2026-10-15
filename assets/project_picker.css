@@ -1,5 +1,5 @@
 html:has(.project-picker-window),
-body:has(.project-picker-window) { min-height: 0; overflow: hidden; color-scheme: light; background: transparent; }
+body:has(.project-picker-window) { min-height: 0; overflow: hidden; color-scheme: dark; background: transparent; }
 
 .project-picker-window {
     --project-text: #202844;

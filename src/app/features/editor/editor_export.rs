@@ -5,7 +5,7 @@ fn set_editor_export_interaction_locked(locked: bool) {
         return;
     };
     let Ok(elements) = document.query_selector_all(
-        ".editor-project-navigation, .editor-main > :not(.editor-window-header)",
+        ".editor-workspace",
     ) else {
         return;
     };
@@ -36,7 +36,7 @@ mod license_export_wire_tests {
 }
 
 #[component]
-pub(super) fn EditorExportControl(project_path: String) -> Element {
+pub(super) fn EditorExportControl(project_path: String,has_content:bool,mut launch:Signal<bool>) -> Element {
     let _project_path = project_path;
     let mut status = use_signal(EditorExportStatus::default);
     let mut error = use_signal(String::new);
@@ -47,6 +47,24 @@ pub(super) fn EditorExportControl(project_path: String) -> Element {
     let license = pro_ui();
     let mut free_compatible = use_signal(|| false);
     let mut export_starting = use_signal(|| false);
+    // The rail owns only the trigger. Modal/progress controls stay outside the
+    // inert workspace so Cancel and completion actions remain usable mid-export.
+    use_effect(move || {
+        if !launch() { return; }
+        launch.set(false);
+        if export_starting() || !has_content || matches!(status.peek().state.as_str(),"running"|"busy_other") { return; }
+        if !license.access().high_export { selected_quality.set("standard".into()); }
+        free_compatible.set(false);
+        show_quality_picker.set(true);
+        spawn(async move {
+            if let Ok(Some(quality))=automatic_captions::caption_call::<Option<String>>("get_brand_export_quality",serde_json::json!({})).await {
+                if show_quality_picker.try_read().ok().is_some_and(|open|*open)
+                    && match quality.as_str(){"high"=>license.access().high_export,"original"=>license.access().source_export,_=>true} {
+                    selected_quality.set(quality);
+                }
+            }
+        });
+    });
     use_future(move || async move {
         loop {
             if let Ok(next) = serde_wasm_bindgen::from_value::<EditorExportStatus>(
@@ -71,24 +89,6 @@ pub(super) fn EditorExportControl(project_path: String) -> Element {
     let current = status.read().clone();
     let progress_milli = current.progress_milli.min(1_000);
     rsx! {
-        div { class: "editor-export-control",
-            if current.state == "running" {
-                button { class: "app-primary-action editor-export-start", disabled: true, "Exporting…" }
-            } else if current.state == "busy_other" {
-                button { class: "app-primary-action editor-export-start", disabled: true, "Export busy" }
-            } else {
-                button {
-                    class: "app-primary-action editor-export-start",
-                    disabled: export_starting(),
-                    onclick: move |_| { if !license.access().high_export { selected_quality.set("standard".into()); } free_compatible.set(false); show_quality_picker.set(true);
-                        spawn(async move{if let Ok(Some(quality))=automatic_captions::caption_call::<Option<String>>("get_brand_export_quality",serde_json::json!({})).await {
-                            if show_quality_picker.try_read().ok().is_some_and(|open|*open) && match quality.as_str(){"high"=>license.access().high_export,"original"=>license.access().source_export,_=>true}{selected_quality.set(quality);}
-                        }});
-                    },
-                    "Export"
-                }
-            }
-        }
         if show_quality_picker() {
             div {
                 class: "editor-export-modal-layer",
@@ -102,7 +102,7 @@ pub(super) fn EditorExportControl(project_path: String) -> Element {
                         h2 { id: "editor-export-quality-title", "Choose export quality" }
                         p {
                             id: "editor-export-quality-description",
-                            {if license.access().high_export { "Export renders your edits into a new H.264 video. Canvas can add space around the selected video resolution." } else { "Free exports fit within 1280×720, or 720×1280 for portrait, including canvas padding. Original recordings stay unchanged." }}
+                            {if license.access().high_export { "Export renders your edits into a new H.264 video without a watermark. Canvas can add space around the selected video resolution." } else { "Free exports include the Kelios logo and fit within 1280×720, or 720×1280 for portrait, including canvas padding. Original recordings stay unchanged. Pro removes the watermark." }}
                         }
                     }
                     div { class: "editor-export-quality-options", role: "group", aria_label: "Export quality",

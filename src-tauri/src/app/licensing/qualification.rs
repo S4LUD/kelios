@@ -154,7 +154,11 @@ fn phase4_native_entrypoints_retain_guards_before_side_effects() {
     let worker=export.split(".spawn(move || {").nth(1).unwrap().split("#[cfg(test)]").next().unwrap();
     assert!(!worker.contains("native_feature_access"));
     assert!(!worker.contains("license_revoked"));
-    assert!(!include_str!("../../../../crates/kelios-encode/src/editor_export_graph.rs").to_ascii_lowercase().contains("watermark"));
+    // Free branding is appended after the editable composition graph; the
+    // reserved job's native quality snapshot controls it, never a UI flag.
+    let encoder=include_str!("../../../../crates/kelios-encode/src/editor_export.rs");
+    assert!(encoder.contains("if request.quality == EditorExportQuality::FreeStandard"));
+    assert!(encoder.contains("kelios_project::EXPORT_WATERMARK_SVG.as_bytes()"));
 }
 #[test]
 fn phase4_terminal_errors_invalidate_cached_access_before_store_failure() {

@@ -8,6 +8,47 @@ use std::{
 struct Fixture(PathBuf);
 
 #[test]
+fn free_watermark_is_last_and_persistent_while_all_pro_qualities_stay_clean() {
+    let root=Fixture::new();
+    let source=root.video("branding-source.mp4","blue","320x180",0.6,true);
+    let before=std::fs::read(&source).unwrap();
+    for (aspect,padding) in [(OutputAspect::Source,0),(OutputAspect::Square,10),(OutputAspect::Portrait,10)] {
+        let mut project=ProjectManifest::new("branding",0.6,10);
+        project.add_recording_track(TrackKind::Screen,"branding-source.mp4");
+        project.add_recording_track(TrackKind::SystemAudio,"branding-source.mp4");
+        project.output_canvas=OutputCanvas {aspect,padding_percent:padding,background_rgb:0x0000ff};
+        for quality in [EditorExportQuality::FreeStandard,EditorExportQuality::Standard,EditorExportQuality::High,EditorExportQuality::Original] {
+            let destination=root.0.join(format!("branding-{aspect:?}-{quality:?}.mp4"));
+            export_editor_project(EditorExportRequest {
+                project:project.clone(),assets:vec![("asset-screen".into(),source.clone()),("asset-system_audio".into(),source.clone())],
+                destination:destination.clone(),quality,
+            },EditorExportControl {cancel:Arc::new(AtomicBool::new(false)),progress_milli:Arc::new(AtomicU64::new(0))}).unwrap();
+            let probe=probe_media(&destination).unwrap();
+            assert!(probe.has_audio);
+            assert!((probe.duration_s-0.6).abs()<0.11);
+            let (width,height)=(probe.width.unwrap() as usize,probe.height.unwrap() as usize);
+            let (size,inset)=export_watermark_layout(width as f64,height as f64);
+            for at in [0.0,0.5] {
+                let decoded=frame(&destination,at);
+                assert_eq!(decoded.len(),width*height*3);
+                let mut bright=0;
+                for y in 0..height { for x in 0..width {
+                    let rgb=pixel(&decoded,width,x,y);
+                    if rgb[0]>80 && rgb[1]>80 {
+                        bright+=1;
+                        assert!(x as f64 >= width as f64-size-inset-8.0 && y as f64 >= height as f64-size-inset-8.0,
+                            "Branding escaped the bottom-right safe area");
+                    }
+                }}
+                if quality==EditorExportQuality::FreeStandard { assert!(bright>4,"Watermark missing at {at}s in {aspect:?}"); }
+                else { assert_eq!(bright,0,"Pro {quality:?} must be watermark-free"); }
+            }
+        }
+    }
+    assert_eq!(std::fs::read(source).unwrap(),before,"Branding must never modify originals");
+}
+
+#[test]
 fn all_caption_styles_render_distinct_pixels_and_box_has_a_real_background() {
     let root=Fixture::new();
     let source=root.video("caption-source.mp4","0xC0C0C0","320x180",1.0,false);

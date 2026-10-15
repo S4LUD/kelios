@@ -93,6 +93,7 @@ impl ProjectManifest {
         let active_ids=edited.tracks.iter().flat_map(|t|&t.clips).map(|c|c.id.as_str()).collect::<HashSet<_>>();
         edited.caption_voice_clip_ids.retain(|id|active_ids.contains(id.as_str()));
         if changes_extent { edited.refresh_edited_duration()?; }
+        edited.retire_unused_voiceovers();
         edited.validate().map_err(ProjectEditError::InvalidResult)?;
         *self = edited;
         Ok(())
@@ -105,7 +106,8 @@ impl ProjectManifest {
             | EditOperation::Split { clip_id, .. }
             | EditOperation::Move { clip_id, .. }
             | EditOperation::SetClipSpeed { clip_id, .. }
-            | EditOperation::DeleteClip { clip_id } => self
+            | EditOperation::DeleteClip { clip_id }
+            | EditOperation::DuplicateVideo { clip_id } => self
                 .clip_position(clip_id)
                 .is_ok_and(|(track, _)| self.tracks[track].kind == TrackKind::Screen),
             EditOperation::StitchTrack { track_id } => self
@@ -564,6 +566,25 @@ impl ProjectManifest {
                     .ok_or(ProjectEditError::TrackNotFound)?;
                 target.clips.push(clip);
                 target.clips.sort_by_key(|clip| clip.timeline_start_ticks);
+            }
+            EditOperation::DuplicateVideo { clip_id } => {
+                let (track,index)=self.clip_position(&clip_id)?;
+                if self.tracks[track].kind!=TrackKind::Screen
+                    || !matches!(self.clip_asset_kind(&clip_id)?,AssetKind::Video|AssetKind::Image) {
+                    return Err(ProjectEditError::AdjustmentNotSupported);
+                }
+                let mut copy=self.tracks[track].clips[index].clone();
+                copy.id=self.unique_clip_id(&format!("{}-copy",copy.id));
+                copy.timeline_start_ticks=copy.timeline_start_ticks.checked_add(copy.duration_ticks)
+                    .ok_or(ProjectEditError::ArithmeticOverflow)?;
+                for later in &mut self.tracks[track].clips[index+1..] {
+                    later.timeline_start_ticks=later.timeline_start_ticks.checked_add(copy.duration_ticks)
+                        .ok_or(ProjectEditError::ArithmeticOverflow)?;
+                }
+                // Keep an existing outgoing transition at its original next-clip
+                // boundary, rather than creating a transition into the duplicate.
+                self.tracks[track].clips[index].transition_out=None;
+                self.tracks[track].clips.insert(index+1,copy);
             }
             EditOperation::DeleteClip { clip_id } => {
                 let (track_index, clip_index) = self.clip_position(&clip_id)?;

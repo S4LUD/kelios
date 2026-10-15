@@ -7,6 +7,7 @@ struct Preset {
 }
 #[component]
 pub(super) fn CreatorTools(
+    #[props(default = false)] compact: bool,
     mut session: Signal<Option<EditorSessionInfo>>,
     mut can_undo: Signal<bool>,
     mut can_redo: Signal<bool>,
@@ -74,7 +75,9 @@ pub(super) fn CreatorTools(
     rsx! {
         button {class:"editor-creator-trigger",title:"Cleanup and brand presets",onclick:move |_|{if !pro_ui().access().ai_editing{request_pro("Creator automation requires Pro.");return;}error.set(String::new());notice.set(String::new());
             if cleanup_track().is_empty(){if let Some(track)=session.read().as_ref().and_then(|s|s.project.tracks.iter().find(|t|t.kind==TrackKind::Microphone).or_else(||s.project.tracks.iter().find(|t|matches!(t.kind,TrackKind::Audio|TrackKind::GeneratedVoice))).map(|t|t.id.clone())){cleanup_track.set(track);}}
-            open.set(true);refresh.call(());},"Creator tools" span {class:"editor-pro-badge","Pro"}}
+            open.set(true);refresh.call(());},
+            if compact {Sparkles {size:18,stroke_width:2} span {"Creator"}}else{"Creator tools" span {class:"editor-pro-badge","Pro"}}
+        }
         AppDialog {id:"creator-tools-dialog",title:"Creator tools",close_disabled:applying(),on_close:close,
             div {class:"app-dialog-body",
                 nav {class:"app-segmented-switch",aria_label:"Creator tools",

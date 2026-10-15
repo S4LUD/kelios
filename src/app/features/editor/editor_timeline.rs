@@ -3,8 +3,69 @@ use super::editor_timeline_tracks::TimelineTracks;
 use super::*;
 use lucide_dioxus::Magnet;
 
+#[derive(Clone, Copy, Default)]
+struct TrackDensityPreference {
+    restored: Option<bool>,
+    maximized: Option<bool>,
+}
+impl TrackDensityPreference {
+    fn compact(self, maximized: bool) -> bool {
+        if maximized { self.maximized.unwrap_or(false) } else { self.restored.unwrap_or(true) }
+    }
+    fn toggle(&mut self, maximized: bool) {
+        let next = !self.compact(maximized);
+        if maximized { self.maximized = Some(next); } else { self.restored = Some(next); }
+    }
+}
+
+#[cfg(test)]
+mod density_tests {
+    use super::*;
+    #[test]
+    fn defaults_follow_window_state_and_manual_choices_are_independent() {
+        let mut preference=TrackDensityPreference::default();
+        assert!(preference.compact(false));
+        assert!(!preference.compact(true));
+        preference.toggle(false);
+        assert!(!preference.compact(false));
+        assert!(!preference.compact(true));
+        preference.toggle(true);
+        assert!(preference.compact(true));
+        assert!(!preference.compact(false));
+        preference.toggle(false);
+        assert!(preference.compact(false));
+        assert!(preference.compact(true));
+    }
+}
+
+// Keep keyboard navigation inside the focused workspace, not the hidden drawers.
+fn trap_expanded_timeline_focus(backwards: bool) -> bool {
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else { return false; };
+    let Some(root) = document.get_element_by_id("editor-timeline") else { return false; };
+    let Ok(nodes) = root.query_selector_all("button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex='-1'])") else { return false; };
+    let controls: Vec<web_sys::HtmlElement> = (0..nodes.length()).filter_map(|index| {
+        let element = nodes.item(index)?.dyn_into::<web_sys::HtmlElement>().ok()?;
+        let rect = element.get_bounding_client_rect();
+        if element.tab_index() < 0 || rect.width() <= 0.0 || rect.height() <= 0.0
+            || element.closest("[inert], [hidden]").ok().flatten().is_some() { return None; }
+        Some(element)
+    }).collect();
+    let active = document.active_element();
+    let index = controls.iter().position(|element| active.as_ref().is_some_and(|active| element.is_same_node(Some(active))));
+    let target = match index {
+        None => if backwards { controls.last() } else { controls.first() },
+        Some(0) if backwards => controls.last(),
+        Some(index) if !backwards && index + 1 == controls.len() => controls.first(),
+        _ => return false,
+    };
+    if let Some(target) = target { let _ = target.focus(); }
+    else if let Ok(root) = root.dyn_into::<web_sys::HtmlElement>() { let _ = root.focus(); }
+    true
+}
+
 #[component]
 pub(super) fn TimelineView(
+    mut timeline_expanded: Signal<bool>,
     project: ProjectManifest,
     asset_paths: Vec<EditorAssetPath>,
     selected_clip: String,
@@ -25,6 +86,24 @@ pub(super) fn TimelineView(
     let dragging_clip = use_signal(|| None::<TimelineClipDrag>);
     let mut magnetic_snapping = use_signal(|| true);
     let mut timeline_minimized = use_signal(|| false);
+    let mut window_maximized=use_signal(|| {
+        #[cfg(target_arch="wasm32")]
+        { web_sys::window().and_then(|w|w.document()).and_then(|d|d.document_element())
+            .and_then(|root|root.get_attribute("data-window-maximized")).as_deref()==Some("true") }
+        #[cfg(not(target_arch="wasm32"))]
+        { false }
+    });
+    let mut density_preference=use_signal(TrackDensityPreference::default);
+    let compact=density_preference().compact(window_maximized());
+    let mut layout_watcher=use_signal(||None::<document::Eval>);
+    use_future(move ||async move {
+        let mut watcher=document::eval(include_str!("../../../../assets/editor-window-layout.js"));
+        layout_watcher.set(Some(watcher));
+        while let Ok(maximized)=watcher.recv::<bool>().await {
+            if *window_maximized.peek()!=maximized {window_maximized.set(maximized);}
+        }
+    });
+    use_drop(move || {if let Some(watcher)=*layout_watcher.peek(){let _=watcher.send(true);}});
     let mut selection=timeline_selection::use_selection(selected_clip_signal,session,busy,error,can_undo,can_redo,playing,magnetic_snapping,playhead_seconds,on_select);
     let mut narration_feedback=use_context::<narration_creator::NarrationFeedback>();
     use_effect(move || {
@@ -56,7 +135,18 @@ pub(super) fn TimelineView(
     let timeline_scroll_left = use_signal(|| 0.0f64);
     let timeline_viewport_width = use_signal(|| 820.0f64);
     let timeline_scroll_width = use_signal(|| 820.0f64);
-    let mut timeline_expanded = use_signal(|| false);
+    let mut previous_expanded=use_signal(||false);
+    use_effect(move || {
+        let expanded=timeline_expanded();
+        if *previous_expanded.peek()==expanded{return;}
+        previous_expanded.set(expanded);
+        spawn(async move {
+            next_animation_frame().await;
+            if timeline_expanded()!=expanded{return;}
+            if let Some(button)=web_sys::window().and_then(|w|w.document()).and_then(|d|d.get_element_by_id("timeline-expand-toggle")).and_then(|e|e.dyn_into::<web_sys::HtmlElement>().ok()){let _=button.focus();}
+            sync_editor_timeline_scroll_metrics(timeline_scroll_left,timeline_viewport_width,timeline_scroll_width);
+        });
+    });
     let mut speed_menu_open = use_signal(|| false);
     let speed_busy = use_signal(|| false);
     use_future(move || async move {
@@ -193,15 +283,29 @@ pub(super) fn TimelineView(
 
     rsx! {
         section { class: format!(
-                "editor-timeline{}{}{}",
+                "editor-timeline{}{}{}{}",
                 if timeline_expanded() { " expanded" } else { "" },
                 if speed_menu_open() { " menu-open" } else { "" },
                 if timeline_minimized() { " minimized" } else { "" },
+                if compact {" compact"}else{""},
             ),
             id: "editor-timeline",
+            role:if timeline_expanded(){"dialog"}else{"region"},
+            aria_modal:timeline_expanded().then_some("true"),
+            aria_label:if timeline_expanded(){"Expanded timeline"}else{"Timeline"},
+            tabindex:"-1",
             style: "--playhead-position: {playhead_percent:.5}%;",
+            ontransitionend:move |_| {
+                sync_editor_timeline_scroll_metrics(timeline_scroll_left,timeline_viewport_width,timeline_scroll_width);
+                position_editor_camera_overlay();
+            },
             onclick: move |_| on_select.call(String::new()),
-            onkeydown:move |event| {if event.key()==Key::Escape {event.stop_propagation();timeline_selection::cancel();}},
+            onkeydown:move |event| {
+                if event.key()==Key::Escape {
+                    event.stop_propagation();timeline_selection::cancel();
+                    if timeline_expanded(){event.prevent_default();let transition=capture_editor_layout_transition("#editor-timeline");speed_menu_open.set(false);timeline_expanded.set(false);animate_editor_layout_transition(transition);}
+                }else if timeline_expanded() && event.key()==Key::Tab && trap_expanded_timeline_focus(event.modifiers().shift()) {event.prevent_default();event.stop_propagation();}
+            },
             div {
                 class: "panel-heading timeline-heading",
                 onclick: move |event| event.stop_propagation(),
@@ -232,7 +336,7 @@ pub(super) fn TimelineView(
                         Redo2 { size: 17, stroke_width: 2 }
                     }
                     button {
-                        class: "timeline-tool-button",
+                        class: "timeline-tool-button timeline-delete-button",
                         title: if selected_clip.is_empty() {
                             "Select a clip to split"
                         } else if !can_split {
@@ -308,6 +412,7 @@ pub(super) fn TimelineView(
                         class: "editor-transport-button",
                         title: "Back 10 seconds",
                         aria_label: "Back 10 seconds",
+                        disabled: !project.has_timeline_content(),
                         onclick: move |_| seek_editor_preview(
                             -10.0, duration_seconds, playhead_seconds, playing,
                         ),
@@ -315,6 +420,7 @@ pub(super) fn TimelineView(
                     }
                     button {
                         class: "editor-transport-button editor-transport-play",
+                        disabled: !project.has_timeline_content(),
                         title: if playing() { "Pause" } else { "Play" },
                         aria_label: if playing() { "Pause preview" } else { "Play preview" },
                         onclick: move |_| toggle_editor_preview(playing, playhead_seconds),
@@ -328,6 +434,7 @@ pub(super) fn TimelineView(
                         class: "editor-transport-button",
                         title: "Forward 10 seconds",
                         aria_label: "Forward 10 seconds",
+                        disabled: !project.has_timeline_content(),
                         onclick: move |_| seek_editor_preview(
                             10.0, duration_seconds, playhead_seconds, playing,
                         ),
@@ -335,6 +442,13 @@ pub(super) fn TimelineView(
                     }
                 }
                 div { class: "timeline-toolbar-group timeline-toolbar-end",
+                    button {r#type:"button",class:"timeline-density-toggle",
+                        title:if compact {"Switch to normal track layout"}else{"Switch to compact track layout"},
+                        aria_label:"Compact tracks",aria_pressed:compact,
+                        onclick:move |_| {density_preference.with_mut(|preference|preference.toggle(window_maximized()));},
+                        span {"Compact tracks"}
+                        span {class:"timeline-density-switch",aria_hidden:"true"}
+                    }
                     if let Some((start,edge,length))=trim_readout {
                         span {class:"timeline-duration timeline-trim-time",role:"status",aria_live:"off",
                             {format!("{} {} · Length {}",if start {"Start"}else{"End"},fmt_timeline_time(edge as f64/f64::from(ticks_per_second),true),fmt_timeline_time(length as f64/f64::from(ticks_per_second),true))}
@@ -436,6 +550,7 @@ pub(super) fn TimelineView(
                     button {
                         class: "timeline-tool-button",
                         title: if timeline_expanded() { "Restore editor layout" } else { "Expand timeline" },
+                        id:"timeline-expand-toggle",
                         aria_label: if timeline_expanded() { "Restore editor layout" } else { "Expand timeline" },
                         aria_pressed: timeline_expanded(),
                         onclick: move |_| {
@@ -465,6 +580,8 @@ pub(super) fn TimelineView(
             div {
                 id: "editor-timeline-scroll",
                 class: "timeline-scroll",
+                inert:timeline_minimized().then_some(""),
+                aria_hidden:timeline_minimized(),
                 onscroll: move |_| sync_editor_timeline_scroll_metrics(
                     timeline_scroll_left,
                     timeline_viewport_width,

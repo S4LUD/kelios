@@ -39,7 +39,7 @@ static DROPDOWNS_CSS: Asset = asset!(
 /// workspace and auxiliary Tauri windows.
 #[component]
 pub(super) fn Stylesheets() -> Element {
-    use_hook(install_theme_runtime);
+    use_hook(install_dark_theme);
     let mut dropdown_positioner=use_signal(||None::<document::Eval>);
     use_effect(move || {
         if dropdown_positioner.peek().is_none() {
@@ -59,76 +59,22 @@ pub(super) fn Stylesheets() -> Element {
     }
 }
 
-const THEME_STORAGE_KEY: &str = "kelios-theme";
-
-pub(super) fn stored_theme_preference_override() -> Option<String> {
-    web_sys::window()
-        .and_then(|window| window.local_storage().ok().flatten())
-        .and_then(|storage| storage.get_item(THEME_STORAGE_KEY).ok().flatten())
-        .filter(|theme| matches!(theme.as_str(), "system" | "light" | "dark"))
-}
-
-pub(super) fn stored_theme_preference() -> String {
-    stored_theme_preference_override().unwrap_or_else(|| String::from("system"))
-}
-
-pub(super) fn apply_theme_preference(preference: &str, persist: bool) {
-    let preference = match preference {
-        "light" | "dark" => preference,
-        _ => "system",
-    };
+// Run before workspace DOM is committed, including auxiliary windows. Legacy
+// appearance preferences and the OS color scheme no longer control the app.
+fn install_dark_theme() {
     let Some(window) = web_sys::window() else {
         return;
     };
-    let dark = preference == "dark"
-        || (preference == "system"
-            && window
-                .match_media("(prefers-color-scheme: dark)")
-                .ok()
-                .flatten()
-                .is_some_and(|query| query.matches()));
     if let Some(root) = window
         .document()
         .and_then(|document| document.document_element())
     {
-        let _ = root.set_attribute("data-theme", if dark { "dark" } else { "light" });
-        let _ = root.set_attribute("data-theme-preference", preference);
+        let _ = root.set_attribute("data-theme", "dark");
+        let _ = root.remove_attribute("data-theme-preference");
     }
-    if persist
-        && let Ok(Some(storage)) = window.local_storage()
-    {
-        let _ = storage.set_item(THEME_STORAGE_KEY, preference);
+    if let Ok(Some(storage)) = window.local_storage() {
+        let _ = storage.remove_item("kelios-theme");
     }
-}
-
-fn install_theme_runtime() {
-    apply_theme_preference(&stored_theme_preference(), false);
-    let Some(window) = web_sys::window() else {
-        return;
-    };
-
-    let storage_listener = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-        apply_theme_preference(&stored_theme_preference(), false);
-    });
-    let _ = window
-        .add_event_listener_with_callback("storage", storage_listener.as_ref().unchecked_ref());
-    storage_listener.forget();
-
-    let Some(query) = window
-        .match_media("(prefers-color-scheme: dark)")
-        .ok()
-        .flatten()
-    else {
-        return;
-    };
-    let system_listener = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-        if stored_theme_preference() == "system" {
-            apply_theme_preference("system", false);
-        }
-    });
-    let _ =
-        query.add_event_listener_with_callback("change", system_listener.as_ref().unchecked_ref());
-    system_listener.forget();
 }
 
 /// wasm-compatible sleep.

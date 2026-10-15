@@ -1,0 +1,75 @@
+// Offline layout wiring guards, not a screenshot/browser test.
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const read = p => readFileSync(new URL('../'+p,import.meta.url),'utf8');
+const css=read('assets/editor.css'), window=read('src/app/screens/editor_window.rs');
+const tools=read('src/app/features/editor/editor_tools_panel.rs');
+assert.match(css,/\.editor-workspace \{ position:relative; overflow:visible;/);
+assert.match(css,/padding-left:calc\(76px - var\(--editor-window-inset\) \+ var\(--editor-left-drawer\)\)/);
+assert.match(css,/padding-right:0;/);
+assert.doesNotMatch(window,/editor-tool-rail-right|editor-panel-slot-right/);
+assert.match(css,/\.editor-workspace \.editor-panel-slot-assistant \{ left:64px; right:auto;/);
+assert.match(css,/\.editor-workspace \.editor-panel-slot \{ position:fixed; top:0; bottom:0; height:100dvh;/);
+assert.match(css,/\.editor-panel-slot > :is\(\.editor-tools-panel,\.editor-ai-panel\) \{[^}]*border-radius:0; box-shadow:none;/);
+assert.doesNotMatch(tools,/class: "app-back-button"/);
+assert.match(tools,/ai_open\.set\(false\)/);
+assert.match(window,/tools_panel_open\.set\(false\);ai_panel_open\.set/);
+assert.doesNotMatch(window,/editor-window-header|editor-project-name-input|Choose another project|submit_editor_rename/);
+assert.match(window,/class:"editor-rail-action editor-rail-export"/);
+assert.match(window,/onclick:move \|_\|export_launch\.set\(true\)/);
+const exporter=read('src/app/features/editor/editor_export.rs');
+const timeline=read('src/app/features/editor/editor_timeline.rs');
+assert.doesNotMatch(css,/57vw/, 'Preview must use the remaining workspace, not a viewport-based panel allowance');
+assert.match(css,/\.editor-preview \{\s*display: flex;\s*width: 100%;/);
+assert.match(css,/\.editor-preview-canvas > button\.editor-preview-fullscreen-toggle \{ position: absolute; right: 12px; bottom: 12px;/);
+assert.doesNotMatch(css,/\.editor-preview-stage > button\.editor-preview-fullscreen-toggle/);
+assert.match(css,/\.editor-workspace \.editor-preview:not\(\.fullscreen\) \{ min-height:0; \}/);
+assert.match(css,/\.editor-window \.editor-timeline:not\(\.expanded\) \{ transition:height var\(--editor-panel-duration\) var\(--editor-panel-ease\); \}/,
+  'Animate real timeline height so preview and timeline share one layout clock');
+assert.match(css,/\.editor-window \.editor-timeline:not\(\.expanded\):not\(\.minimized\) \{ min-height:64px; \}/,
+  'Compact-window minimum height must not snap restore directly to 296px');
+const preview=read('src/app/features/editor/editor_preview.rs');
+assert.equal((preview.match(/let bounds=stage.get_bounding_client_rect\(\);/g)||[]).length,2,
+  'Playing and paused preview must follow subpixel resize geometry on every frame');
+assert.match(timeline,/inert:timeline_minimized\(\).then_some\(""\)/,'Collapsed tracks must not retain keyboard focus during fade-out');
+assert.doesNotMatch(css,/\.editor-timeline\.minimized[^}]*\.timeline-scroll \{ display:none/,
+  'Keep track content in layout while fading and clipping it during collapse');
+assert.match(preview,/id: "editor-preview-freeze-frame"[\s\S]*?aria_hidden: "true"\s*\}\s*\}\s*if !license.access\(\).high_export/,
+  'Branding and fullscreen controls belong inside the fitted canvas, outside the media content');
+assert.match(window,/class:"editor-background",inert:editor_panel_inert\(!timeline_expanded\(\)\),aria_hidden:timeline_expanded\(\)/);
+assert(window.indexOf('class:"editor-background"') < window.indexOf('editor_tools_panel::EditorToolRail'));
+assert.match(css,/\.timeline-focused \.editor-background \* \{ visibility: hidden !important; pointer-events: none !important;/);
+assert.match(css,/\.editor-timeline\.expanded \{[^}]*background: #161822;/);
+assert.match(timeline,/if event.key\(\)==Key::Escape[\s\S]*?timeline_expanded.set\(false\)/);
+assert.match(timeline,/trap_expanded_timeline_focus\(event.modifiers\(\).shift\(\)\)/);
+assert.match(timeline,/id:"timeline-expand-toggle"/);
+assert.match(timeline,/get_element_by_id\("timeline-expand-toggle"\)[^\n]*button.focus\(\)/);
+assert.match(exporter,/if !launch\(\) \{ return; \}/);
+assert.match(exporter,/query_selector_all\(\s*"\.editor-workspace"/);
+assert(window.indexOf('EditorExportControl {') > window.indexOf('section { class: "editor-no-project"'), 'Export modal owner remains outside the inert workspace');
+assert.match(css,/\.editor-tool-rail \{[^}]*top:0; bottom:0;/);
+assert.match(css,/\.editor-tool-rail-left \{ position:fixed; top:0; bottom:0; left:0;[^}]*border-radius:0;/, 'Left rail spans the entire window height independently of the filename header');
+assert.match(tools,/class:"editor-rail-brand"[^\n]*KeliosLogo/);
+assert.match(css,/body:has\(\.editor-window\) \.app-titlebar \{ left:calc\(64px \+ var\(--editor-titlebar-drawer\)\);/);
+assert.match(css,/padding: 0 20px 0 calc\(76px - var\(--editor-window-inset\)\)/, 'Filename header reserves space for the docked rail');
+assert.match(css,/\.editor-workspace \.editor-panel-slot\.collapsed \{[^}]*pointer-events:none; visibility:hidden;[^}]*visibility 0s linear var\(--editor-panel-duration\)/);
+assert.match(css,/transition:padding-left var\(--editor-panel-duration\) var\(--editor-panel-ease\)/);
+assert.match(css,/prefers-reduced-motion:reduce\) \{\s*body:has\(\.editor-window\) \{ --editor-panel-duration:0s;/);
+assert.match(tools,/editor-rail-back[\s\S]*?Back to projects/);
+assert.doesNotMatch(window,/class: "editor-project-navigation",[\s\S]{0,200}aria_label: "Back to projects"/);
+assert(window.indexOf('editor_tools_panel::EditorToolRail') < window.indexOf('class: if !tools_panel_open()'));
+assert.match(window,/flush_editor_edits\(\)\.await;open_projects_from_header/);
+assert.match(window,/inert: editor_panel_inert\(tools_panel_open\(\)\)/);
+assert.match(window,/inert: editor_panel_inert\(ai_panel_open\(\)\)/);
+assert.match(tools,/text_style\(\)\.is_valid\(\)/);
+assert.match(tools,/label \{"Style",\s*select \{\s*aria_label:"Text style",/);
+assert.match(tools,/value:if text_style\(\)\.italic \{"italic"\}else\{"normal"\}/);
+assert.match(tools,/style\.italic=event.value\(\)=="italic"/);
+assert.match(css,/\.editor-tools-body > button\.editor-caption-generate \{ flex:0 0 auto; \}/, 'Voiceover action must not grow to fill the drawer height');
+assert.doesNotMatch(tools,/matches!\(active_tool\(\)\.as_str\(\), "elements" \| "text"\)/);
+assert.match(tools,/active_tool\(\) == "text"[\s\S]*?EditorTextPanel/);
+const elementsBody=tools.slice(tools.indexOf('fn EditorElementsPanel('),tools.indexOf('pub(super) fn ElementControls('));
+assert.doesNotMatch(elementsBody,/Add text|editor-text-element-create/);
+assert.match(tools,/key:"text-panel-\{clip.id\}",sidebar:true/);
+assert.match(read('src-tauri/src/app/commands/editor_import.rs'),/styled_text_element_svg\(&value, &font_family, &text_style\)/);
+console.log('PASS: full-height rails, internal Back, shared preview/timeline drawer clearance, inert closed panels and persisted text-style wiring. Desktop geometry remains unverified.');

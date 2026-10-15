@@ -1,0 +1,20 @@
+# Main-video actions and recording-footage import
+
+The main-video clip menu offers **Duplicate**, **Speed**, and **Delete**. Speed opens the existing five-rate speed control, rather than immediately showing it on right-click. Escape returns from speed to the clip menu; Escape again or an outside click dismisses it. Up/Down/Home/End navigate actions, and Right opens the focused Speed action. When the speed slider is focused, arrows retain normal slider adjustment behavior. The menu is tied to the current project/session and selected clip.
+
+`EditOperation::DuplicateVideo { clip_id }` accepts only a main (`Screen`) video/image clip. It inserts a new-ID copy immediately after it, retains its source trim, playback rate, visual/audio settings and existing leading gaps, and shifts subsequent main-video clips by the copied duration. An outgoing transition moves to the copy's outgoing boundary; duplication does not invent a transition into the copy. Recording-owned mic/system audio, camera and drawings are remapped through the normal recording-sidecar logic. Independent media/audio/captions are not shifted or duplicated. Application is transactional, uses existing revision/authorization boundaries, and is one Undo/Redo step. Sources are never rewritten.
+
+In **Media → Import Kelios recording**, select a finalized recording folder containing `project.json`. The existing `import_editor_assets` command accepts the additional `kind: "recording_track"`; its native folder picker supplies the source, never an arbitrary path from an IPC payload. No response fields or project-schema fields change.
+
+This is original-footage import, not merging another editor project's edits:
+
+- The full original screen video appends to the main-video track.
+- Original microphone and system audio become separately editable audio tracks at the same start time. Enhanced derivatives are not substituted for raw audio.
+- Camera footage becomes an independently timed media layer, using its recorded placement/shape. It is visible during playback and rendered on export. Camera shape licensing remains native-enforced, including the explicit Free-compatible export option.
+- These imported tracks are independent: later cuts, moves, duplicates and deletes to the main video do not implicitly alter the imported audio/camera. Normal per-clip editing, settings where supported, and Undo/Redo remain available.
+- Another project's captions, elements, cursor metadata, Smart Zoom, canvas/filter changes, and other editor effects are not merged. Previously muxed standalone recordings remain importable through the normal media-file picker, but a mixed audio stream cannot be separated back into its original mic/system sources.
+- Existing canvas reference, frame rate and target project settings are preserved. Imported files are copied into a fresh project-owned UUID directory, so reopening/export does not depend on the original folder remaining in place.
+
+The importer bounds manifest reads to the existing manifest limit, validates decoded metadata and canonical containment (including manifest/asset symlinks), protects active recordings, rejects self-import, validates media streams, and caps source media to 20 GB per folder. It rejects a source modified while being copied. Unsupported timebases, missing files and unfinished recordings return errors without publishing edits. A staging owner rolls back only its newly created copy directory if preparation or atomic manifest persistence fails. The existing project/session revision check still covers file-picker delays. Successful imports are one history step; canceling the folder picker leaves the project unchanged.
+
+Tests cover typed duplication/sidecar timing and source preservation, real recording import plus camera/audio export, independently trimming imported audio, file rollback, invalid/missing sources, persistence/Undo/Redo, native camera licensing, and frontend wiring. OS picker interaction, packaged desktop visuals and very large disk-failure scenarios remain manual qualifications.

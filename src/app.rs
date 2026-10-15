@@ -11,7 +11,7 @@ use lucide_dioxus::{
     AppWindow, ArrowLeft, ArrowUpRight, AudioLines, BrushCleaning, Camera, CameraOff, Captions,
     Check, ChevronDown, ChevronUp, Circle, CircleGauge, Clapperboard, Clock3, Copy as CopyIcon,
     Ellipsis, FastForward, Highlighter, Image, Maximize2, Mic, MicOff, Minimize2, Minus, Monitor, MoveUp,
-    PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pause, Pencil, Play, Plus,
+    PanelLeftClose, Pause, Pencil, Play, Plus,
     RectangleHorizontal, RectangleVertical, Redo2, RefreshCw, Rewind, Scan, Scissors, Settings,
     Sparkles, Square, StickyNote, Trash, Undo2, Volume2, VolumeX, X,
 };
@@ -42,7 +42,6 @@ pub fn App() -> Element {
     pro_features::use_pro_ui();
     let workspace_transition = use_signal(|| WorkspaceTransition::Idle);
     let initial_editor_session = use_signal(|| None::<EditorSessionInfo>);
-    let theme = use_signal(stored_theme_preference);
     let mut status = use_signal(StatusInfo::default);
     let mut done = use_signal(|| None::<RecordingDone>);
     let mut error = use_signal(String::new);
@@ -121,7 +120,6 @@ pub fn App() -> Element {
         autosave_error: use_signal(String::new),
         autosave_saved: use_signal(|| None),
         cursor_size_percent,
-        theme,
         format,
         fps,
         separate_media,

@@ -234,9 +234,6 @@ button.app-back-button {
 button.app-back-button:hover { color: var(--text); background: var(--control-surface-hover); filter: none; transform: none; }
 button.app-back-button:active { transform: scale(0.94); }
 button.app-back-button:focus-visible { box-shadow: 0 6px 16px rgba(0, 0, 0, 0.18); }
-:root[data-theme="light"] { --control-surface: rgba(255, 255, 255, 0.48); --control-surface-hover: rgba(255, 255, 255, 0.72); --focus-ring: rgba(82, 121, 232, 0.68); --dropdown-trigger: rgba(255,255,255,.57); --dropdown-trigger-hover: rgba(255,255,255,.78); --dropdown-surface: rgba(248,249,253,.98); --dropdown-border: rgba(73,87,130,.1); --dropdown-option-hover: rgba(82,121,232,.09); --dropdown-option-selected: rgba(82,121,232,.12); --dropdown-selected-text: #4268ce; --dropdown-shadow: 0 14px 34px rgba(28,36,64,.2); }
-:root[data-theme="light"] button.app-back-button { color: #596482; box-shadow: 0 6px 16px rgba(22, 28, 48, 0.09); }
-:root[data-theme="light"] button.app-back-button:hover { color: #3557ad; box-shadow: 0 8px 18px rgba(22, 28, 48, 0.12); }
 button.secondary:hover { background: #383a43; }
 button.hidden { display: none; }
 

@@ -47,7 +47,7 @@
 }
 
 html:has(.recorder-home),
-body:has(.recorder-home) { overflow: hidden; color-scheme: light; background: transparent; }
+body:has(.recorder-home) { overflow: hidden; color-scheme: dark; background: transparent; }
 body:has(.recorder-home) .app-titlebar { top: 0; right: 0; left: 0; height: 58px; padding: 0 18px 0 28px; color: #27304d; background: transparent; border: 0; border-radius: 0; }
 body:has(.recorder-home) .app-titlebar-brand { gap: 0; }
 body:has(.recorder-home) .app-titlebar-brand .kelios-logo { width: 36px; height: 36px; }
@@ -282,7 +282,7 @@ body:has(.settings-page),
 html:has(.source-picker-page),
 body:has(.source-picker-page),
 html:has(.editor-window),
-body:has(.editor-window) { overflow: hidden; color-scheme: light; background: transparent; }
+body:has(.editor-window) { overflow: hidden; color-scheme: dark; background: transparent; }
 body:has(.settings-page) .app-titlebar,
 body:has(.source-picker-page) .app-titlebar,
 body:has(.editor-window) .app-titlebar { top: 0; right: 0; left: 0; height: 58px; padding: 0 18px 0 28px; color: #27304d; background: transparent; border: 0; border-radius: 0; }
@@ -297,7 +297,6 @@ body:has(.source-picker-page) .app-titlebar-brand span,
 body:has(.editor-window) .app-titlebar-brand span { display: none; }
 body:has(.settings-page) .app-window-actions button:hover,
 body:has(.source-picker-page) .app-window-actions button:hover,
-:root[data-theme="light"] body:has(.editor-window) .app-window-actions button:hover { background: rgba(57, 71, 118, .09); }
 body:has(.settings-page) .app-window-actions button.close:hover,
 body:has(.source-picker-page) .app-window-actions button.close:hover,
 body:has(.editor-window) .app-window-actions button.close:hover { color: #e5484d; background: rgba(229, 72, 77, .1); }
@@ -400,7 +399,6 @@ button.source-picker-card.selected { color: #315ed2; background: rgba(240,247,25
 .source-picker-error { margin: 0 18px 14px; padding: 9px 11px; color: #963747; background: rgba(235,91,111,.1); border-radius: 9px; font-size: 11px; }
 
 /* Persisted application theme shared by every primary workspace. */
-:root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }
 :root[data-theme="dark"] body:has(.recorder-home),
 :root[data-theme="dark"] body:has(.settings-page),
@@ -518,9 +516,6 @@ button.license-primary:hover:not(:disabled) { background: var(--accent); color: 
 .free-export-choice { display: flex; align-items: flex-start; gap: 8px; flex: 1 0 100%; font-size: 12px; color: var(--text-soft); line-height: 1.45; }
 .free-export-choice input { flex: 0 0 auto; margin-top: 2px; }
 .free-export-error { flex: 1 0 100%; color: var(--danger); font-size: 12px; line-height: 1.45; }
-:root[data-theme="light"] .pro-activation-dialog { --text: #202844; --text-soft: #737d9f; --surface-raised: #fff; --accent: #5279e8; --bg: #edf3ff; --line-strong: rgba(73,87,130,.16); background: #f5f7ff; color: var(--text); }
-:root[data-theme="light"] .pro-activation-copy { color: #737d9f; }
-:root[data-theme="light"] .pro-activation-dialog input { color: #202844; background: rgba(255,255,255,.75); border-color: rgba(73,87,130,.16); }
 .license-dialog::backdrop { background: rgba(5,8,16,.55); }
 .license-dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
 .license-dialog-heading h3 { margin: 0; font-size: 15px; }

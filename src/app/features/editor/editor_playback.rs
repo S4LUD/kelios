@@ -373,6 +373,34 @@ fn pointer_asset(appearance: kelios_project::CursorAppearance) -> (Asset, u8, u8
     }
 }
 
+fn fitted_preview_canvas(width: f64, height: f64, aspect: f64) -> (f64, f64) {
+    if width / height > aspect {
+        (height * aspect, height)
+    } else {
+        (width, width / aspect)
+    }
+}
+
+#[cfg(test)]
+mod preview_geometry_tests {
+    use super::fitted_preview_canvas;
+
+    #[test]
+    fn canvas_fills_remaining_workspace_without_overflow_or_distortion() {
+        // Open/closed dock, normal/minimized timeline, and compact window.
+        for (width, height) in [(1468.0, 858.0), (1828.0, 858.0), (1468.0, 626.0), (680.0, 300.0)] {
+            for aspect in [16.0 / 9.0, 1.0, 9.0 / 16.0] {
+                let (w, h) = fitted_preview_canvas(width, height, aspect);
+                assert!(w <= width + 0.001 && h <= height + 0.001);
+                assert!((w / h - aspect).abs() < 0.000001);
+                assert!((w - width).abs() < 0.001 || (h - height).abs() < 0.001);
+            }
+        }
+        let (w, _) = fitted_preview_canvas(1468.0, 858.0, 16.0 / 9.0);
+        assert_eq!(w, 1468.0, "Open dock must not leave the obsolete 57vw width cap");
+    }
+}
+
 pub(super) fn position_editor_camera_overlay() {
     let Some(document) = web_sys::window().and_then(|window| window.document()) else {
         return;
@@ -418,11 +446,16 @@ pub(super) fn position_editor_camera_overlay() {
                     )
                 })
         })
+        .or_else(||canvas.get_attribute("data-source-aspect")
+            .and_then(|value|value.parse::<f64>().ok())
+            .filter(|aspect|aspect.is_finite() && *aspect>0.0)
+            .map(|aspect|(aspect,1.0)))
     else {
         return;
     };
-    let stage_width = f64::from(stage.client_width());
-    let stage_height = f64::from(stage.client_height());
+    let stage_bounds = stage.get_bounding_client_rect();
+    let stage_width = stage_bounds.width();
+    let stage_height = stage_bounds.height();
     if stage_width <= 0.0 || stage_height <= 0.0 || video_width <= 0.0 || video_height <= 0.0 {
         return;
     }
@@ -431,11 +464,10 @@ pub(super) fn position_editor_camera_overlay() {
         .and_then(|value| value.parse::<f64>().ok())
         .filter(|value| value.is_finite() && *value > 0.0)
         .unwrap_or(video_width / video_height);
-    let (canvas_width, canvas_height) = if stage_width / stage_height > canvas_aspect {
-        (stage_height * canvas_aspect, stage_height)
-    } else {
-        (stage_width, stage_width / canvas_aspect)
-    };
+    let (canvas_width, canvas_height) = fitted_preview_canvas(stage_width, stage_height, canvas_aspect);
+    let (mark_size, mark_inset) = kelios_project::export_watermark_layout(canvas_width, canvas_height);
+    let _ = canvas.style().set_property("--export-mark-size", &format!("{mark_size:.3}px"));
+    let _ = canvas.style().set_property("--export-mark-inset", &format!("{mark_inset:.3}px"));
     let _ = canvas
         .style()
         .set_property("width", &format!("{canvas_width:.2}px"));
@@ -474,6 +506,8 @@ pub(super) fn position_editor_camera_overlay() {
     let camera_max_height = content_height * 0.34;
     let caption_size = (content_height * 0.05).max(10.0);
     let style = content.style();
+    let _ = style.set_property("--preview-content-width", &format!("{content_width:.2}px"));
+    let _ = style.set_property("--preview-content-height", &format!("{content_height:.2}px"));
     let _ = style.set_property("--preview-inset-x", &format!("{inset_x:.2}px"));
     let _ = style.set_property("--preview-inset-y", &format!("{inset_y:.2}px"));
     let _ = style.set_property("--preview-camera-width", &format!("{camera_width:.2}px"));
@@ -806,18 +840,16 @@ fn editor_media_rate(media: &web_sys::HtmlMediaElement) -> f64 {
 
 pub(super) fn seek_editor_media_to_timeline(timeline_seconds: f64, playing: bool) {
     sync_editor_audio_tail(timeline_seconds);
-    let Some(media) = editor_preview_media() else {
-        sync_editor_preview_audio(timeline_seconds, playing, true);
-        return;
-    };
-    let timeline_start = editor_media_number(&media, "data-timeline-start");
-    let timeline_end = editor_media_number(&media, "data-timeline-end");
-    if timeline_seconds >= timeline_start && timeline_seconds <= timeline_end {
-        let source_start = editor_media_number(&media, "data-source-start");
-        media.set_current_time(
-            source_start + (timeline_seconds - timeline_start) * editor_media_rate(&media),
-        );
-        media.set_playback_rate(editor_media_rate(&media));
+    if let Some(media) = editor_preview_media() {
+        let timeline_start = editor_media_number(&media, "data-timeline-start");
+        let timeline_end = editor_media_number(&media, "data-timeline-end");
+        if timeline_seconds >= timeline_start && timeline_seconds <= timeline_end {
+            let source_start = editor_media_number(&media, "data-source-start");
+            media.set_current_time(
+                source_start + (timeline_seconds - timeline_start) * editor_media_rate(&media),
+            );
+            media.set_playback_rate(editor_media_rate(&media));
+        }
     }
     if let Some(camera) = editor_preview_camera() {
         let camera_start = editor_media_number(&camera, "data-timeline-start");
@@ -1013,7 +1045,7 @@ pub(super) fn toggle_editor_preview(mut playing: Signal<bool>, mut playhead_seco
             canvas.set_class_name("editor-preview-freeze-frame");
             let _ = canvas.remove_attribute("style");
         }
-        sync_editor_preview_audio(timeline_seconds, false, false);
+        seek_editor_media_to_timeline(timeline_seconds, false);
         return;
     }
 
@@ -1024,6 +1056,7 @@ pub(super) fn toggle_editor_preview(mut playing: Signal<bool>, mut playhead_seco
             .and_then(|element| element.get_attribute("data-project-duration"))
             .and_then(|value| value.parse::<f64>().ok())
             .unwrap_or(0.0);
+        if duration <= 0.0 { return; }
         let target = if duration > 0.0 && playhead_seconds() >= duration - 0.001 {
             0.0
         } else {
@@ -1067,8 +1100,10 @@ pub(super) fn seek_editor_preview(
 }
 
 pub(super) fn sync_editor_playhead_position() -> Option<f64> {
-    let media = editor_preview_media()?;
-    let duration = editor_media_number(&media, "data-project-duration");
+    let duration = web_sys::window().and_then(|window|window.document())
+        .and_then(|document|document.get_element_by_id("editor-video-preview"))
+        .and_then(|element|element.get_attribute("data-project-duration"))
+        .and_then(|value|value.parse::<f64>().ok())?;
     if duration <= 0.0 {
         return None;
     }
@@ -1092,6 +1127,11 @@ pub(super) fn sync_editor_playhead_position() -> Option<f64> {
 pub(super) fn sync_editor_playback_readouts(timeline_seconds: f64, duration_seconds: f64) {
     let Some(document) = web_sys::window().and_then(|window| window.document()) else { return; };
     let current = if timeline_seconds.is_finite() { timeline_seconds.clamp(0.0, duration_seconds.max(0.0)) } else { 0.0 };
+    if let Some(timeline)=document.get_element_by_id("editor-timeline")
+        .and_then(|element|element.dyn_into::<web_sys::HtmlElement>().ok()) {
+        let position=if duration_seconds>0.0 {(current*100.0/duration_seconds).clamp(0.0,100.0)}else{0.0};
+        let _=timeline.style().set_property("--playhead-position",&format!("{position:.5}%"));
+    }
     if let Ok(readouts) = document.query_selector_all("[data-editor-playback-clock=\"true\"]") {
         for index in 0..readouts.length() {
             let Some(element) = readouts.item(index).and_then(|node| node.dyn_into::<web_sys::Element>().ok()) else { continue; };

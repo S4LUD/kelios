@@ -65,6 +65,7 @@ include!("app/commands/licensing.rs");
 include!("app/commands/feedback.rs");
 include!("app/commands/editor_coordination.rs");
 include!("app/commands/editor_transaction_store.rs");
+include!("app/commands/editor_voice_cleanup.rs");
 include!("app/commands/editor_proposals.rs");
 include!("app/commands/editor_ai_tools.rs");
 include!("app/commands/editor_ai_analysis.rs");

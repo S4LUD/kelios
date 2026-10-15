@@ -22,20 +22,25 @@ fn slider_readout_value(authoritative:f64,draft:f64,dragging:bool,saving:bool)->
 pub(super) fn SettingsValueSlider(
     label:String, aria_label:String, value:f64, min:f64, max:f64, step:f64,
     format:SliderValueFormat, disabled:bool, oncommit:EventHandler<f64>,
+    #[props(default)] oninput:EventHandler<f64>,
+    #[props(default = false)] saving:bool,
+    #[props(default = false)] live_value:bool,
 ) -> Element {
     let mut draft=use_signal(||value);
     let mut dragging=use_signal(||false);
-    use_effect(use_reactive!(|(value,disabled)| {
-        if !*dragging.peek() && !disabled && *draft.peek()!=value {draft.set(value);}
+    let mut own_commit=use_signal(||false);
+    let saving=saving || disabled;
+    use_effect(use_reactive!(|(value,saving)| {
+        if !*dragging.peek() && !saving {if *draft.peek()!=value {draft.set(value);}if *own_commit.peek(){own_commit.set(false);}}
     }));
-    let shown=slider_readout_value(value,draft(),dragging(),disabled);
+    let shown=slider_readout_value(value,draft(),dragging(),saving && own_commit() && !live_value);
     let readout=format_slider_value(shown,format);
     rsx! {label {
         span {"{label}" output {class:"settings-slider-readout",aria_live:"off","{readout}"}}
-        SettingsSlider {class:"editor-adjustment-slider",aria_label,value,min,max,step,disabled,
+        SettingsSlider {class:"editor-adjustment-slider",aria_label,value:shown,min,max,step,disabled,
             aria_value_text:readout,
-            oninput:move |value:f64| {draft.set(value);dragging.set(true);},
-            oncommit:move |value:f64| {draft.set(value);dragging.set(false);oncommit.call(value);},
+            oninput:move |value:f64| {draft.set(value);dragging.set(true);oninput.call(value);},
+            oncommit:move |value:f64| {draft.set(value);dragging.set(false);own_commit.set(true);oncommit.call(value);},
         }
     }}
 }

@@ -32,8 +32,8 @@ impl ProjectManifest {
             !self.assets.iter().any(|asset| &asset.id == id && asset.kind == AssetKind::Image && asset.is_element && asset.generated)
                 || !matches!(design.kind.as_str(), "text" | "rectangle" | "circle" | "arrow" | "star" | "callout")
                 || design.font_family.is_empty() || design.font_family.len() > 128 || design.font_family.chars().any(char::is_control)
-                || design.text_size_percent == 0
-                || design.text.as_ref().is_some_and(|text| text.chars().count() > 80 || text.chars().any(char::is_control))
+                || design.text_size_percent == 0 || !design.text_style.is_valid()
+                || design.text.as_ref().is_some_and(|text| text.chars().count() > 80 || text.lines().count()>4 || text.chars().any(|c|c.is_control() && !(design.kind=="text" && c=='\n')))
                 || (design.kind == "text" && design.text.as_ref().is_none_or(|text| text.trim().is_empty()))
                 || design.bounds.is_some_and(|[x,y,w,h]| w == 0 || h == 0 || u32::from(x)+u32::from(w)>10_000 || u32::from(y)+u32::from(h)>10_000)
         }) { return Err(ProjectValidationError::InvalidElementDesign); }

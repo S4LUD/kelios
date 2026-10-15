@@ -1,11 +1,12 @@
 use super::*;
 use lucide_dioxus::ChevronRight;
 
-const EDITOR_TOOL_TABS: [(&str, &str); 7] = [
+const EDITOR_TOOL_TABS: [(&str, &str); 8] = [
     ("media", "Media"),
     ("captions", "Captions"),
     ("audio", "Audio"),
     ("elements", "Elements"),
+    ("text", "Text"),
     ("canvas", "Canvas"),
     ("enhance", "Enhance"),
     ("history", "History"),
@@ -23,11 +24,33 @@ fn tool_icon(tool: &str) -> Element {
         "captions" => rsx! { Captions { size: 18, stroke_width: 2 } },
         "audio" => rsx! { AudioLines { size: 18, stroke_width: 2 } },
         "elements" => rsx! { Image { size: 18, stroke_width: 2 } },
+        "text" => rsx! { lucide_dioxus::Type { size: 18, stroke_width: 2 } },
         "canvas" => rsx! { Scan { size: 18, stroke_width: 2 } },
         "enhance" => rsx! { SlidersHorizontal { size: 18, stroke_width: 2 } },
         "history" => rsx! { Clock3 { size: 18, stroke_width: 2 } },
         _ => rsx! { Clapperboard { size: 18, stroke_width: 2 } },
     }
+}
+
+#[component]
+pub(super) fn EditorToolRail(mut active_tool: Signal<String>, mut open: Signal<bool>, mut ai_open: Signal<bool>, on_back: EventHandler<()>, children: Element) -> Element {
+    let mut element_actions=use_context::<element_editor::ElementActionContext>();
+    rsx! { nav {class:"editor-tool-rail editor-tool-rail-left",aria_label:"Editor tools",
+        div {class:"editor-rail-brand",role:"img",aria_label:"Kelios",KeliosLogo {}}
+        button {r#type:"button",class:"editor-rail-action editor-rail-back",title:"Back to projects",aria_label:"Back to projects",
+            onclick:move |_|on_back.call(()),ArrowLeft {size:18,stroke_width:2} span {"Back"}
+        }
+        div {class:"editor-rail-tools",
+        for (value,label) in EDITOR_TOOL_TABS {
+            button {r#type:"button",class:if open() && active_tool()==value {"editor-rail-action active"}else{"editor-rail-action"},
+                aria_label:label,aria_pressed:open() && active_tool()==value,title:label,
+                onclick:move |_|{let close=open() && active_tool()==value;if value=="text" && !(element_actions.text_busy)(){element_actions.settings_open.set(false);}ai_open.set(false);active_tool.set(value.into());open.set(!close);},
+                {tool_icon(value)} span {"{label}"}
+            }
+        }
+        }
+        div {class:"editor-rail-assistants",{children}}
+    }}
 }
 
 fn tool_description(tool: &str) -> &'static str {
@@ -124,12 +147,6 @@ pub(super) fn EditorToolsPanel(
             } else {
             section { class: "editor-tools-content", aria_live: "polite",
                 header {
-                    button {
-                        class: "app-back-button", r#type: "button",
-                        title: "Back to tools", aria_label: "Back to tools",
-                        onclick: move |_| active_tool.set(String::new()),
-                        ArrowLeft { size: 18, stroke_width: 2 }
-                    }
                     h2 { "{active_label}" }
                     button {
                         class: "editor-panel-collapse",
@@ -166,6 +183,8 @@ pub(super) fn EditorToolsPanel(
                         playhead_seconds,
                         selected_clip,
                     }
+                } else if active_tool() == "text" {
+                    EditorTextPanel {session,busy,error,can_undo,can_redo,playhead_seconds,selected_clip}
                 } else if active_tool() == "elements" {
                     EditorElementsPanel {
                         session,
@@ -375,13 +394,9 @@ pub(super) fn EditorToolsPanel(
 }
 
 #[component]
-fn EditorElementsPanel(
-    session: Signal<Option<EditorSessionInfo>>,
-    busy: Signal<bool>,
-    error: Signal<String>,
-    can_undo: Signal<bool>,
-    can_redo: Signal<bool>,
-    playhead_seconds: Signal<f64>,
+fn EditorTextPanel(
+    session: Signal<Option<EditorSessionInfo>>,busy:Signal<bool>,error:Signal<String>,
+    can_undo:Signal<bool>,can_redo:Signal<bool>,playhead_seconds:Signal<f64>,mut selected_clip:Signal<String>,
 ) -> Element {
     let fonts = use_signal(Vec::<String>::new);
     let mut font_family = use_signal(|| String::from("Arial"));
@@ -397,6 +412,75 @@ fn EditorElementsPanel(
         }
     });
     let mut new_text = use_signal(String::new);
+    let create_busy=use_signal(||false);
+    let mut before_create=use_signal(||None::<std::collections::HashSet<String>>);
+    use_effect(move || {
+        let creating=create_busy();
+        let current=session.read();
+        let before=before_create.read().clone();
+        if creating {return;}
+        if let Some(before)=before {
+            if let Some(clip)=current.as_ref().and_then(|s|s.project.tracks.iter().filter(|t|t.kind==TrackKind::Stickers).flat_map(|t|&t.clips).find(|c|!before.contains(&c.id) && s.project.element_designs.get(&c.asset_id).is_some_and(|d|d.kind=="text"))) {
+                selected_clip.set(clip.id.clone());
+            }
+            before_create.set(None);
+        }
+    });
+    let text_busy=use_context::<element_editor::ElementActionContext>().text_busy;
+    let playhead_ticks=move ||(playhead_seconds().max(0.0)*f64::from(session.read().as_ref().map_or(kelios_project::TIMELINE_TICKS_PER_SECOND,|s|s.project.timebase.ticks_per_second))).round() as u64;
+    let selected=session.read().as_ref().and_then(|active| {
+        let clip=active.project.tracks.iter().filter(|t|t.kind==TrackKind::Stickers).flat_map(|t|&t.clips).find(|c|c.id==selected_clip())?.clone();
+        let design=active.project.element_designs.get(&clip.asset_id).cloned();
+        let legacy=active.project.assets.iter().find(|a|a.id==clip.asset_id && a.generated).and_then(|a|a.display_name.as_deref()).and_then(|n|n.strip_prefix("Text: ")).map(str::to_owned);
+        if design.as_ref().is_some_and(|d|d.kind=="text") || (design.is_none() && legacy.is_some()) {Some((clip,design,legacy))}else{None}
+    });
+    rsx! { div {class:"editor-text-panel",
+        if let Some((clip,design,selected_text))=selected {
+            ElementControls {key:"text-panel-{clip.id}",sidebar:true,clip,design,selected_text,fonts,session,busy,text_busy,error,can_undo,can_redo}
+        } else {
+            p {class:"editor-panel-hint","Select a text clip to style it, or add new text below."}
+            div { class: "editor-text-create-heading",
+                strong { "Add text" }
+                p { class: "editor-panel-hint", "Add a title or label, then drag it in the preview." }
+            }
+            div { class: "editor-text-element-create",
+                input {
+                    r#type: "text",
+                    maxlength: "80",
+                    aria_label: "Text overlay",
+                    placeholder: "e.g. Welcome to my video",
+                    value: "{new_text}",
+                    oninput: move |event| new_text.set(event.value()),
+                }
+                label { "Font",
+                    SettingsSelect { aria_label:"Text font", selected:font_family, disabled:fonts.read().is_empty() || create_busy(),
+                        options:fonts.read().iter().map(|font|(font.clone(),font.clone())).collect::<Vec<_>>()
+                    }
+                }
+                button {
+                    class: "app-primary-action",
+                    disabled: create_busy() || fonts.read().is_empty() || new_text().trim().is_empty(),
+                    onclick: move |_| {before_create.set(Some(session.read().as_ref().map(|s|s.project.tracks.iter().flat_map(|t|t.clips.iter().map(|c|c.id.clone())).collect()).unwrap_or_default()));submit_editor_element_create(
+                        String::from("text"), playhead_ticks(), Some(new_text()), None, Some(font_family()), None, None,
+                        session, create_busy, error, can_undo, can_redo,
+                    );},
+                    Plus { size: 16, stroke_width: 2 }
+                    "Add text"
+                }
+            }
+
+        }
+    }}
+}
+#[component]
+fn EditorElementsPanel(
+    session: Signal<Option<EditorSessionInfo>>,
+    busy: Signal<bool>,
+    error: Signal<String>,
+    can_undo: Signal<bool>,
+    can_redo: Signal<bool>,
+    playhead_seconds: Signal<f64>,
+) -> Element {
     let import_busy = use_signal(|| false);
     let create_busy = use_signal(|| false);
     let ticks_per_second = session
@@ -455,41 +539,12 @@ fn EditorElementsPanel(
                     "Import image"
                 }
             }
-            div { class: "editor-text-create-heading",
-                strong { "Add text" }
-                p { class: "editor-panel-hint", "Add a title or label, then drag it in the preview." }
-            }
-            div { class: "editor-text-element-create",
-                input {
-                    r#type: "text",
-                    maxlength: "80",
-                    aria_label: "Text overlay",
-                    placeholder: "e.g. Welcome to my video",
-                    value: "{new_text}",
-                    oninput: move |event| new_text.set(event.value()),
-                }
-                label { "Font",
-                    SettingsSelect { aria_label:"Text font", selected:font_family, disabled:fonts.read().is_empty() || create_busy(),
-                        options:fonts.read().iter().map(|font|(font.clone(),font.clone())).collect::<Vec<_>>()
-                    }
-                }
-                button {
-                    class: "app-primary-action",
-                    disabled: create_busy() || fonts.read().is_empty() || new_text().trim().is_empty(),
-                    onclick: move |_| submit_editor_element_create(
-                        String::from("text"), playhead_ticks(), Some(new_text()), None, Some(font_family()), None,
-                        session, create_busy, error, can_undo, can_redo,
-                    ),
-                    Plus { size: 16, stroke_width: 2 }
-                    "Add text"
-                }
-            }
             p { class: "editor-library-section-label", "Shapes & stickers" }
             div { class: "editor-element-presets",
                 for (kind, label) in [("rectangle", "Rectangle"), ("circle", "Circle"), ("arrow", "Arrow"), ("star", "Star"), ("callout", "Callout")] {
                     button {
                         disabled: create_busy(),
-                        onclick: move |_| submit_editor_element_create(String::from(kind), playhead_ticks(), None, None, None, None, session, create_busy, error, can_undo, can_redo),
+                        onclick: move |_| submit_editor_element_create(String::from(kind), playhead_ticks(), None, None, None, None, None, session, create_busy, error, can_undo, can_redo),
                         span { class: "editor-element-glyph editor-element-glyph-{kind}" }
                         "{label}"
                     }
@@ -526,6 +581,7 @@ fn EditorElementsPanel(
 
 #[component]
 pub(super) fn ElementControls(
+    #[props(default = false)] sidebar: bool,
     clip: TimelineClip,
     selected_text: Option<String>,
     design: Option<kelios_project::ElementDesign>,
@@ -543,6 +599,8 @@ pub(super) fn ElementControls(
     let initial_font = design.as_ref().map(|design| design.font_family.clone()).unwrap_or_else(|| "Arial".into());
     let initial_text_size = design.as_ref().map_or(100, |design| design.text_size_percent).to_string();
     let mut text_size = use_signal(move || initial_text_size);
+    let initial_style=design.as_ref().map(|d|d.text_style.clone()).unwrap_or_default();
+    let mut text_style=use_signal(move ||initial_style);
     let mut font_family = use_signal(move || initial_font);
     let element_kind = design.as_ref().map(|design| design.kind.clone()).unwrap_or_else(|| "text".into());
     let mut text_draft = use_signal(move || initial_text);
@@ -551,18 +609,19 @@ pub(super) fn ElementControls(
         text_draft.set(design.as_ref().and_then(|design| design.text.clone()).or(selected_text.clone()).unwrap_or_default());
         font_family.set(design.as_ref().map(|design| design.font_family.clone()).unwrap_or_else(|| "Arial".into()));
         text_size.set(design.as_ref().map_or(100, |design| design.text_size_percent).to_string());
+        text_style.set(design.as_ref().map(|d|d.text_style.clone()).unwrap_or_default());
     }));
-    let visual = clip.visual;
+    let previous_visual=clip.visual;
+    let visual = element_editor::preview_visual(&clip.id,clip.visual);
     let clip_duration = clip.duration_ticks;
     rsx! { section { class: "editor-element-controls",
         if editable_text {
             div { class: "editor-text-element-edit",
                 label { if element_kind == "text" { "Text" } else { "Text inside shape (optional)" } }
-                input {
-                    r#type: "text",
+                textarea {
                     maxlength: "80",
                     aria_label: "Edit text overlay",
-                    id: format!("editor-element-text-{}",clip.id),
+                    id: format!("editor-{}-text-{}",if sidebar {"sidebar"}else{"element"},clip.id),
                     value: "{text_draft}",
                     oninput: move |event| text_draft.set(event.value()),
                 }
@@ -572,6 +631,51 @@ pub(super) fn ElementControls(
                         options:fonts.read().iter().map(|font|(font.clone(),font.clone())).collect::<Vec<_>>()
                     }
                 }
+                if element_kind=="text" {
+                    div {class:"text-settings-grid",
+                        label {"Font size",input {r#type:"number",min:"8",max:"160",value:"{text_style().font_size}",onchange:move |e|{if let Ok(v)=e.value().parse(){let mut s=text_style();s.font_size=v;text_style.set(s);}}}}
+                        label {"Weight",select {value:"{text_style().weight}",onchange:move |e|{if let Ok(v)=e.value().parse(){let mut s=text_style();s.weight=v;text_style.set(s);}},
+                            for (v,l) in [(400,"Regular"),(500,"Medium"),(600,"Semibold"),(700,"Bold"),(800,"Extra bold")] {option {value:"{v}","{l}"}}
+                        }}
+                        label {"Line spacing (%)",input {r#type:"number",min:"80",max:"240",value:"{text_style().line_height_percent}",onchange:move |e|{if let Ok(v)=e.value().parse(){let mut s=text_style();s.line_height_percent=v;text_style.set(s);}}}}
+                        label {"Letter spacing",input {r#type:"number",min:"-5",max:"30",value:"{text_style().letter_spacing}",onchange:move |e|{if let Ok(v)=e.value().parse(){let mut s=text_style();s.letter_spacing=v;text_style.set(s);}}}}
+                    }
+                    label {"Alignment",div {class:"text-settings-options",
+                        for (value,label) in [("left","Left"),("center","Center"),("right","Right")] {
+                            button {r#type:"button",class:if text_style().alignment==value {"active"}else{""},aria_pressed:text_style().alignment==value,
+                                onclick:move |_|{let mut s=text_style();s.alignment=value.into();text_style.set(s);},"{label}"}
+                        }
+                    }}
+                    label {"Vertical alignment",div {class:"text-settings-options",
+                        for (value,label) in [("top","Top"),("middle","Middle"),("bottom","Bottom")] {
+                            button {r#type:"button",class:if text_style().vertical_alignment==value {"active"}else{""},aria_pressed:text_style().vertical_alignment==value,
+                                onclick:move |_|{let mut s=text_style();s.vertical_alignment=value.into();text_style.set(s);},"{label}"}
+                        }
+                    }}
+                    div {class:"text-settings-grid",
+                        label {"Color",input {r#type:"color",value:format!("#{:06x}",text_style().color_rgb),oninput:move |e|{if let Ok(v)=u32::from_str_radix(e.value().trim_start_matches('#'),16){let mut s=text_style();s.color_rgb=v;text_style.set(s);}}}}
+                        label {"Style",
+                            select {
+                                aria_label:"Text style",
+                                disabled:text_busy(),
+                                value:if text_style().italic {"italic"}else{"normal"},
+                                onchange:move |event| {
+                                    let mut style=text_style();
+                                    style.italic=event.value()=="italic";
+                                    text_style.set(style);
+                                },
+                                option {value:"normal","Normal"}
+                                option {value:"italic","Italic"}
+                            }
+                        }
+                    }
+                    label {"Text effect",div {class:"text-settings-options",
+                        for (value,label) in [("none","None"),("outline","Outline"),("shadow","Shadow")] {
+                            button {r#type:"button",class:if text_style().effect==value {"active"}else{""},aria_pressed:text_style().effect==value,
+                                onclick:move |_|{let mut s=text_style();s.effect=value.into();text_style.set(s);},"{label}"}
+                        }
+                    }}
+                }
                 if element_kind != "text" {
                     label { "Text size (%)",
                         input {r#type:"number",min:"1",step:"5",aria_label:"Shape text size percent",value:"{text_size}",oninput:move |event|text_size.set(event.value())}
@@ -580,7 +684,7 @@ pub(super) fn ElementControls(
                 }
                 button {
                     class:"app-primary-action",
-                    disabled: text_busy() || (element_kind == "text" && text_draft().trim().is_empty()) || text_size().parse::<u16>().ok().is_none_or(|size|size==0),
+                    disabled: text_busy() || !text_style().is_valid() || (element_kind == "text" && text_draft().trim().is_empty()) || text_size().parse::<u16>().ok().is_none_or(|size|size==0),
                     onclick: {
                         let clip_id = clip.id.clone();
                         let kind = element_kind.clone();
@@ -589,12 +693,12 @@ pub(super) fn ElementControls(
                             // runs. Keep the task in the window-owned scope.
                             let (text, font, size) = (text_draft(), font_family(), text_size().parse::<u16>().ok());
                             dioxus::dioxus_core::Runtime::current().in_scope(session.origin_scope(), || {
-                                submit_editor_element_create(kind.clone(), 0, Some(text), Some(clip_id.clone()), Some(font), size,
+                                submit_editor_element_create(kind.clone(), 0, Some(text), Some(clip_id.clone()), Some(font), size, Some(text_style()),
                                     session, text_busy, error, can_undo, can_redo);
                             });
                         }
                     },
-                    "Apply text and font"
+                    "Apply text settings"
                 }
             }
         }
@@ -605,7 +709,7 @@ pub(super) fn ElementControls(
                     match event.value().parse::<f64>() {
                         Ok(size) if size.is_finite() && size>=0.1 && size*10.0<=f64::from(u16::MAX)=>{
                             let mut next=visual;next.scale_milli=(size*10.0).round() as u16;
-                            submit_element_visual_edit(clip_id.clone(),clip_duration,visual,next,EditorElementSignals{session,busy,error,can_undo,can_redo});
+                            submit_element_visual_edit(clip_id.clone(),clip_duration,previous_visual,next,EditorElementSignals{session,busy,error,can_undo,can_redo});
                         }
                         _=>error.set("Enter a positive size within the project’s numeric range (up to 6553.5%).".into()),
                     }
@@ -620,19 +724,16 @@ pub(super) fn ElementControls(
         ] {
             {
                 let clip_id = clip.id.clone();
+                let preview_id=clip.id.clone();
                 rsx! {
-                SettingsValueSlider { label:label.to_owned(),aria_label: label.to_owned(), min: min as f64, max: max as f64, step: step as f64, value: value as f64, disabled: controls_saving,format:SliderValueFormat::Integer,
+                SettingsValueSlider { label:label.to_owned(),aria_label: label.to_owned(), min: min as f64, max: max as f64, step: step as f64, value: value as f64, disabled: busy() || text_busy(),saving:controls_saving,live_value:true,format:SliderValueFormat::Integer,
+                    oninput:move |value:f64| {
+                        let next=element_slider_visual(element_editor::preview_visual(&preview_id,visual),property,value);
+                        element_editor::set_visual_preview(&preview_id,next,false);
+                    },
                     oncommit: move |value: f64| {
-                        let value = value.round() as i32;
-                        let mut next = visual;
-                        match property {
-                            "x" => next.position_x_milli = value,
-                            "y" => next.position_y_milli = value,
-                            "scale" => next.scale_milli = value as u16,
-                            "rotation" => next.rotation_milli_degrees = value * 1000,
-                            _ => next.opacity_milli = value as u16,
-                        }
-                        submit_element_visual_edit(clip_id.clone(), clip_duration, visual, next, EditorElementSignals { session, busy, error, can_undo, can_redo });
+                        let next=element_slider_visual(element_editor::preview_visual(&clip_id,visual),property,value);
+                        submit_element_visual_edit(clip_id.clone(), clip_duration, previous_visual, next, EditorElementSignals { session, busy, error, can_undo, can_redo });
                     }
                 }
             }
@@ -643,7 +744,7 @@ pub(super) fn ElementControls(
             for (animation, label) in [(ElementAnimation::None, "None"), (ElementAnimation::Fade, "Fade"), (ElementAnimation::Scale, "Scale"), (ElementAnimation::SlideUp, "Slide up")] {
                 {
                     let clip_id = clip.id.clone();
-                    rsx! { button { class: if visual.entrance_animation == animation { "active" } else { "" }, onclick: move |_| { let mut next = visual; next.entrance_animation = animation; submit_element_visual_edit(clip_id.clone(), clip_duration, visual, next, EditorElementSignals { session, busy, error, can_undo, can_redo }); }, "{label}" } }
+                    rsx! { button { class: if visual.entrance_animation == animation { "active" } else { "" }, onclick: move |_| { let mut next = visual; next.entrance_animation = animation; submit_element_visual_edit(clip_id.clone(), clip_duration, previous_visual, next, EditorElementSignals { session, busy, error, can_undo, can_redo }); }, "{label}" } }
                 }
             }
         }
@@ -652,12 +753,13 @@ pub(super) fn ElementControls(
             for (animation, label) in [(ElementAnimation::None, "None"), (ElementAnimation::Fade, "Fade"), (ElementAnimation::Scale, "Scale"), (ElementAnimation::SlideUp, "Slide up")] {
                 {
                     let clip_id = clip.id.clone();
-                    rsx! { button { class: if visual.exit_animation == animation { "active" } else { "" }, onclick: move |_| { let mut next = visual; next.exit_animation = animation; submit_element_visual_edit(clip_id.clone(), clip_duration, visual, next, EditorElementSignals { session, busy, error, can_undo, can_redo }); }, "{label}" } }
+                    rsx! { button { class: if visual.exit_animation == animation { "active" } else { "" }, onclick: move |_| { let mut next = visual; next.exit_animation = animation; submit_element_visual_edit(clip_id.clone(), clip_duration, previous_visual, next, EditorElementSignals { session, busy, error, can_undo, can_redo }); }, "{label}" } }
                 }
             }
         }
-            SettingsValueSlider {label:"Animation duration", aria_label: "Animation duration", min: 100.0, max: 1000.0, step: 50.0, value: (visual.animation_duration_ticks / 1000) as f64, disabled: controls_saving,format:SliderValueFormat::Milliseconds,
-                oncommit: { let clip_id = clip.id.clone(); move |value: f64| { let mut next = visual; next.animation_duration_ticks = value.round() as u64 * 1000; submit_element_visual_edit(clip_id.clone(), clip_duration, visual, next, EditorElementSignals { session, busy, error, can_undo, can_redo }); } }
+            SettingsValueSlider {label:"Animation duration", aria_label: "Animation duration", min: 100.0, max: 1000.0, step: 50.0, value: (visual.animation_duration_ticks / 1000) as f64, disabled: busy() || text_busy(),saving:controls_saving,live_value:true,format:SliderValueFormat::Milliseconds,
+                oninput: {let clip_id=clip.id.clone();move |value:f64|{let mut next=element_editor::preview_visual(&clip_id,visual);next.animation_duration_ticks=(value.round() as u64*1000).min(clip_duration);element_editor::set_visual_preview(&clip_id,next,false);}},
+                oncommit: { let clip_id = clip.id.clone(); move |value: f64| { let mut next = element_editor::preview_visual(&clip_id,visual); next.animation_duration_ticks = value.round() as u64 * 1000; submit_element_visual_edit(clip_id.clone(), clip_duration, previous_visual, next, EditorElementSignals { session, busy, error, can_undo, can_redo }); } }
             }
     } }
 }
@@ -670,6 +772,30 @@ struct EditorElementSignals {
     can_redo: Signal<bool>,
 }
 
+fn element_slider_visual(mut visual:VisualAdjustment,property:&str,value:f64)->VisualAdjustment {
+    let value=value.round() as i32;
+    match property {"x"=>visual.position_x_milli=value,"y"=>visual.position_y_milli=value,
+        "scale"=>visual.scale_milli=value as u16,"rotation"=>visual.rotation_milli_degrees=value*1000,
+        _=>visual.opacity_milli=value as u16}
+    visual
+}
+
+#[cfg(test)]
+mod live_element_tests {
+    use super::*;
+    #[test]
+    fn live_slider_changes_preserve_other_pending_fields_and_commit_patch() {
+        let original=VisualAdjustment::default();
+        let x=element_slider_visual(original,"x",250.0);
+        let y=element_slider_visual(x,"y",-300.0);
+        let rotated=element_slider_visual(y,"rotation",45.0);
+        assert_eq!(rotated.position_x_milli,250);assert_eq!(rotated.position_y_milli,-300);
+        assert_eq!(rotated.rotation_milli_degrees,45_000);
+        assert_eq!(rotated.opacity_milli,original.opacity_milli);
+        assert_ne!(kelios_project::ElementVisualPatch::between(original,rotated),kelios_project::ElementVisualPatch::between(rotated,rotated));
+    }
+}
+
 fn submit_element_visual_edit(
     clip_id: String,
     clip_duration: u64,
@@ -679,6 +805,7 @@ fn submit_element_visual_edit(
 ) {
     let EditorElementSignals { session, busy, error, can_undo, can_redo } = signals;
     next.animation_duration_ticks = next.animation_duration_ticks.min(clip_duration);
+    element_editor::set_visual_preview(&clip_id,next,true);
     submit_editor_edit(
         EditOperation::PatchElementVisual {
             clip_id,
@@ -730,6 +857,7 @@ fn EditorAssetLibrary(
                     if audio {
                         asset.kind == AssetKind::Audio
                             && asset.display_name.is_some()
+                            && (!ProjectManifest::is_generated_voiceover(asset) || active.project.asset_is_in_use(&asset.id))
                     } else {
                         matches!(asset.kind, AssetKind::Video | AssetKind::Image)
                             && asset.display_name.is_some()
@@ -762,6 +890,13 @@ fn EditorAssetLibrary(
     });
     rsx! {
         div { class: "editor-asset-library",
+            if !audio {
+                button {class:"editor-panel-primary-action",disabled:import_busy(),
+                    onclick:move |_|submit_editor_asset_import("recording_track",session,import_busy,error,can_undo,can_redo),
+                    Clapperboard {size:15}if import_busy() {"Importing…"}else{"Import Kelios recording"}
+                }
+                p {class:"editor-panel-hint","Import original video, microphone, system audio and camera as separate clips. Project edits are not imported; the source stays unchanged."}
+            }
             button {
                 class: "app-primary-action editor-panel-primary-action",
                 disabled: import_busy(),

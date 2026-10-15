@@ -4,6 +4,7 @@ async fn get_editor_session(app: tauri::AppHandle) -> Option<EditorSession> {
         let state: State<AppState> = app.state();
         let _mutation = state.20.lock().unwrap();
         let snapshot = state.10.lock().unwrap().clone();
+        if let Some(session)=snapshot.as_ref(){cleanup_retired_editor_voices(&app,&state,session);}
         snapshot
     }).await.ok().flatten()
 }
@@ -398,6 +399,7 @@ fn editor_edit_label(operation: &EditOperation) -> String {
         EditOperation::MoveElementToTrack { .. } => String::from("Moved element between tracks"),
         EditOperation::DuplicateElement { .. } => String::from("Duplicated element"),
         EditOperation::DuplicateAudio { .. } => String::from("Duplicated audio clip"),
+        EditOperation::DuplicateVideo { .. } => String::from("Duplicated video clip"),
         EditOperation::MoveAudioToTrack { .. } => String::from("Moved audio clip"),
         EditOperation::TrimAudioToVideoEnd { .. } => String::from("Trimmed audio to video end"),
         EditOperation::DeleteClip { .. } => String::from("Deleted clip"),

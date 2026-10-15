@@ -83,7 +83,7 @@ Check an item only after implementation and verification. Keep user-test and rel
 
 ### Phase 4 — Automated qualification
 
-- [x] Automated Free-path qualification: preserve a 65-minute/360-FPS synthetic recording manifest through basic edits; check recording FPS/guard wiring and verify an actual Free rendered frame has no watermark. Hardware capture is a Phase 5 test.
+- [x] Automated Free-path qualification: preserve a 65-minute/360-FPS synthetic recording manifest through basic edits; check recording FPS/guard wiring. The original no-watermark export assertion is superseded by the requested [Free export branding policy](free-export-branding.md): Free now includes the Kelios mark; Pro stays clean. Hardware capture is a Phase 5 test.
 - [x] Test Free export sizing for landscape, portrait, custom aspect ratios and sources smaller than the cap.
 - [x] Test each signed Pro grant independently with online/offline receipts; reject Free/unknown grants, copied receipts and untrusted signers. Test the shared manual/indirect edit policy and native entrypoint guard wiring. Installed IPC interaction is a Phase 5 test.
 - [x] Simulate failed refresh/offline operation, suspension with wall-clock advancement, elapsed-time expiry, cache reload/restart, clock rollback, expired and revoked states. Verify no renewed offline lease or unauthorized grants. Physical sleep/network testing is a Phase 5 test.

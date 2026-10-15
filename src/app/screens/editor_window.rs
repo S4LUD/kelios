@@ -7,6 +7,7 @@ fn editor_panel_inert(open: bool) -> Option<&'static str> {
     (!open).then_some("")
 }
 
+#[cfg(test)]
 fn editor_project_name(session: Option<&EditorSessionInfo>) -> String {
     session.map(|active| active.project.project_id.clone()).unwrap_or_default()
 }
@@ -88,6 +89,39 @@ mod panel_tests {
             Mutation::SetAttribute { name: "inert", value, .. } => Some(value),
             _ => None,
         }).unwrap_or_else(|| panic!("Panel must explicitly update inert: {:?}", mutations.edits))
+    }
+
+    fn focused_workspace_fixture() -> Element {
+        let state = consume_context::<Rc<RefCell<Option<Signal<bool>>>>>();
+        let expanded = use_signal(|| false);
+        let mut panel_open = use_signal(|| true);
+        *state.borrow_mut() = Some(expanded);
+        rsx! {
+            div { class:"editor-background", inert:editor_panel_inert(!expanded()), aria_hidden:expanded(),
+                button { onclick:move |_| panel_open.set(false), "Collapse" }
+                if panel_open() { span { "Captions panel" } }
+            }
+        }
+    }
+
+    #[test]
+    fn expanded_workspace_blocks_background_without_unmounting_panel() {
+        let state = Rc::new(RefCell::new(None::<Signal<bool>>));
+        let mut dom = VirtualDom::new(focused_workspace_fixture);
+        dom.provide_root_context(state.clone());
+        let initial = dom.rebuild_to_vec();
+        assert!(matches!(inert_value(&initial), AttributeValue::None));
+        let mut expanded = state.borrow().unwrap();
+        for next in [true, false, true, false] {
+            dom.runtime().in_scope(expanded.origin_scope(), || expanded.set(next));
+            dom.process_events();
+            let mut mutations = Mutations::default();
+            dom.render_immediate(&mut mutations);
+            assert_eq!(matches!(inert_value(&mutations), AttributeValue::Text(value) if value.is_empty()), next);
+            assert!(!mutations.edits.iter().any(|edit| matches!(edit,
+                Mutation::Remove { .. } | Mutation::ReplaceWith { .. })),
+                "Maximize/restore must preserve the existing panel and its local state");
+        }
     }
 
     #[test]
@@ -175,16 +209,10 @@ pub(super) fn EditorWindow(
         menu:element_menu,
         settings_open:element_settings_open, text_busy:element_text_busy,
     });
-    let mut recordings = use_signal(Vec::<EditorRecordingEntry>::new);
-    let mut projects_loading = use_signal(|| true);
-    let mut project_menu_open = use_signal(|| false);
+    let mut export_launch = use_signal(|| false);
     let edit_busy = use_signal(|| false);
     let preview_playing = use_signal(|| false);
     let preview_time = use_signal(|| 0.0f64);
-    let mut project_name = use_signal(move || {
-        editor_project_name(session.read().as_ref())
-    });
-    let rename_busy = use_signal(|| false);
     let mut can_undo = use_signal(|| false);
     let mut can_redo = use_signal(|| false);
     let mut editor_notice = use_signal(|| None::<String>);
@@ -192,6 +220,8 @@ pub(super) fn EditorWindow(
     let active_tool = use_signal(String::new);
     let video_adjustment_draft = use_signal(|| None::<kelios_project::VideoAdjustments>);
     let mut ai_panel_open = use_signal(|| false);
+    let mut timeline_expanded=use_signal(||false);
+    use_effect(move || {if timeline_expanded(){element_settings_open.set(false);}});
     let mut ai_comparison=use_signal(||None::<EditorSessionInfo>);
     let ai_comparison_time=use_signal(||0.0);
     let ai_comparison_playing=use_signal(||false);
@@ -206,28 +236,21 @@ pub(super) fn EditorWindow(
     });
     editor_audio_playback::use_editor_audio_graph(error);
     editor_commands::use_editor_mutation_queue(session, error, can_undo, can_redo, preview_playing, preview_time);
-
-    use_future(move || async move {
-        match serde_wasm_bindgen::from_value::<EditorRecordingListResp>(
-            invoke("list_editor_recordings", JsValue::UNDEFINED).await,
-        ) {
-            Ok(EditorRecordingListResp {
-                ok: true,
-                data: Some(entries),
-                ..
-            }) => {
-                recordings.set(entries);
-                error.set(String::new());
-            }
-            Ok(response) => error.set(
-                response
-                    .error
-                    .unwrap_or_else(|| String::from("Could not list Kelios recordings.")),
-            ),
-            Err(_) => error.set(String::from("Unexpected recording list response.")),
+    let visual_draft=use_signal(||None::<element_editor::ElementVisualDraft>);
+    let mut visual_owner=use_signal(String::new);
+    use_context_provider(move ||element_editor::ElementVisualPreview{draft:visual_draft});
+    use_effect(move || {
+        let pending=editor_commands::editor_edits_pending() || edit_busy();
+        let current=session.read();
+        let draft=visual_draft.read().clone();
+        let owner=current.as_ref().map(|s|format!("{}:{:?}",s.output_path,s.native_session_id())).unwrap_or_default();
+        if *visual_owner.peek()!=owner {visual_owner.set(owner);if draft.is_some(){let mut state=visual_draft;state.set(None);}return;}
+        if let Some(draft)=draft {
+            let exists=current.as_ref().is_some_and(|s|s.project.tracks.iter().flat_map(|t|&t.clips).any(|c|c.id==draft.clip_id));
+            if !exists || (draft.committing && !pending) {let mut state=visual_draft;state.set(None);}
         }
-        projects_loading.set(false);
     });
+
 
     use_future(move || async move {
         loop {
@@ -254,14 +277,13 @@ pub(super) fn EditorWindow(
                         if let Some(notice) = next.recovery_notice.clone() {
                             editor_notice.set(Some(notice));
                         }
-                        // Background edits must not replace an in-progress
-                        // name draft. Reset it only when the actual project
-                        // identity changes (including an external rename).
+                        // Reset adjustment drafts only when the actual project
+                        // identity changes, not on background timeline edits.
                         let name_changed = editor_name_identity_changed(session.read().as_ref(), &next);
                         if name_changed {
+                            timeline_expanded.set(false);
                             let mut draft = video_adjustment_draft;
                             draft.set(None);
-                            project_name.set(next.project.project_id.clone());
                         }
                         let selected_exists = next.project.tracks.iter().any(|track| {
                             track
@@ -282,7 +304,6 @@ pub(super) fn EditorWindow(
                     if session.read().is_some() {
                         session.set(None);
                         selected_clip.set(String::new());
-                        project_name.set(String::new());
                         can_undo.set(false);
                         can_redo.set(false);
                     }
@@ -299,150 +320,25 @@ pub(super) fn EditorWindow(
         .as_ref()
         .map(|active| active.output_path.clone())
         .unwrap_or_default();
-    let has_other_projects = recordings
-        .read()
-        .iter()
-        .any(|recording| recording.path != active_output_path);
 
     rsx! {
-        main { class: "editor-window",
+        main { class: if timeline_expanded(){"editor-window timeline-focused"}else{"editor-window"},
             div { class: "editor-main",
-                if session.read().is_some() {
-                        header { class: "editor-window-header",
-                            div { class: "editor-project-navigation",
-                                onkeydown:move |event|{if project_menu_open()&&event.key()==Key::Escape {event.stop_propagation();project_menu_open.set(false);}},
-                                button {
-                                    class: "app-back-button",
-                                    aria_label: "Back to projects",
-                                    title: "Back to projects",
-                                    onclick: move |_| {
-                                        project_menu_open.set(false);
-                                        spawn(async move {
-                                            editor_commands::flush_editor_edits().await;
-                                            open_projects_from_header.call(());
-                                        });
-                                    },
-                                    ArrowLeft { size: 18, stroke_width: 2 }
-                                }
-                                form {
-                                    class: "editor-project-name-form",
-                                    onsubmit: move |event| {
-                                        event.prevent_default();
-                                        submit_editor_rename(project_name(), EditorRenameSignals {
-                                            project_name, session, recordings, busy: rename_busy,
-                                            error, can_undo, can_redo,
-                                        });
-                                    },
-                                    input {
-                                        class: "editor-project-name-input",
-                                        aria_label: "Project file or folder name",
-                                        title: "Edit project file or folder name",
-                                        value: "{project_name}",
-                                        maxlength: "128",
-                                        disabled: rename_busy(),
-                                        oninput: move |event| project_name.set(event.value()),
-                                        onblur: move |_| submit_editor_rename(
-                                            project_name(), EditorRenameSignals {
-                                                project_name, session, recordings, busy: rename_busy,
-                                                error, can_undo, can_redo,
-                                            },
-                                        )
-                                    }
-                                    if !rename_busy() {
-                                        Pencil {
-                                            class: "editor-project-edit-icon",
-                                            size: 14,
-                                            stroke_width: 2
-                                        }
-                                    }
-                                }
-                                div {class:"editor-project-dropdown",
-                                button {
-                                    class: "editor-project-switcher",
-                                    aria_label: "Choose another project",
-                                    title: "Choose another project",
-                                    aria_expanded: project_menu_open(),
-                                    onclick: move |_| project_menu_open.toggle(),
-                                    ChevronDown { size: 16, stroke_width: 2 }
-                                }
-                                if project_menu_open() {
-                                    div {
-                                        class: "editor-project-menu-dismiss",
-                                        onclick: move |_| project_menu_open.set(false)
-                                    }
-                                    div { class: "editor-project-menu dropdown-menu",role:"menu",aria_label:"Projects",
-                                        span {class:"dropdown-title","Projects"}
-                                        if has_other_projects {
-                                            for recording in recordings.read().iter() {
-                                                if recording.path != active_output_path {
-                                                    button {
-                                                        class: "editor-project-menu-item dropdown-option",role:"menuitem",
-                                                        key: "switch-{recording.path}",
-                                                        disabled: projects_loading(),
-                                                        onclick: {
-                                                            let path = recording.path.clone();
-                                                            move |_| {
-                                                                let path = path.clone();
-                                                                async move {
-                                                                    projects_loading.set(true);
-                                                                    match load_editor_recording(path).await {
-                                                                        Ok(next) => {
-                                                                            project_name.set(next.project.project_id.clone());
-                                                                            session.set(Some(next));
-                                                                            let mut draft = video_adjustment_draft;
-                                                                            draft.set(None);
-                                                                            selected_clip.set(String::new());
-                                                                            can_undo.set(false);
-                                                                            can_redo.set(false);
-                                                                            project_menu_open.set(false);
-                                                                            error.set(String::new());
-                                                                        }
-                                                                        Err(message) => error.set(message),
-                                                                    }
-                                                                    projects_loading.set(false);
-                                                                }
-                                                            }
-                                                        },
-                                                        b { "{recording.name}" }
-                                                        small {
-                                                            {format!(
-                                                                "{} track{}{}",
-                                                                recording.track_count,
-                                                                if recording.track_count == 1 { "" } else { "s" },
-                                                                recording.duration_s
-                                                                    .map(|duration| format!(" · {}", fmt_media_duration(duration)))
-                                                                    .unwrap_or_default()
-                                                            )}
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        } else {
-                                            div { class: "editor-project-menu-empty", "No other projects" }
-                                        }
-                                    }
-                                }
-                                }
-                            }
-                            EditorExportControl {
-                                key: "{active_output_path}",
-                                project_path: active_output_path.clone()
-                            }
-                        }
-                }
                 if let Some(active) = session.read().as_ref() {
-                    div { class: "editor-workspace",
-                        div {
-                            class: if !tools_panel_open() && !ai_panel_open() {
-                                "editor-upper-workspace tools-collapsed ai-collapsed"
-                            } else if !tools_panel_open() {
-                                "editor-upper-workspace tools-collapsed"
-                            } else if !ai_panel_open() {
-                                "editor-upper-workspace ai-collapsed"
-                            } else {
-                                "editor-upper-workspace"
-                            },
-                            ontransitionend: move |_| position_editor_camera_overlay(),
+                    div { class: format!("editor-workspace{}{}",if tools_panel_open(){" tools-open"}else{""},if ai_panel_open(){" ai-open"}else{""}),
+                        div {class:"editor-background",inert:editor_panel_inert(!timeline_expanded()),aria_hidden:timeline_expanded(),
+                            editor_tools_panel::EditorToolRail {active_tool,open:tools_panel_open,ai_open:ai_panel_open,on_back:move |_|{spawn(async move {editor_commands::flush_editor_edits().await;open_projects_from_header.call(());});},
+                                button {r#type:"button",class:if ai_panel_open() {"editor-rail-action active"}else{"editor-rail-action"},
+                                    title:"AI assistant",aria_label:"AI assistant",aria_pressed:ai_panel_open(),
+                                    onclick:move |_|{tools_panel_open.set(false);ai_panel_open.set(!ai_panel_open());},
+                                    lucide_dioxus::Sparkles {size:19,stroke_width:2} span {"AI"}
+                                }
+                                creator_tools::CreatorTools {compact:true,session,can_undo,can_redo,playing:preview_playing,playhead_seconds:preview_time}
+                                button {r#type:"button",class:"editor-rail-action editor-rail-export",title:"Export video",aria_label:"Export video",
+                                    disabled:!active.project.has_timeline_content(),onclick:move |_|export_launch.set(true),
+                                    lucide_dioxus::Download {size:18,stroke_width:2} span {"Export"}
+                                }
+                            }
                             div {
                                 class: if tools_panel_open() { "editor-panel-slot editor-panel-slot-left" } else { "editor-panel-slot editor-panel-slot-left collapsed" },
                                 inert: editor_panel_inert(tools_panel_open()),
@@ -461,6 +357,30 @@ pub(super) fn EditorWindow(
                                     on_collapse: move |_| tools_panel_open.set(false),
                                 }
                             }
+                            div {
+                                class: if ai_panel_open() { "editor-panel-slot editor-panel-slot-assistant" } else { "editor-panel-slot editor-panel-slot-assistant collapsed" },
+                                inert: editor_panel_inert(ai_panel_open()),
+                                aria_hidden: !ai_panel_open(),
+                                EditorAiPanel {
+                                    key: format!("assistant-{}",active.native_session_id().unwrap_or_default()),
+                                    active: ai_panel_open(),
+                                    session,comparison:ai_comparison,comparison_time:ai_comparison_time,
+                                    playing:preview_playing,playhead:preview_time,can_undo,can_redo,selected_clip,
+                                    on_collapse: move |_| ai_panel_open.set(false),
+                                }
+                            }
+
+                        div {
+                            class: if !tools_panel_open() && !ai_panel_open() {
+                                "editor-upper-workspace tools-collapsed ai-collapsed"
+                            } else if !tools_panel_open() {
+                                "editor-upper-workspace tools-collapsed"
+                            } else if !ai_panel_open() {
+                                "editor-upper-workspace ai-collapsed"
+                            } else {
+                                "editor-upper-workspace"
+                            },
+                            ontransitionend: move |_| position_editor_camera_overlay(),
                             EditorPreview {
                                 key: if ai_comparison.read().is_some() {"proposal-preview"}else{"committed-preview"},
                                 video_adjustments: ai_comparison.read().as_ref().map_or_else(||video_adjustment_draft().unwrap_or(active.project.video_adjustments),|c|c.project.video_adjustments),
@@ -487,38 +407,8 @@ pub(super) fn EditorWindow(
                                     can_redo,
                                 ),
                             }
-                            div {
-                                class: if ai_panel_open() { "editor-panel-slot editor-panel-slot-right" } else { "editor-panel-slot editor-panel-slot-right collapsed" },
-                                inert: editor_panel_inert(ai_panel_open()),
-                                aria_hidden: !ai_panel_open(),
-                                EditorAiPanel {
-                                    key: format!("assistant-{}",active.native_session_id().unwrap_or_default()),
-                                    active: ai_panel_open(),
-                                    session,comparison:ai_comparison,comparison_time:ai_comparison_time,
-                                    playing:preview_playing,playhead:preview_time,can_undo,can_redo,selected_clip,
-                                    on_collapse: move |_| ai_panel_open.set(false),
-                                }
-                            }
-                            button {
-                                class: if tools_panel_open() { "editor-panel-float editor-panel-float-left" } else { "editor-panel-float editor-panel-float-left visible" },
-                                title: "Open editor tools",
-                                aria_label: "Open editor tools panel",
-                                aria_hidden: tools_panel_open(),
-                                tabindex: if tools_panel_open() { "-1" } else { "0" },
-                                onclick: move |_| tools_panel_open.set(true),
-                                PanelLeftOpen { size: 19, stroke_width: 2 }
-                                span { "Tools" }
-                            }
-                            button {
-                                class: if ai_panel_open() { "editor-panel-float editor-panel-float-right" } else { "editor-panel-float editor-panel-float-right visible" },
-                                title: "Open AI assistant",
-                                aria_label: "Open AI assistant panel",
-                                aria_hidden: ai_panel_open(),
-                                tabindex: if ai_panel_open() { "-1" } else { "0" },
-                                onclick: move |_| ai_panel_open.set(true),
-                                PanelRightOpen { size: 19, stroke_width: 2 }
-                                span { "AI" }
-                            }
+
+                        }
                         }
                         if ai_comparison.read().is_none() {
                             element_editor::SelectedElementEditor {
@@ -531,6 +421,7 @@ pub(super) fn EditorWindow(
                         narration_creator::NarrationCreator {key:format!("voiceover-{}",active.native_session_id().unwrap_or_default()),
                             session,can_undo,can_redo,playhead_seconds:preview_time,playing:preview_playing}
                         TimelineView {
+                            timeline_expanded,
                             project: active.project.clone(),
                             asset_paths: active.asset_paths.clone(),
                             selected_clip: selected_clip(),
@@ -557,6 +448,9 @@ pub(super) fn EditorWindow(
                             "Browse projects"
                         }
                     }
+                }
+                if session.read().is_some() {
+                    EditorExportControl {key:"{active_output_path}",project_path:active_output_path.clone(),has_content:session.read().as_ref().is_some_and(|active|active.project.has_timeline_content()),launch:export_launch}
                 }
                 if let Some(message) = editor_notice() {
                     AlertModal {

@@ -3,6 +3,45 @@ mod editor_transaction_tests {
     use super::*;
 
     #[test]
+    fn duplicate_main_video_compiles_commits_and_restores_in_one_history_step() {
+        let fixture=Fixture::new();
+        let id=uuid::Uuid::new_v4().to_string();
+        let (candidate,assets)=compile_editor_steps(&fixture.original,&[EditorBatchStep::Edit {operation:EditOperation::DuplicateVideo {clip_id:"clip-screen".into()}}],&id,"generated",|_|unreachable!(),&AtomicBool::new(false)).unwrap();
+        assert!(assets.is_empty());
+        assert_eq!(candidate.tracks[0].clips.len(),2);
+        assert_eq!(candidate.duration_ticks,fixture.original.duration_ticks*2);
+        let base=fixture.store.fingerprint(&fixture.original,&AtomicBool::new(false),false).unwrap().0;
+        fixture.store.commit(&id,&fixture.original,&candidate,&base,&editor_digest(b"duplicate-main-video"),kelios_project::encode_manifest(&candidate).unwrap(),&assets,&AtomicBool::new(false),|_|Ok(())).unwrap();
+        assert_eq!(fixture.read(),candidate);
+        let mut history=EditorHistory::default();
+        history.push_undo(EditorHistoryEntry {project:fixture.original.clone(),label:"Duplicated video clip".into()});
+        let undone=history.restore_steps(candidate.clone(),true,1).unwrap();
+        assert_eq!(undone,fixture.original);
+        assert_eq!(history.restore_steps(undone,false,1).unwrap(),candidate);
+        assert_eq!(std::fs::read(fixture.store.assets.join("screen.mp4")).unwrap(),b"immutable source data");
+    }
+
+    #[test]
+    fn deleting_last_main_video_is_durable_recoverable_and_undoable() {
+        let fixture=Fixture::new();
+        let mut candidate=fixture.original.clone();
+        candidate.apply_edit(EditOperation::DeleteClip {clip_id:"clip-screen".into()}).unwrap();
+        assert!(!candidate.has_timeline_content());
+        assert_eq!(candidate.duration_ticks,0);
+        let base=fixture.store.fingerprint(&fixture.original,&AtomicBool::new(false),false).unwrap().0;
+        fixture.store.commit(&uuid::Uuid::new_v4().to_string(),&fixture.original,&candidate,&base,&editor_digest(b"delete-video"),
+            kelios_project::encode_manifest(&candidate).unwrap(),&[],&AtomicBool::new(false),|_|Ok(())).unwrap();
+        fixture.store.recover().unwrap();
+        assert_eq!(fixture.read(),candidate);
+        let mut history=EditorHistory::default();
+        history.push_undo(EditorHistoryEntry {project:fixture.original.clone(),label:"Deleted clip".into()});
+        let undone=history.restore_steps(candidate.clone(),true,1).unwrap();
+        assert_eq!(undone,fixture.original);
+        assert_eq!(history.restore_steps(undone,false,1).unwrap(),candidate);
+        assert_eq!(std::fs::read(fixture.store.assets.join("screen.mp4")).unwrap(),b"immutable source data");
+    }
+
+    #[test]
     fn multi_selection_commit_is_one_durable_undo_redo_step() {
         let mut fixture=Fixture::new();
         for (start,end) in [(1_000_000,2_000_000),(2_000_000,3_000_000)] {

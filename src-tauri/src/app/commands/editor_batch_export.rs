@@ -127,6 +127,10 @@ async fn preview_social_versions(
     if let Err(e) = access.require(licensing::policy::Feature::CreatorTools) {
         return OpResult::err(e);
     }
+    let preview_quality = match licensed_export_quality(kelios_encode::EditorExportQuality::Standard, access) {
+        Ok(quality) => quality,
+        Err(error) => return OpResult::err(error),
+    };
     if formats.is_empty()
         || formats.len() > 3
         || formats
@@ -233,7 +237,7 @@ async fn preview_social_versions(
                         project: sample,
                         assets: assets.clone(),
                         destination: video.clone(),
-                        quality: kelios_encode::EditorExportQuality::FreeStandard,
+                        quality: preview_quality,
                     },
                     kelios_encode::EditorExportControl {
                         cancel: Arc::new(AtomicBool::new(false)),
@@ -355,6 +359,10 @@ async fn begin_batch_export(
             kelios_encode::EditorExportQuality::Original
         }
         _ => return OpResult::err("Invalid export quality."),
+    };
+    let export_quality = match licensed_export_quality(export_quality, access) {
+        Ok(quality) => quality,
+        Err(error) => return OpResult::err(error),
     };
     let worker = app.clone();
     let saved_directory = directory.clone();

@@ -55,7 +55,6 @@ pub(super) fn SettingsScreen(
             }
         }
     });
-    let theme = preferences.theme;
     let mut countdown = preferences.countdown_seconds;
     let notifications = preferences.notifications;
     let minimize = preferences.minimize;
@@ -64,7 +63,6 @@ pub(super) fn SettingsScreen(
     let mut separate_media = preferences.separate_media;
     let auto_zoom = preferences.auto_zoom_enabled;
     let mut cursor_size = preferences.cursor_size_percent;
-    use_effect(move || apply_theme_preference(&theme.read(), true));
     use_effect(move || {
         if auto_zoom() && !separate_media() {
             separate_media.set(true);
@@ -154,10 +152,6 @@ pub(super) fn SettingsScreen(
                 }
               }
               div { class: "settings-category", id: "settings-category-general", hidden: settings_section.read().as_str() != "general",
-                section { class: "settings-panel",
-                div { class: "panel-heading", h3 { "Appearance" } p { "Choose how Kelios looks across its windows" } }
-                ChoiceRow { label: "Theme", values: vec![("system", "System"), ("light", "Light"), ("dark", "Dark")], selected: preferences.theme, disabled: busy() || recording }
-              }
                 section { class: "settings-panel",
                 div { class: "panel-heading", h3 { "App behavior" } p { "Recording notifications and window behavior" } }
                 ToggleRow { label: "Recording-complete notification", note: "Show a native system notification after saving.", value: notifications, disabled: busy() || recording }

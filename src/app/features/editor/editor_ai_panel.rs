@@ -45,7 +45,7 @@ pub(super) fn EditorAiPanel(
                     title: "Close AI assistant",
                     aria_label: "Close AI assistant panel",
                     onclick: move |_| on_collapse.call(()),
-                    PanelRightClose { size: 17, stroke_width: 2 }
+                    PanelLeftClose { size: 17, stroke_width: 2 }
                 }
             }
 

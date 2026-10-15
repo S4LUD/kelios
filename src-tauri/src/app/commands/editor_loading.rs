@@ -47,14 +47,8 @@ fn make_editor_session(
             }
         })
         .collect();
-    let source_aspect_ratio = project.recording_source_asset_id.as_ref()
-        .and_then(|id| asset_paths.iter().find(|asset| &asset.asset_id == id))
-        .or_else(|| project
-        .tracks
-        .iter()
-        .find(|track| track.kind == TrackKind::Screen)
-        .and_then(|track| track.clips.first())
-        .and_then(|clip| asset_paths.iter().find(|asset| asset.asset_id == clip.asset_id)))
+    let source_aspect_ratio = project.canvas_reference_asset()
+        .and_then(|reference| asset_paths.iter().find(|asset| asset.asset_id == reference.id))
         .and_then(|asset| kelios_encode::probe_media(std::path::Path::new(&asset.path)).ok())
         .and_then(|probe| match (probe.width, probe.height) {
             (Some(width), Some(height)) if height > 0 => Some(f64::from(width) / f64::from(height)),

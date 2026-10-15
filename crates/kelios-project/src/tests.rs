@@ -1,6 +1,48 @@
 use super::*;
 
 #[test]
+fn duplicate_main_video_preserves_trim_settings_and_syncs_recording_sidecars() {
+    let mut project=ProjectManifest::new("duplicate-video",4.0,30);
+    for (kind,path) in [(TrackKind::Screen,"screen.mp4"),(TrackKind::Microphone,"mic.wav"),(TrackKind::SystemAudio,"system.wav"),(TrackKind::Camera,"camera.mp4")] {project.add_recording_track(kind,path);}
+    project.apply_edit(EditOperation::Split {clip_id:"clip-screen".into(),timeline_ticks:2_000_000}).unwrap();
+    project.apply_edit(EditOperation::TrimStart {clip_id:"clip-screen".into(),delta_ticks:500_000}).unwrap();
+    project.apply_edit(EditOperation::SetClipSpeed {clip_id:"clip-screen".into(),speed_milli:500}).unwrap();
+    let before=project.clone();
+    let original=before.tracks[0].clips[0].clone();
+    let operation=EditOperation::DuplicateVideo {clip_id:original.id.clone()};
+    let operation=serde_json::from_slice(&serde_json::to_vec(&operation).unwrap()).unwrap();
+    project.apply_edit(operation).unwrap();
+    assert_eq!(project.tracks[0].clips.len(),3);
+    let copy=&project.tracks[0].clips[1];
+    assert_ne!(copy.id,original.id);
+    let mut expected=original.clone();expected.id=copy.id.clone();expected.timeline_start_ticks=original.timeline_start_ticks+original.duration_ticks;
+    assert_eq!(copy,&expected);
+    assert_eq!(project.duration_ticks,before.duration_ticks+original.duration_ticks);
+    assert_eq!(project.assets,before.assets);
+    for track in &project.tracks[1..] {
+        assert_eq!(track.clips.len(),3);
+        assert_eq!(track.clips[1].timeline_start_ticks,copy.timeline_start_ticks);
+        assert_eq!(track.clips[1].source_start_ticks,copy.source_start_ticks);
+        assert_eq!(track.clips[1].source_duration_ticks(),copy.source_duration_ticks());
+        assert_eq!(track.clips[1].speed_milli,copy.speed_milli);
+    }
+    project.validate().unwrap();
+    assert_eq!(decode_manifest(&encode_manifest(&project).unwrap(),"duplicate-video").unwrap(),project);
+}
+
+#[test]
+fn duplicate_video_rejects_non_main_clips_without_mutating_the_project() {
+    let mut project=ProjectManifest::new("duplicate-invalid",1.0,30);
+    project.add_recording_track(TrackKind::Screen,"screen.mp4");
+    project.add_recording_track(TrackKind::Microphone,"mic.wav");
+    let original=project.clone();
+    for id in ["clip-microphone","missing"] {
+        assert!(project.apply_edit(EditOperation::DuplicateVideo {clip_id:id.into()}).is_err());
+        assert_eq!(project,original);
+    }
+}
+
+#[test]
 fn imported_audio_splits_into_independent_clips_with_valid_fades_and_source_offsets() {
     let mut project=audio_layer_project();
     let id=project.tracks[2].clips[0].id.clone();
@@ -352,7 +394,7 @@ fn editable_element_design_survives_save_and_rejects_invalid_metadata() {
         duration_ticks:project.duration_ticks, waveform:None,
     });
     project.element_designs.insert("shape-asset".into(), ElementDesign {
-        kind:"rectangle".into(), text:Some("Hello".into()), font_family:"Arial".into(), text_size_percent:100, bounds:None,
+        kind:"rectangle".into(), text:Some("Hello".into()), font_family:"Arial".into(), text_size_percent:100, text_style:Default::default(), bounds:None,
     });
     project.validate().unwrap();
     let decoded: ProjectManifest = serde_json::from_slice(&serde_json::to_vec(&project).unwrap()).unwrap();
@@ -1947,3 +1989,47 @@ fn individual_clip_speed_changes_only_that_speed_and_keeps_linked_audio_aligned(
     assert_eq!(decode_manifest(&encode_manifest(&project).unwrap(), "reopened").unwrap(), project);
 }
 
+#[test]
+fn element_text_style_defaults_and_limits() {
+    let design: ElementDesign=serde_json::from_str(r#"{"kind":"text","text":"Hello","font_family":"Arial","text_size_percent":100}"#).unwrap();
+    assert_eq!(design.text_style,ElementTextStyle::default());
+    let mut style=design.text_style;
+    assert!(style.is_valid());
+    style.color_rgb=0x1000000; assert!(!style.is_valid());style.color_rgb=0x123456;
+    style.font_size=0;assert!(!style.is_valid());style.font_size=24;
+    style.alignment="invented".into();assert!(!style.is_valid());style.alignment="left".into();
+    style.letter_spacing=31;assert!(!style.is_valid());style.letter_spacing=2;
+    assert!(style.is_valid());
+    assert_eq!(serde_json::from_str::<ElementTextStyle>(&serde_json::to_string(&style).unwrap()).unwrap(),style);
+}
+#[test]
+fn deleting_generated_voice_retires_only_the_last_reference() {
+    let mut p=ProjectManifest::new("voice-delete",10.0,30);
+    p.add_recording_track(TrackKind::Screen,"screen.mp4");
+    let id="voice-11111111-1111-4111-8111-111111111111".to_string();
+    let relative=format!("assets/imports/{id}.wav");
+    p.assets.push(ProjectAsset{id:id.clone(),kind:AssetKind::Audio,display_name:Some("Voiceover".into()),is_element:false,generated:true,relative_path:relative.clone(),duration_ticks:1_000_000,waveform:None});
+    p.apply_edit(EditOperation::AddAssetToTimeline{asset_id:id.clone(),timeline_start_ticks:0,as_element:false}).unwrap();
+    let clip=p.tracks.iter().flat_map(|t|&t.clips).find(|c|c.asset_id==id).unwrap().id.clone();
+    p.apply_edit(EditOperation::DuplicateAudio{clip_id:clip.clone()}).unwrap();
+    p.apply_edit(EditOperation::DeleteClip{clip_id:clip}).unwrap();
+    assert!(p.assets.iter().any(|a|a.id==id));assert!(p.retired_voice_files.is_empty());
+    let original=p.clone();
+    let last=p.tracks.iter().flat_map(|t|&t.clips).find(|c|c.asset_id==id).unwrap().id.clone();
+    p.apply_edit(EditOperation::DeleteClip{clip_id:last}).unwrap();
+    assert!(!p.assets.iter().any(|a|a.id==id));assert_eq!(p.retired_voice_files,vec![relative]);
+    assert!(original.assets.iter().any(|a|a.id==id),"Undo snapshot keeps the complete asset");
+    assert_eq!(serde_json::from_slice::<ProjectManifest>(&serde_json::to_vec(&p).unwrap()).unwrap(),p);
+}
+
+#[test]
+fn unused_imported_audio_and_derived_voice_sources_are_not_retired() {
+    let mut p=ProjectManifest::new("voice-sources",10.0,30);
+    p.add_recording_track(TrackKind::Screen,"screen.mp4");
+    let mut a=ProjectAsset{id:"voice-source".into(),kind:AssetKind::Audio,display_name:Some("Voiceover".into()),is_element:false,generated:true,relative_path:"assets/imports/voice-source.wav".into(),duration_ticks:1_000_000,waveform:None};
+    p.assets.push(a.clone());
+    a.id="derived".into();a.relative_path="assets/imports/derived.wav".into();p.assets.push(a);
+    p.original_audio_assets.insert("derived".into(),"voice-source".into());
+    let imported=ProjectAsset{id:"voice-import".into(),kind:AssetKind::Audio,display_name:Some("My audio".into()),is_element:false,generated:false,relative_path:"assets/imports/voice-import.wav".into(),duration_ticks:1_000_000,waveform:None};
+    p.assets.push(imported);let before=p.clone();p.retire_unused_voiceovers();assert_eq!(p,before);
+}
