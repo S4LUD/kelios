@@ -64,6 +64,8 @@ mod editor_playback;
 mod editor_preview;
 #[path = "features/editor/editor_video_adjustments.rs"]
 mod editor_video_adjustments;
+#[path = "features/editor/editor_transitions.rs"]
+mod editor_transitions;
 #[path = "features/editor/editor_timeline.rs"]
 mod editor_timeline;
 #[path = "features/editor/timeline_selection.rs"]

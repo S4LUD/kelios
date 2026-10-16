@@ -56,6 +56,11 @@ impl ProjectManifest {
     /// Applies one non-destructive edit transactionally. The manifest is only
     /// replaced after the complete result passes project validation.
     pub fn apply_edit(&mut self, operation: EditOperation) -> Result<(), ProjectEditError> {
+        let copied_filter=match &operation {
+            EditOperation::Split {clip_id,..}|EditOperation::DuplicateVideo {clip_id}=>self.clip_video_adjustments.get(clip_id).copied(),
+            _=>None,
+        };
+        let old_filter_ids=copied_filter.map(|_|self.tracks.iter().flat_map(|track|&track.clips).map(|clip|clip.id.clone()).collect::<HashSet<_>>());
         let audio_position_edit=match &operation {
             EditOperation::TrimStart{clip_id,..}|EditOperation::TrimEnd{clip_id,..}|EditOperation::Move{clip_id,..}
                 if self.clip_position(clip_id).is_ok_and(|(track,_)|self.tracks[track].kind == TrackKind::Audio)=>Some(clip_id.clone()),
@@ -66,6 +71,11 @@ impl ProjectManifest {
         let sync_recording_sidecars = self.edit_changes_screen_timing(&operation);
         let mut edited = self.clone();
         edited.apply_edit_unchecked(operation)?;
+        if let (Some(settings),Some(old_ids))=(copied_filter,old_filter_ids) {
+            for clip in edited.tracks.iter().filter(|track|track.kind==TrackKind::Screen).flat_map(|track|&track.clips).filter(|clip|!old_ids.contains(&clip.id)) {
+                edited.clip_video_adjustments.insert(clip.id.clone(),settings);
+            }
+        }
         if let Some(id)=audio_position_edit {
             let (track,index)=edited.clip_position(&id)?;
             let clip=&mut edited.tracks[track].clips[index];
@@ -92,6 +102,7 @@ impl ProjectManifest {
         if edited.caption_voice_track_id.as_ref().is_some_and(|id|!edited.tracks.iter().any(|t|&t.id==id)) {edited.caption_voice_track_id=None;}
         let active_ids=edited.tracks.iter().flat_map(|t|&t.clips).map(|c|c.id.as_str()).collect::<HashSet<_>>();
         edited.caption_voice_clip_ids.retain(|id|active_ids.contains(id.as_str()));
+        edited.clip_video_adjustments.retain(|id,_|active_ids.contains(id.as_str()));
         if changes_extent { edited.refresh_edited_duration()?; }
         edited.retire_unused_voiceovers();
         edited.validate().map_err(ProjectEditError::InvalidResult)?;
@@ -876,15 +887,28 @@ impl ProjectManifest {
                 if let Some(value) = patch.exit_animation { visual.exit_animation = value; }
                 if let Some(value) = patch.animation_duration_ticks { visual.animation_duration_ticks = value; }
             }
+            EditOperation::SetTransitions { scope, transition } => {
+                // Resolve every boundary before changing the candidate. The
+                // outer apply_edit publishes one validated history transaction.
+                for operation in self.plan_transition_edit(&scope, transition)? {
+                    self.apply_edit_unchecked(operation)?;
+                }
+            }
             EditOperation::SetTransition {
                 clip_id,
-                transition,
+                mut transition,
             } => {
                 let (track_index, clip_index) = self.clip_position(&clip_id)?;
                 if self.tracks[track_index].kind != TrackKind::Screen
                     || clip_index + 1 >= self.tracks[track_index].clips.len()
                 {
                     return Err(ProjectEditError::TransitionNotSupported);
+                }
+                if let Some(effect)=&mut transition {
+                    let cut=self.video_transition_cuts(&self.tracks[track_index].id)?.into_iter().find(|cut|cut.from_clip_id==clip_id)
+                        .ok_or(ProjectEditError::TransitionNotSupported)?;
+                    effect.duration_ticks=self.bounded_transition_duration(effect.duration_ticks,cut.maximum_duration_ticks)
+                        .ok_or(ProjectEditError::TransitionNotSupported)?;
                 }
                 self.tracks[track_index].clips[clip_index].transition_out = transition;
             }
@@ -957,6 +981,13 @@ impl ProjectManifest {
                 self.set_transcript_segment_text(&transcript_id,&segment_id,&text)?;
                 self.set_caption_timing(&segment_id,start_ticks,end_ticks)?;
             }
+            EditOperation::SetScopedVideoAdjustment {scope,property,value} => {
+                let mut settings=self.scoped_video_adjustments(&scope)?;
+                settings.set(property,value);
+                self.replace_scoped_video_adjustments(&scope,settings)?;
+            }
+            EditOperation::SetScopedVideoAdjustments {scope,settings} => self.replace_scoped_video_adjustments(&scope,settings)?,
+            EditOperation::ResetScopedVideoAdjustments {scope} => self.replace_scoped_video_adjustments(&scope,VideoAdjustments::default())?,
             EditOperation::SetVideoAdjustment { property, value } => self.video_adjustments.set(property, value),
             EditOperation::ResetVideoAdjustments => self.video_adjustments = VideoAdjustments::default(),
             EditOperation::SetOutputCanvas { canvas } => self.output_canvas = canvas,
@@ -994,6 +1025,7 @@ impl ProjectManifest {
     }
 
     fn normalize_clip_effects(&mut self) {
+        let minimum_transition_ticks = self.minimum_transition_ticks();
         for track in &mut self.tracks {
             for clip in &mut track.clips {
                 if !matches!(clip.visual.entrance_animation, ElementAnimation::None)
@@ -1026,11 +1058,11 @@ impl ProjectManifest {
                     .map(|next| track.clips[index].duration_ticks.min(next.duration_ticks) / 2)
                     .unwrap_or(0);
                 if let Some(transition) = &mut track.clips[index].transition_out {
-                    if maximum < 50_000 {
+                    if maximum < minimum_transition_ticks {
                         track.clips[index].transition_out = None;
                     } else {
                         transition.duration_ticks =
-                            transition.duration_ticks.clamp(50_000, maximum);
+                            transition.duration_ticks.clamp(minimum_transition_ticks, maximum);
                     }
                 }
             }
@@ -1377,6 +1409,7 @@ impl ProjectManifest {
                         .map(|sequence| format!("{}-cut-{sequence}", right.id))
                         .find(|candidate| clip_ids.insert(candidate.clone()))
                         .expect("finite project cannot exhaust clip IDs");
+                    if let Some(settings)=self.clip_video_adjustments.get(&left.id).copied(){self.clip_video_adjustments.insert(right.id.clone(),settings);}
                     let removed_source =
                         right.source_offset_at(end_ticks - right.timeline_start_ticks);
                     right.source_duration_ticks =

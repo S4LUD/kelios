@@ -24,7 +24,8 @@ const root={dataset:{theme:'dark'},style,classList:{contains:v=>classes.has(v),a
 const video={dataset:{clipId:'clip-screen'},style:{opacity:'0.75'},getBoundingClientRect:()=>box,
   src:'local-video.mp4',addEventListener:(name,cb)=>listeners.set(name,cb),removeEventListener:name=>listeners.delete(name),
   currentTime:0.5,readyState:4,seeking:false,paused:false,ended:false};
-const stage={getBoundingClientRect:()=>box,querySelector:()=>video};
+const stageClasses=new Set();
+const stage={classList:{contains:name=>stageClasses.has(name)},getBoundingClientRect:()=>box,querySelector:()=>video};
 const canvasProperties=new Map();
 const canvas={style:{backgroundColor:'#123456',setProperty:(name,value)=>canvasProperties.set(name,value)},
   getBoundingClientRect:()=>({...box,left:0,top:0,width:700,height:400})};
@@ -71,6 +72,15 @@ resolveSync({ok:true,data:1});await micro();
 assert(!classes.has('native-editor-active'),'late success must not reactivate a disabled native preview');
 receive({enabled:true,revision:{session_id:'session',revision:'2'}});await micro();await paint();
 assert(classes.has('native-editor-active'));
+for(const guard of ['editor-filter-preview-active','editor-filter-preview-requested']){
+delay=true;video.currentTime+=0.02;await paint();
+stageClasses.add(guard);classes.delete('native-editor-active');
+resolveSync({ok:true,data:1});await micro();
+assert(!classes.has('native-editor-active'),'Late native responses must not expose raw pixels after a filter takes presentation');
+await paint();assert.equal(commands.filter(([n])=>n==='sync_native_editor_preview').at(-1)[1].clipId,null);
+stageClasses.clear();clock+=500;await paint();assert(classes.has('native-editor-active'));
+}
+
 dialog=true;await paint();assert(!classes.has('native-editor-active'));
 assert.equal(commands.filter(([n])=>n==='sync_native_editor_preview').at(-1)[1].clipId,null);
 dialog=false;receive({enabled:false,revision:{session_id:'session',revision:'1'}});await micro();await paint();

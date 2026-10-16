@@ -14,6 +14,8 @@ function watch(video){
 function disable(){presentedSource='';hole(false);}
 function sourceKey(video){return video?`${config?.revision?.session_id}:${video.dataset.clipId}:${video.src||video.currentSrc||''}`:'';}
 function hole(enabled,stage){
+  // A late native seek response must not reveal raw video over a filter handoff.
+  if(stage?.classList?.contains('editor-filter-preview-active')||stage?.classList?.contains('editor-filter-preview-requested'))enabled=false;
   if(enabled&&stage){
     const editor=document.querySelector('.editor-window');
     const fullscreen=document.querySelector('.editor-preview.fullscreen');
@@ -61,6 +63,8 @@ async function tick(){
   const source=sourceKey(video);
   if(source!==lastSource){lastSource=source;rejectedSource='';lastKey='';disable();}
   const enabled=config?.enabled&&config?.revision&&stage&&video&&!document.hidden
+    &&!stage.classList?.contains('editor-filter-preview-active')
+    &&!stage.classList?.contains('editor-filter-preview-requested')
     &&(video.readyState>=2||presentedSource===source)&&!document.querySelector('dialog[open], :popover-open')
     &&!document.querySelector('.editor-preview-freeze-frame.visible');
   const tile=enabled?rect(video,stage):null,background=enabled?rect(stage,stage):null;

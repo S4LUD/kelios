@@ -492,9 +492,9 @@ fn compile_editor_steps(
                 let mut operation = operation.clone();
                 if matches!(
                     operation,
-                    EditOperation::SetTransition { .. } | EditOperation::SetClipSpeed { .. }
+                    EditOperation::SetClipSpeed { .. }
                 ) {
-                    return Err("transitions and single-clip speed are unavailable".into());
+                    return Err("single-clip speed is unavailable in proposals".into());
                 }
                 match &mut operation {
                     EditOperation::TrimStart { clip_id, .. }

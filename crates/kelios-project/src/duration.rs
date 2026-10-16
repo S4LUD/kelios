@@ -1,6 +1,9 @@
 use super::*;
 
 impl EditOperation {
+    pub fn is_video_transition_edit(&self) -> bool {
+        matches!(self, Self::SetTransition { .. } | Self::SetTransitions { .. })
+    }
     pub fn changes_timeline_extent(&self) -> bool {
         matches!(
             self,

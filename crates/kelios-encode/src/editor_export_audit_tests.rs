@@ -8,6 +8,100 @@ use std::{
 struct Fixture(PathBuf);
 
 #[test]
+fn every_transition_exports_distinct_pixels_without_retiming_or_source_mutation() {
+    let root=Fixture::new();
+    let mut sources=Vec::new();
+    for (name,filter) in [("outgoing.mp4","null"),("incoming.mp4","hflip,negate")] {
+        let path=root.0.join(name);
+        let output=ffmpeg_command().args(["-v","error","-y","-f","lavfi","-i","testsrc2=size=96x64:rate=10:duration=1","-vf",filter,"-c:v","libx264","-pix_fmt","yuv420p"]).arg(&path).output().unwrap();
+        assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+        sources.push(path);
+    }
+    let originals=sources.iter().map(std::fs::read).collect::<Result<Vec<_>,_>>().unwrap();
+    let audio=root.video("audio.mp4","black","96x64",2.0,true);
+    let mut baseline=ProjectManifest::new("transition-catalog",1.0,10);
+    baseline.add_recording_track(TrackKind::Screen,"outgoing.mp4");
+    baseline.assets.push(ProjectAsset {id:"incoming".into(),kind:AssetKind::Video,display_name:None,is_element:false,generated:false,relative_path:"incoming.mp4".into(),duration_ticks:1_000_000,waveform:None});
+    baseline.apply_edit(EditOperation::AppendAssetToVideoTrack {asset_id:"incoming".into()}).unwrap();
+    baseline.add_recording_track(TrackKind::Microphone,"audio.mp4");
+    let assets=vec![("asset-screen".into(),sources[0].clone()),("incoming".into(),sources[1].clone()),("asset-microphone".into(),audio)];
+    let mut samples=Vec::<(TransitionKind,Vec<u8>)>::new();
+    for kind in TransitionKind::ALL {
+        let mut project=baseline.clone();
+        project.apply_edit(EditOperation::SetTransitions {scope:TransitionEditScope::AllCuts {track_id:"track-screen".into()},transition:Some(ClipTransition {kind,duration_ticks:400_000})}).unwrap();
+        let output=root.export(project,assets.clone(),&format!("{}.mp4",kind.key()));
+        assert!((probe_media(&output).unwrap().duration_s-2.0).abs()<0.12,"{} changed duration",kind.label());
+        let middle=frame(&output,1.0);
+        assert_eq!(middle.len(),96*64*3);
+        if kind==TransitionKind::DipToBlack{assert!(middle.iter().all(|value|*value<12));}
+        if kind==TransitionKind::WhiteFlash{assert!(middle.iter().all(|value|*value>240));}
+        for (other,pixels) in &samples {assert_ne!(&middle,pixels,"{} silently duplicates {}",kind.label(),other.label());}
+        samples.push((kind,middle));
+        for time in [0.2,1.0,1.7]{assert!(rms(&output,time,0.1)>0.02,"{} lost audio at {time}",kind.label());}
+        for (at,source) in [(0.2,&sources[0]),(1.7,&sources[1])]{
+            let actual=frame(&output,at);let original=frame(source,if at<1.0{at}else{at-1.0});
+            let error=actual.iter().zip(original).map(|(a,b)|f64::from(a.abs_diff(b))).sum::<f64>()/actual.len() as f64;
+            assert!(error<12.0,"{} changed frames outside the transition: {error}",kind.label());
+        }
+    }
+    for (path,bytes) in sources.iter().zip(originals){assert_eq!(std::fs::read(path).unwrap(),bytes);}
+}
+
+#[test]
+fn scoped_clip_filter_renders_before_track_and_does_not_affect_other_clips() {
+    let root=Fixture::new();
+    let source=root.video("scope-color.mp4","0x806040","160x90",2.0,false);
+    let original=std::fs::read(&source).unwrap();
+    let mut project=ProjectManifest::new("scope-color",2.0,10);
+    project.add_recording_track(TrackKind::Screen,"scope-color.mp4");
+    project.apply_edit(EditOperation::Split {clip_id:"clip-screen".into(),timeline_ticks:1_000_000}).unwrap();
+    let scope=VideoFilterScope::Clip {track_id:"track-screen".into(),clip_id:"clip-screen".into()};
+    project.apply_edit(EditOperation::SetScopedVideoAdjustment {scope,property:VideoAdjustmentProperty::Warmth,value:60}).unwrap();
+    project.apply_edit(EditOperation::SetVideoAdjustment {property:VideoAdjustmentProperty::Saturation,value:-40}).unwrap();
+    let track=project.video_adjustments;
+    let clip=project.clip_video_adjustments["clip-screen"];
+    let source_pixels=frame(&source,0.5);
+    let sample=pixel(&source_pixels,160,80,45).iter().map(|channel|f64::from(*channel)/255.0).collect::<Vec<_>>();
+    let rgb=[sample[0],sample[1],sample[2]];
+    let output=root.export(project,vec![("asset-screen".into(),source.clone())],"scope-render.mp4");
+    for (at,expected) in [(0.5,track.color(clip.color(rgb))),(1.5,track.color(rgb))] {
+        let decoded=frame(&output,at);
+        let actual=pixel(&decoded,160,80,45);
+        for (channel,expected) in actual.iter().zip(expected) {assert!((f64::from(*channel)-expected*255.0).abs()<9.0,"Wrong scoped filter order/ownership at {at}: {actual:?}, expected {expected}");}
+    }
+    assert_eq!(std::fs::read(source).unwrap(),original);
+}
+
+#[test]
+fn scoped_all_cuts_export_preserves_timing_audio_and_both_boundaries() {
+    let root=Fixture::new();
+    let red=root.video("scoped-red.mp4","red","96x64",1.0,false);
+    let blue=root.video("scoped-blue.mp4","blue","96x64",1.0,false);
+    let audio=root.video("scoped-audio.mp4","black","96x64",3.0,true);
+    let before=std::fs::read(&red).unwrap();
+    let mut project=ProjectManifest::new("scoped-export",1.0,10);
+    project.add_recording_track(TrackKind::Screen,"scoped-red.mp4");
+    project.assets.push(ProjectAsset {id:"blue".into(),kind:AssetKind::Video,display_name:None,is_element:false,generated:false,relative_path:"scoped-blue.mp4".into(),duration_ticks:1_000_000,waveform:None});
+    for id in ["blue","asset-screen"] {project.apply_edit(EditOperation::AppendAssetToVideoTrack {asset_id:id.into()}).unwrap();}
+    project.add_recording_track(TrackKind::SystemAudio,"scoped-audio.mp4");
+    project.apply_edit(EditOperation::SetTransitions {
+        scope:TransitionEditScope::AllCuts {track_id:"track-screen".into()},
+        transition:Some(ClipTransition {kind:TransitionKind::Fade,duration_ticks:400_000}),
+    }).unwrap();
+    let output=root.export(project,vec![("asset-screen".into(),red.clone()),("blue".into(),blue),("asset-system_audio".into(),audio)],"scoped.mp4");
+    let probe=probe_media(&output).unwrap();
+    assert!((probe.duration_s-3.0).abs()<0.12);
+    assert!(probe.has_audio);
+    for at in [1.0,2.0] {
+        let pixels=frame(&output,at);
+        let center=pixel(&pixels,96,48,32);
+        assert!(center[0]>50 && center[2]>50,"Missing scoped transition at {at}: {center:?}");
+    }
+    for at in [0.2,1.0,2.0,2.8] {assert!(rms(&output,at,0.1)>0.02);}
+    assert_eq!(std::fs::read(red).unwrap(),before);
+}
+
+#[test]
 fn free_watermark_is_last_and_persistent_while_all_pro_qualities_stay_clean() {
     let root=Fixture::new();
     let source=root.video("branding-source.mp4","blue","320x180",0.6,true);

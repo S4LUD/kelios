@@ -5,11 +5,15 @@ pub(super) fn adjustment_filters(
     settings: VideoAdjustments,
     generated_assets: &Path,
 ) -> Result<String> {
+    adjustment_filters_named(settings, generated_assets, "video-adjustments")
+}
+
+pub(super) fn adjustment_filters_named(settings: VideoAdjustments, generated_assets: &Path, name:&str) -> Result<String> {
     if settings.neutral() {
         return Ok(String::new());
     }
     std::fs::write(
-        generated_assets.join("video-adjustments.cube"),
+        generated_assets.join(format!("{name}.cube")),
         settings.cube(),
     )?;
     let mut filters = String::from(",format=gbrp");
@@ -27,7 +31,7 @@ pub(super) fn adjustment_filters(
         );
         filters.push_str(&format!(",convolution=0m='{matrix}':1m='{matrix}':2m='{matrix}':0rdiv=0.005:1rdiv=0.005:2rdiv=0.005"));
     }
-    filters.push_str(",lut3d=file=video-adjustments.cube:interp=trilinear");
+    filters.push_str(&format!(",lut3d=file={name}.cube:interp=trilinear"));
     Ok(filters)
 }
 

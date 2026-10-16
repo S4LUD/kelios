@@ -420,6 +420,14 @@ fn editor_edit_label(operation: &EditOperation) -> String {
             String::from("Added media to video track")
         }
         EditOperation::SetElementVisual { .. } | EditOperation::PatchElementVisual { .. } => String::from("Changed element appearance"),
+        EditOperation::SetTransitions { scope, transition } => {
+            match (scope, transition.is_some()) {
+                (kelios_project::TransitionEditScope::AllCuts { .. }, true) => String::from("Changed transitions at all cuts"),
+                (kelios_project::TransitionEditScope::AllCuts { .. }, false) => String::from("Removed transitions at all cuts"),
+                (_, true) => String::from("Changed cut transition"),
+                (_, false) => String::from("Removed cut transition"),
+            }
+        }
         EditOperation::SetTransition { transition, .. } => {
             if transition.is_some() {
                 String::from("Changed clip transition")
@@ -452,6 +460,9 @@ fn editor_edit_label(operation: &EditOperation) -> String {
         EditOperation::UpdateCaption { .. } => String::from("Changed caption"),
         EditOperation::SetVideoAdjustment { property, .. } => format!("Changed video {property:?}"),
         EditOperation::ResetVideoAdjustments => String::from("Reset video adjustments"),
+        EditOperation::SetScopedVideoAdjustment {scope,property,..} => format!("Changed {} {property:?}",if matches!(scope,kelios_project::VideoFilterScope::Clip {..}){"clip"}else{"video track"}),
+        EditOperation::SetScopedVideoAdjustments {scope,..} => format!("Changed {} look",if matches!(scope,kelios_project::VideoFilterScope::Clip {..}){"clip"}else{"video track"}),
+        EditOperation::ResetScopedVideoAdjustments {scope} => format!("Reset {} adjustments",if matches!(scope,kelios_project::VideoFilterScope::Clip {..}){"clip"}else{"video track"}),
         EditOperation::SetOutputCanvas { .. } | EditOperation::PatchOutputCanvas { .. } => String::from("Changed output canvas"),
         EditOperation::SetClipSpeed { speed_milli, .. } => {
             format!("Changed clip speed to {:.2}×", f64::from(*speed_milli) / 1_000.0)
@@ -508,9 +519,6 @@ fn commit_editor_operation_batch(
     let _mutation = state.20.lock().unwrap();
     if operations.is_empty() || operations.len() > 100 {
         return OpResult::err("an editor batch must contain between 1 and 100 operations");
-    }
-    if operations.iter().any(|operation| matches!(operation, EditOperation::SetTransition { .. })) {
-        return OpResult::err("clip transitions are currently unavailable");
     }
     // Serialize the read-modify-write transaction before reading the project.
     // Canvas saves can run alongside unrelated editor controls.

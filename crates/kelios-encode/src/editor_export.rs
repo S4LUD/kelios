@@ -57,6 +57,7 @@ fn copyable_video_asset(project: &ProjectManifest, quality: EditorExportQuality)
         || project.output_canvas.aspect != OutputAspect::Source
         || project.output_canvas.padding_percent != 0
         || project.video_adjustments != VideoAdjustments::default()
+        || !project.clip_video_adjustments.is_empty()
         || project.captions_enabled
         || project.pointer_overlay
         || project.auto_zoom.is_some()

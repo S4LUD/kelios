@@ -79,9 +79,9 @@ pub(super) fn EditorVideoSlot(
                                     .set(f64::from(video.video_width()) / f64::from(height));
                             }
                         }
-                        sync_editor_preview_audio(timeline, playing(), !playing());
+                        sync_editor_preview_audio(timeline, playing()&&!editor_replay_pending(), !playing());
                         position_editor_camera_overlay();
-                        if playing() {
+                        if playing()&&!editor_replay_pending() {
                             let _ = media.play();
                         }
                     }
@@ -94,9 +94,11 @@ pub(super) fn EditorVideoSlot(
             },
             onseeked: move |_| {
                 if let Some(media) = editor_preview_slot_media(&seeked_slot) {
+                    if media.seeking()||media.ready_state()<2{return;}
                     let _ = media.set_attribute("data-ready", "true");
                     if media.get_attribute("data-editor-video-active").as_deref() == Some("true")
                         && playing()
+                        && !editor_replay_pending()
                         && media.paused()
                     {
                         let _ = media.play();
@@ -107,6 +109,7 @@ pub(super) fn EditorVideoSlot(
                 if let Some(media) = editor_preview_slot_media(&update_slot)
                     && media.get_attribute("data-editor-video-active").as_deref() == Some("true")
                     && playing()
+                    && !editor_replay_pending()
                     && editor_preview_master_audio().is_none()
                 {
                         let timeline = editor_media_timeline_seconds(&media);
@@ -125,6 +128,7 @@ pub(super) fn EditorVideoSlot(
             onplay: move |_| {
                 if let Some(media) = editor_preview_slot_media(&play_slot)
                     && media.get_attribute("data-editor-video-active").as_deref() == Some("true")
+                    && !editor_replay_pending()
                 {
                         playing.set(true);
                         sync_editor_preview_audio(
@@ -137,6 +141,7 @@ pub(super) fn EditorVideoSlot(
             onpause: move |_| {
                 if let Some(media) = editor_preview_slot_media(&pause_slot)
                     && media.get_attribute("data-editor-video-active").as_deref() == Some("true")
+                    && !editor_replay_pending()
                 {
                         sync_editor_preview_audio(
                             editor_media_timeline_seconds(&media),
@@ -146,7 +151,9 @@ pub(super) fn EditorVideoSlot(
                 }
             },
             onended: move |_| {
+                if editor_replay_pending(){return;}
                 if let Some(media) = editor_preview_slot_media(&ended_slot) {
+                    if !media.ended(){return;}
                     if media.get_attribute("data-editor-video-active").as_deref() != Some("true") {
                         return;
                     }

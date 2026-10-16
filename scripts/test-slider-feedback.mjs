@@ -21,7 +21,7 @@ const notes=source('src/app/components/invisible_notes.rs');
 assert(notes.includes('document.write().font_size = value.round() as u32'));
 assert(notes.includes('document.write().opacity = value.round() as u32'));
 assert(panel.includes('canvas_padding_preview.set(Some(value.round() as u8))'));
-assert(source('src/app/features/editor/editor_video_adjustments.rs').includes('dragging.set(true); draft.set(Some(next))'));
+assert(source('src/app/features/editor/editor_video_adjustments.rs').includes('dragging.set(true);preview_settings(scope,next,draft,clip_draft)'));
 assert(source('src/app/features/editor/editor_timeline.rs').includes('touched.set(true);draft.set(next)'));
 assert(source('src/app/features/editor/editor_ai_chat.rs').includes('oninput:move |v|comparison_time.set(v)'));
 assert(source('src/app/components/microphone_sample_player.rs').includes('position.set(value)'));

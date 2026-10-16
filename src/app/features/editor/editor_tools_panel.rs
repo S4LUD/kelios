@@ -1,13 +1,15 @@
 use super::*;
 use lucide_dioxus::ChevronRight;
 
-const EDITOR_TOOL_TABS: [(&str, &str); 8] = [
+const EDITOR_TOOL_TABS: [(&str, &str); 10] = [
     ("media", "Media"),
     ("captions", "Captions"),
     ("audio", "Audio"),
     ("elements", "Elements"),
     ("text", "Text"),
     ("canvas", "Canvas"),
+    ("filters", "Filters"),
+    ("transitions", "Transitions"),
     ("enhance", "Enhance"),
     ("history", "History"),
 ];
@@ -26,6 +28,8 @@ fn tool_icon(tool: &str) -> Element {
         "elements" => rsx! { Image { size: 18, stroke_width: 2 } },
         "text" => rsx! { lucide_dioxus::Type { size: 18, stroke_width: 2 } },
         "canvas" => rsx! { Scan { size: 18, stroke_width: 2 } },
+        "filters" => rsx! { lucide_dioxus::Palette { size: 18, stroke_width: 2 } },
+        "transitions" => rsx! { lucide_dioxus::ArrowRightLeft { size: 18, stroke_width: 2 } },
         "enhance" => rsx! { SlidersHorizontal { size: 18, stroke_width: 2 } },
         "history" => rsx! { Clock3 { size: 18, stroke_width: 2 } },
         _ => rsx! { Clapperboard { size: 18, stroke_width: 2 } },
@@ -114,6 +118,7 @@ pub(super) fn EditorToolsPanel(
         .map(|(_, label)| *label)
         .unwrap_or("Media");
     let history = history_state();
+    let project_key=session.read().as_ref().map(|active|format!("{}-{}",active.output_path,active.native_session_id().unwrap_or_default())).unwrap_or_default();
     let transcript = session
         .read()
         .as_ref()
@@ -196,8 +201,13 @@ pub(super) fn EditorToolsPanel(
                     }
                 } else if active_tool() == "enhance" {
                     editor_video_adjustments::VideoAdjustmentPanel {
-                        session, draft: video_adjustment_draft, busy, error, can_undo, can_redo,
+                        key:"adjustments-{project_key}",
+                        session, draft: video_adjustment_draft, busy, error, can_undo, can_redo, selected_clip,
                     }
+                } else if active_tool() == "filters" {
+                    editor_video_adjustments::FilterPanel {key:"filters-{project_key}",session,selected_clip,busy,error,can_undo,can_redo}
+                } else if active_tool() == "transitions" {
+                    editor_transitions::TransitionPanel {key:"transitions-{project_key}",session,selected_clip,busy,error,can_undo,can_redo,playing,playhead_seconds}
                 } else if active_tool() == "canvas" {
                     if let Some(active) = session.read().as_ref() {
                         {

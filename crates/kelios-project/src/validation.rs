@@ -23,6 +23,11 @@ impl ProjectManifest {
         if !self.video_adjustments.valid() {
             return Err(ProjectValidationError::InvalidVideoAdjustments);
         }
+        if self.clip_video_adjustments.iter().any(|(id,settings)| !settings.valid() || settings.neutral()
+            || !self.tracks.iter().filter(|track|track.kind==TrackKind::Screen).flat_map(|track|&track.clips)
+                .any(|clip|&clip.id==id && self.assets.iter().any(|asset|asset.id==clip.asset_id && matches!(asset.kind,AssetKind::Video|AssetKind::Image) && !asset.is_element))) {
+            return Err(ProjectValidationError::InvalidVideoAdjustments);
+        }
         if self.output_canvas.background_rgb > 0x00ff_ffff
             || self.output_canvas.padding_percent > 20
         {
@@ -245,7 +250,7 @@ impl ProjectManifest {
                         })
                         .flatten();
                     if next_clip.is_none()
-                        || transition.duration_ticks < 50_000
+                        || transition.duration_ticks < self.minimum_transition_ticks()
                         || transition.duration_ticks > clip.duration_ticks / 2
                         || transition.duration_ticks
                             > next_clip.map(|next| next.duration_ticks / 2).unwrap_or(0)

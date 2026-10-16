@@ -342,15 +342,17 @@ pub(super) fn EditorPreview(
 ) -> Element {
     let playing = playing;
     let license = pro_ui();
+    let has_transitions=project.tracks.iter().any(|track|track.clips.iter().any(|clip|clip.transition_out.is_some()));
+    let has_filters=!video_adjustments.neutral()||!project.clip_video_adjustments.is_empty();
     let mut native_editor=use_signal(||None::<document::Eval>);
-    use_effect(use_reactive!(|(read_only,)|{
+    use_effect(use_reactive!(|(read_only,has_transitions,has_filters)|{
         let revision=session.read().as_ref().and_then(|s|s.edit_revision.clone());
         let current=*native_editor.peek();
         let current=current.unwrap_or_else(||{
             let current=document::eval(include_str!("../../../../assets/native-editor-preview.js"));
             native_editor.set(Some(current));current
         });
-        let _=current.send(serde_json::json!({"enabled":!read_only,"revision":revision}));
+        let _=current.send(serde_json::json!({"enabled":!read_only&&!has_transitions&&!has_filters,"revision":revision}));
     }));
     use_drop(move||{if let Some(current)=*native_editor.peek(){let _=current.send(serde_json::json!({"stop":true}));}});
     let playhead_seconds = playhead_seconds;
@@ -403,6 +405,7 @@ pub(super) fn EditorPreview(
                         last_frame_ms = js_sys::Date::now();
                         continue;
                     }
+                    if editor_replay_pending(){last_frame_ms=js_sys::Date::now();clock_timeline=playback_playhead();observed_playhead=clock_timeline;continue;}
                     let stage_size = web_sys::window()
                         .and_then(|window| window.document())
                         .and_then(|document| document.get_element_by_id("editor-preview-stage"))
@@ -681,7 +684,7 @@ pub(super) fn EditorPreview(
         if (media.current_time() - desired_source).abs() > 0.08 {
             media.set_current_time(desired_source.max(0.0));
         }
-        if playing() && timeline < *timeline_end && media.paused() && !media.ended() {
+        if playing() && !editor_replay_pending() && timeline < *timeline_end && media.paused() && !media.ended() {
             let _ = media.play();
         }
         let mapped = timeline_metadata.read();
@@ -738,6 +741,7 @@ pub(super) fn EditorPreview(
     };
     let source = path.map(editor_asset_source).unwrap_or_default();
     let visual = preview_clip.map(|clip|clip.visual).unwrap_or_default();
+    let preview_filter_active=preview_clip.is_some()&&(!video_adjustments.neutral()||preview_clip.is_some_and(|clip|project.clip_video_adjustments.get(&clip.id).is_some_and(|settings|!settings.neutral())));
     let mapped = timeline_metadata.read();
     let auto_zoom = project
         .recording_source_time_at(timeline_ticks)
@@ -774,6 +778,9 @@ pub(super) fn EditorPreview(
     let clip_timeline_end = preview_clip.map_or(0.0,|clip|clip.timeline_start_ticks.saturating_add(clip.duration_ticks) as f64 / ticks_per_second);
     let clip_source_start = preview_clip.map_or(0.0,|clip|clip.source_start_ticks as f64 / ticks_per_second);
     let project_duration = project.duration_seconds();
+    let replay_video_id=visual_clips.iter().find(|clip|clip.timeline_start_ticks==0&&project.assets.iter().any(|asset|asset.id==clip.asset_id&&asset.kind==AssetKind::Video)).map(|clip|clip.id.clone()).unwrap_or_default();
+    let replay_image_id=visual_clips.iter().find(|clip|clip.timeline_start_ticks==0&&project.assets.iter().any(|asset|asset.id==clip.asset_id&&asset.kind==AssetKind::Image)).map(|clip|clip.id.clone()).unwrap_or_default();
+    let preview_owner=session.read().as_ref().map(|active|format!("{}:{}",active.output_path,active.native_session_id().unwrap_or_default())).unwrap_or_else(||project.project_id.clone());
     let next_video_preview = next_visual_clip.and_then(|next_clip| {
         let next_asset = project
             .assets
@@ -1067,6 +1074,11 @@ pub(super) fn EditorPreview(
         section {
             id: "editor-video-preview",
             "data-project-duration": "{project_duration}",
+            "data-project-owner":"{preview_owner}",
+            "data-replay-video-id":"{replay_video_id}",
+            "data-replay-image-id":"{replay_image_id}",
+            "data-effect-time":"{timeline_seconds}",
+            "data-effect-playing":playing().to_string(),
             class: if preview_fullscreen() { "editor-preview fullscreen" } else { "editor-preview" },
             style: "--editor-preview-aspect: {canvas_aspect};",
             tabindex: "-1",
@@ -1088,7 +1100,7 @@ pub(super) fn EditorPreview(
                     "data-canvas-padding": "{canvas_padding}",
                     div {
                         id: "editor-preview-content",
-                        class: "editor-preview-content",
+                        class: if preview_filter_active {"editor-preview-content editor-filter-preview-requested"}else{"editor-preview-content"},
                         style:if background_only {format!("background-color:{canvas_color};")}else{String::new()},
                 if visual_clips.last().is_some_and(|clip|clip.timeline_start_ticks.saturating_add(clip.duration_ticks) < project.duration_ticks) {
                     div { id:"editor-preview-audio-tail", class:"editor-preview-audio-tail",
@@ -1104,6 +1116,7 @@ pub(super) fn EditorPreview(
                         src: "{source}",
                         style: "{media_style}",
                         alt: "Selected visual clip",
+                        "data-clip-id":preview_clip.map(|clip|clip.id.clone()).unwrap_or_default(),
                         onload: move |_| position_editor_camera_overlay(),
                     }
                 } else if preview_clip.is_some() {
@@ -1282,7 +1295,7 @@ pub(super) fn EditorPreview(
                                             camera_source_start + (timeline - camera_timeline_start)
                                                 * camera_source_duration / (camera_timeline_end - camera_timeline_start).max(0.000_001),
                                         );
-                                        if playing() {
+                                        if playing()&&!editor_replay_pending() {
                                             let _ = camera.play();
                                         }
                                         position_editor_camera_overlay();
@@ -1307,7 +1320,8 @@ pub(super) fn EditorPreview(
                             visual_style: annotation_style.clone()
                         }
                     }
-                    editor_video_adjustments::VideoAdjustmentPreview { adjustments: video_adjustments, error }
+                    editor_video_adjustments::VideoAdjustmentPreview { adjustments: video_adjustments, clip_filters:project.clip_video_adjustments.clone(), error }
+                    editor_transitions::TransitionPreview {project:project.clone(),asset_paths:asset_paths.clone(),error}
                     if project.pointer_overlay {
                         div { class: "editor-pointer-layer", aria_hidden: "true",
                             img {

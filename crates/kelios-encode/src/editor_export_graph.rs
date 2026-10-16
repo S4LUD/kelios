@@ -134,9 +134,21 @@ pub(super) fn build_export_graph(
         graph.push(format!(
             "color=c=black:s={width}x{height}:r={fps:.6}:d={duration:.6}[{base}]"
         ));
+        let clip_settings=project.clip_video_adjustments.get(&clip.id).copied().unwrap_or_default();
+        let clip_filters=super::editor_video_adjustments::adjustment_filters_named(clip_settings,generated_assets,&format!("clip-adjustments-{sequence}"))?;
         let mut processed_source = format!(
-            "{source}trim=start={start:.6}:duration={source_duration:.6},setpts=(PTS-STARTPTS)*{time_scale:.9},fps={fps:.6}{video_adjustments},"
+            "{source}trim=start={start:.6}:duration={source_duration:.6},setpts=(PTS-STARTPTS)*{time_scale:.9},fps={fps:.6}{clip_filters},"
         );
+        if clip_settings.grain!=0 || clip_settings.vignette!=0 {
+            let raw=format!("clipadjusted{sequence}");
+            graph.push(format!("{}[{raw}]",processed_source.trim_end_matches(',')));
+            let source_path=assets.get(&clip.asset_id).context("video source is unavailable")?;
+            let size=probe_media(source_path).ok().and_then(|probe|Some((probe.width?,probe.height?))).unwrap_or(source_size);
+            let label=super::editor_video_adjustments::append_spatial_filters(clip_settings,size,fps,sequence*2,generated_assets,&mut inputs,&mut graph,raw)?;
+            processed_source=format!("[{label}]");
+        }
+        processed_source.push_str(video_adjustments.trim_start_matches(','));
+        if !video_adjustments.is_empty(){processed_source.push(',');}
         if project.video_adjustments.grain != 0 || project.video_adjustments.vignette != 0 {
             let raw_label = format!("adjustedsource{sequence}");
             graph.push(format!(
@@ -154,7 +166,7 @@ pub(super) fn build_export_graph(
                 project.video_adjustments,
                 dimensions,
                 fps,
-                sequence,
+                sequence*2+1,
                 generated_assets,
                 &mut inputs,
                 &mut graph,
@@ -448,7 +460,7 @@ fn append_screen_transitions(screen:&kelios_project::ProjectTrack,timebase:f64,f
             .map_or(0.0,|transition|transition_overlap(transition.duration_ticks,timebase,fps).0);
         let after=clip.transition_out.map_or(0.0,|transition|transition_overlap(transition.duration_ticks,timebase,fps).1);
         let label=format!("transitionclip{index}");
-        graph.push(format!("{}format=yuv444p,tpad=start_mode=clone:start_duration={before:.9}:stop_mode=clone:stop_duration={after:.9},settb=AVTB,setpts=PTS-STARTPTS[{label}]",videos[index]));
+        graph.push(format!("{}format=gbrp,tpad=start_mode=clone:start_duration={before:.9}:stop_mode=clone:stop_duration={after:.9},settb=AVTB,setpts=PTS-STARTPTS[{label}]",videos[index]));
         prepared.push(label);
     }
     let mut current=prepared[0].clone();
@@ -460,12 +472,8 @@ fn append_screen_transitions(screen:&kelios_project::ProjectTrack,timebase:f64,f
             // drift for odd-frame and sub-frame transition requests.
             let (before,after)=transition_overlap(transition.duration_ticks,timebase,fps);
             let duration=before+after;
-            let kind=match transition.kind {
-                kelios_project::TransitionKind::Fade=>"fade",
-                kelios_project::TransitionKind::DipToBlack=>"fadeblack",
-                kelios_project::TransitionKind::SlideLeft=>"slideleft",
-            };
-            graph.push(format!("[{current}][{}]xfade=transition={kind}:duration={duration:.9}:offset={:.9}[{next}]",prepared[index],boundary-before));
+            let expression=super::editor_transition_effects::expression(transition.kind);
+            graph.push(format!("[{current}][{}]xfade=transition=custom:expr='{expression}':duration={duration:.9}:offset={:.9}[{next}]",prepared[index],boundary-before));
         } else {
             graph.push(format!("[{current}][{}]concat=n=2:v=1:a=0[{next}]",prepared[index]));
         }

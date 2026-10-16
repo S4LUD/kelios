@@ -29,7 +29,13 @@ function place(menu, entry) {
   const width = Math.min(entry.fieldWidth ? anchor.width : entry.width, innerWidth - edge * 2);
   const above = anchor.top - gap - edge;
   const below = innerHeight - anchor.bottom - gap - edge;
-  const upwards = above >= 72 || above >= below;
+  // Prefer below when the full menu fits; otherwise use the roomier side.
+  // A fixed minimum above used to trap top-of-panel menus in tiny scrollboxes.
+  menu.style.width = `${width}px`;
+  menu.style.maxHeight = `${entry.maxHeight}px`;
+  if (!menu.matches(':popover-open')) menu.showPopover();
+  const desired = Math.min(entry.maxHeight, menu.scrollHeight || entry.maxHeight);
+  const upwards = below < desired && above > below;
   const available = Math.max(0, upwards ? above : below);
   menu.style.width = `${width}px`;
   menu.style.maxWidth = `${width}px`;

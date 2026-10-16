@@ -27,6 +27,12 @@ const checks = [
   'test-generated-voice-cleanup.mjs',
   'test-export-branding.mjs',
   'test-track-density.mjs',
+  'test-video-effect-scopes.mjs',
+  'test-transition-preview.mjs',
+  'test-transition-effects.mjs',
+  'test-preview-replay.mjs',
+  'test-dropdown-placement.mjs',
+  'test-filter-samples.mjs',
 ];
 const git = args => {
   const result = spawnSync('git', args, {cwd:root, encoding:'utf8', timeout:10000});

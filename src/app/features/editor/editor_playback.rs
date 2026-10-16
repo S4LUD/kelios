@@ -161,6 +161,10 @@ pub(super) fn apply_editor_auto_zoom(
         return;
     };
     let style = element.style();
+    if let Some(content)=web_sys::window().and_then(|window|window.document()).and_then(|document|document.get_element_by_id("editor-preview-content")).and_then(|element|element.dyn_into::<web_sys::HtmlElement>().ok()) {
+        let _=content.style().set_property("--transition-zoom",&zoom.scale.to_string());
+        let _=content.style().set_property("--transition-focus",&format!("{}% {}%",zoom.focus_x*100.0,zoom.focus_y*100.0));
+    }
     let _ = style.set_property(
         "transform-origin",
         &format!("{:.3}% {:.3}%", zoom.focus_x * 100.0, zoom.focus_y * 100.0),
@@ -570,7 +574,7 @@ pub(super) fn freeze_editor_preview_frame() {
 }
 
 pub(super) fn release_editor_preview_frame(media: &web_sys::HtmlMediaElement) {
-    if media
+    if editor_replay_pending() || media.seeking() || media.ended() || media
         .get_attribute("class")
         .is_some_and(|classes| classes.contains("editor-preview-media-buffered"))
         || media.ready_state() < 2
@@ -596,6 +600,71 @@ pub(super) fn release_editor_preview_frame(media: &web_sys::HtmlMediaElement) {
         let _ = canvas.remove_attribute("style");
     } else {
         let _ = canvas.set_attribute("data-release-frames", &(remaining - 1).to_string());
+    }
+}
+
+pub(super) fn editor_replay_pending()->bool {
+    web_sys::window().and_then(|window|window.document()).and_then(|document|document.get_element_by_id("editor-video-preview"))
+        .is_some_and(|root|root.has_attribute("data-replay-pending"))
+}
+
+#[derive(Clone,Copy)]
+pub(super) struct EditorPlaybackFeedback {pub error:Signal<String>}
+
+fn preview_replay_requested(duration:f64,timeline:f64,playhead:f64)->bool {
+    duration.is_finite()&&duration>0.0&&(timeline>=duration-0.001||playhead>=duration-0.001)
+}
+
+fn replay_frame_ready(expected_clip:&str,actual_clip:&str,ready_state:u16,seeking:bool,ended:bool,current:f64,source_start:f64)->bool {
+    expected_clip==actual_clip && ready_state>=2 && !seeking && !ended && current.is_finite() && (current-source_start).abs()<=0.08
+}
+
+fn restart_editor_preview(mut playing:Signal<bool>,mut playhead:Signal<f64>) {
+    let feedback=try_consume_context::<EditorPlaybackFeedback>();
+    let Some(root)=web_sys::window().and_then(|window|window.document()).and_then(|document|document.get_element_by_id("editor-video-preview"))else{return;};
+    // Capture before changing the playhead/source or requesting an ended media
+    // element to play (which can implicitly rewind it outside retained trims).
+    freeze_editor_preview_frame();
+    let generation=root.get_attribute("data-replay-generation").and_then(|value|value.parse::<u64>().ok()).unwrap_or(0).wrapping_add(1).to_string();
+    let _=root.set_attribute("data-replay-generation",&generation);
+    let _=root.set_attribute("data-replay-pending",&generation);
+    let owner=root.get_attribute("data-project-owner");
+    let expected=root.get_attribute("data-replay-video-id").unwrap_or_default();
+    let expected_image=root.get_attribute("data-replay-image-id").unwrap_or_default();
+    if let Some(media)=editor_preview_media(){let _=media.pause();}
+    if let Some(media)=editor_preview_next_media(){let _=media.pause();}
+    playhead.set(0.0);playing.set(true);
+    seek_editor_media_to_timeline(0.0,false);
+    dioxus::dioxus_core::Runtime::current().in_scope(playing.origin_scope(),||{spawn(async move {
+        let started=js_sys::Date::now();let mut ready_frames=0;
+        loop {
+            next_animation_frame().await;
+            if !root.is_connected()||root.get_attribute("data-replay-pending").as_deref()!=Some(generation.as_str()){return;}
+            if root.get_attribute("data-project-owner")!=owner || root.get_attribute("data-replay-video-id").unwrap_or_default()!=expected || root.get_attribute("data-replay-image-id").unwrap_or_default()!=expected_image || !playing() || playhead().abs()>0.001 {
+                let _=root.remove_attribute("data-replay-pending");clear_editor_preview_freeze();return;
+            }
+            let media=editor_preview_media();
+            let ready=if !expected_image.is_empty(){web_sys::window().and_then(|window|window.document()).and_then(|document|document.query_selector("#editor-preview-content > img.editor-preview-media").ok().flatten()).and_then(|image|image.dyn_into::<web_sys::HtmlImageElement>().ok()).is_some_and(|image|image.get_attribute("data-clip-id").as_deref()==Some(expected_image.as_str())&&image.complete()&&image.natural_width()>0)}
+                else if expected.is_empty(){true}else{media.as_ref().is_some_and(|media|replay_frame_ready(&expected,&media.get_attribute("data-clip-id").unwrap_or_default(),media.ready_state(),media.seeking(),media.ended(),media.current_time(),editor_media_number(media,"data-source-start")))};
+            ready_frames=if ready{ready_frames+1}else{0};
+            if ready_frames>=2 {
+                let _=root.remove_attribute("data-replay-pending");
+                seek_editor_media_to_timeline(0.0,true);
+                if let Some(media)=media {if !expected.is_empty(){let _=media.play();}}
+                if expected.is_empty(){clear_editor_preview_freeze();}
+                return;
+            }
+            if js_sys::Date::now()-started>10_000.0 {
+                let _=root.remove_attribute("data-replay-pending");playing.set(false);clear_editor_preview_freeze();
+                if let Some(mut feedback)=feedback{feedback.error.set("Could not prepare the first preview frame. Check that the source is available and try Play again.".into());}return;
+            }
+        }
+    });});
+}
+
+fn clear_editor_preview_freeze(){
+    if let Some(canvas)=web_sys::window().and_then(|window|window.document()).and_then(|document|document.get_element_by_id("editor-preview-freeze-frame")){
+        canvas.set_class_name("editor-preview-freeze-frame");let _=canvas.remove_attribute("style");
     }
 }
 
@@ -839,15 +908,15 @@ fn editor_media_rate(media: &web_sys::HtmlMediaElement) -> f64 {
 }
 
 pub(super) fn seek_editor_media_to_timeline(timeline_seconds: f64, playing: bool) {
+    let playing=playing&&!editor_replay_pending();
     sync_editor_audio_tail(timeline_seconds);
     if let Some(media) = editor_preview_media() {
         let timeline_start = editor_media_number(&media, "data-timeline-start");
         let timeline_end = editor_media_number(&media, "data-timeline-end");
         if timeline_seconds >= timeline_start && timeline_seconds <= timeline_end {
             let source_start = editor_media_number(&media, "data-source-start");
-            media.set_current_time(
-                source_start + (timeline_seconds - timeline_start) * editor_media_rate(&media),
-            );
+            let target=source_start+(timeline_seconds-timeline_start)*editor_media_rate(&media);
+            if (media.current_time()-target).abs()>0.001 {media.set_current_time(target);}
             media.set_playback_rate(editor_media_rate(&media));
         }
     }
@@ -992,7 +1061,27 @@ fn should_seek_preview_audio(
 
 #[cfg(test)]
 mod audio_scheduling_tests {
-    use super::should_seek_preview_audio;
+    use super::{should_seek_preview_audio,preview_replay_requested,replay_frame_ready};
+
+    #[test]
+    fn replay_uses_the_end_positioned_playhead_when_decoder_clock_stops_short() {
+        assert!(preview_replay_requested(6.480,6.400,6.480));
+        assert!(preview_replay_requested(6.480,6.480,6.400));
+        assert!(!preview_replay_requested(6.480,3.0,3.0));
+        assert!(!preview_replay_requested(0.0,0.0,0.0));
+        assert!(!preview_replay_requested(f64::NAN,6.0,6.0));
+    }
+
+    #[test]
+    fn replay_requires_the_correct_decoded_clip_at_its_retained_start() {
+        assert!(replay_frame_ready("first","first",2,false,false,12.3,12.3));
+        assert!(!replay_frame_ready("first","last",4,false,false,12.3,12.3));
+        assert!(!replay_frame_ready("first","first",1,false,false,12.3,12.3));
+        assert!(!replay_frame_ready("first","first",4,true,false,12.3,12.3));
+        assert!(!replay_frame_ready("first","first",4,false,true,12.3,12.3));
+        assert!(!replay_frame_ready("first","first",4,false,false,0.0,12.3));
+        assert!(!replay_frame_ready("first","first",4,false,false,f64::NAN,12.3));
+    }
 
     #[test]
     fn entering_a_later_clip_aligns_to_the_live_clock() {
@@ -1024,8 +1113,9 @@ mod audio_scheduling_tests {
 pub(super) fn toggle_editor_preview(mut playing: Signal<bool>, mut playhead_seconds: Signal<f64>) {
     if playing() {
         let media = editor_preview_media();
-        let timeline_seconds =
-            editor_playback_timeline_seconds().unwrap_or_else(&*playhead_seconds);
+        let timeline_seconds = if editor_replay_pending(){playhead_seconds()}else{
+            editor_playback_timeline_seconds().unwrap_or_else(&*playhead_seconds)};
+        if let Some(root)=web_sys::window().and_then(|window|window.document()).and_then(|document|document.get_element_by_id("editor-video-preview")){let _=root.remove_attribute("data-replay-pending");}
         playhead_seconds.set(timeline_seconds);
         playing.set(false);
         if let Some(media) = media {
@@ -1067,19 +1157,13 @@ pub(super) fn toggle_editor_preview(mut playing: Signal<bool>, mut playhead_seco
         sync_editor_preview_audio(target, true, true);
         return;
     };
-    playing.set(true);
     let timeline_seconds = editor_playback_timeline_seconds().unwrap_or(playhead_seconds());
     let project_duration = editor_media_number(&media, "data-project-duration");
-    if project_duration > 0.0 && timeline_seconds >= project_duration - 0.001 {
-        playhead_seconds.set(0.0);
-        seek_editor_media_to_timeline(0.0, true);
-        // A seek from an ended element completes asynchronously in WebView2.
-        // The active slot's `seeked` handler starts it once the frame is ready.
-        if !media.ended() {
-            let _ = media.play();
-        }
+    if preview_replay_requested(project_duration,timeline_seconds,playhead_seconds()) {
+        restart_editor_preview(playing,playhead_seconds);
         return;
     }
+    playing.set(true);
     sync_editor_preview_audio(timeline_seconds, true, true);
     if let Some(camera) = editor_preview_camera() {
         let _ = camera.set_attribute("data-playback-enabled", "true");
@@ -1127,6 +1211,7 @@ pub(super) fn sync_editor_playhead_position() -> Option<f64> {
 pub(super) fn sync_editor_playback_readouts(timeline_seconds: f64, duration_seconds: f64) {
     let Some(document) = web_sys::window().and_then(|window| window.document()) else { return; };
     let current = if timeline_seconds.is_finite() { timeline_seconds.clamp(0.0, duration_seconds.max(0.0)) } else { 0.0 };
+    if let Some(preview)=document.get_element_by_id("editor-video-preview"){let _=preview.set_attribute("data-effect-time",&current.to_string());}
     if let Some(timeline)=document.get_element_by_id("editor-timeline")
         .and_then(|element|element.dyn_into::<web_sys::HtmlElement>().ok()) {
         let position=if duration_seconds>0.0 {(current*100.0/duration_seconds).clamp(0.0,100.0)}else{0.0};

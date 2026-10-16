@@ -1,0 +1,46 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const source=readFileSync(new URL('../assets/editor-transitions.js',import.meta.url),'utf8');
+const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
+function fixture(){
+  const frames=new Map(),messages=[],videos=[],effects=[];let next=0,resolve,disposed=0;
+  const ctx=()=>({globalAlpha:1,draws:[],fillRect(){this.draws=[];},drawImage(image,...args){this.draws.push({image,args,alpha:this.globalAlpha});}});
+  const makeCanvas=()=>({width:0,height:0,isConnected:true,style:{},context:ctx(),getContext(){return this.context;}});
+  const canvas=makeCanvas(),status={style:{}},root={dataset:{effectTime:'0',effectPlaying:'false'},closest:()=>null};
+  const content={getBoundingClientRect:()=>({width:160,height:90})};
+  const document={hidden:false,getElementById:id=>({'editor-preview-transition':canvas,'editor-transition-status':status,'editor-video-preview':root,'editor-preview-content':content}[id]),
+    createElement:tag=>{if(tag==='canvas')return makeCanvas();
+      const video={dataset:{},readyState:2,videoWidth:160,videoHeight:90,currentTime:0,paused:true,seeking:false,load(){},pause(){this.paused=true;},play(){this.paused=false;return Promise.resolve();},removeAttribute(name){delete this[name];},addEventListener(){}};
+      videos.push(video);return video;}};
+  const task=new AsyncFunction('document','dioxus','requestAnimationFrame','cancelAnimationFrame','devicePixelRatio','createTransitionRenderer',source)(document,
+    {send:value=>messages.push(value),recv:()=>new Promise(r=>{resolve=r;})},cb=>{frames.set(++next,cb);return next;},id=>frames.delete(id),1,
+    ()=>({render:(a,b,kind,progress,w,h)=>{effects.push({kind,progress,w,h});return makeCanvas();},dispose:()=>disposed++}));
+  return {canvas,status,root,document,videos,messages,effects,task,get disposed(){return disposed;},
+    async send(value){resolve(value);await Promise.resolve();await Promise.resolve();},
+    frame(){const [id,cb]=frames.entries().next().value;frames.delete(id);cb();}};
+}
+const visual={scale_milli:1000,position_x_milli:0,position_y_milli:0,opacity_milli:1000,crop_left:0,crop_top:0,crop_right:0,crop_bottom:0};
+const from={id:'a',src:'a.mp4',start:0,duration:1,source_start:2,source_duration:2,visual};
+const to={id:'b',src:'b.mp4',start:1,duration:1,source_start:4,source_duration:1,visual};
+const kinds=['fade','dip_to_black','white_flash','blur','gauss','slide_left','move_right','move_up','move_down','erase','swipe_left','swipe_right','swipe_up','swipe_down','zoom_in','zoom_out','swirl_in','swirl_out'];
+for(const kind of kinds){
+  const f=fixture();await f.send({fps:10,cuts:[{id:'cut',kind,at:1,before:.2,after:.2,from,to}]});
+  f.frame();assert.equal(f.videos.length,2,'Preload a bounded pair, not every recording');assert.equal(f.canvas.style.display,'none');
+  f.root.dataset.effectTime='1';f.frame();
+  assert.equal(f.canvas.style.display,'block');assert.equal(f.status.style.display,'none');
+  assert.equal(f.videos[0].currentTime,3.8,'Outgoing holds its last retained retimed frame');
+  assert.equal(f.videos[1].currentTime,4,'Incoming starts at its retained source trim');
+  const draws=f.canvas.context.draws;
+  if(kind==='fade'){assert.equal(draws[0].alpha,1);assert(Math.abs(draws[1].alpha-.5)<1e-9);}
+  if(kind==='dip_to_black'){assert(draws[0].alpha<1e-9,'Dip reaches black at the cut');}
+  if(kind==='slide_left'){assert(Math.abs(draws[0].args[0]+80)<1e-9);assert(Math.abs(draws[1].args[0]-80)<1e-9);}
+  if(!['fade','dip_to_black','slide_left'].includes(kind)){assert.equal(f.effects[0].kind,kind);assert(Math.abs(f.effects[0].progress-.5)<1e-9);}
+  f.videos[0].readyState=1;f.frame();assert.equal(f.status.style.display,'block','Decoder buffering must be visible');
+  f.videos[0].readyState=2;f.document.hidden=true;f.frame();assert.equal(f.canvas.style.display,'none');
+  f.document.hidden=false;f.root.dataset.effectTime='1.5';f.frame();assert.equal(f.canvas.style.display,'none');
+  assert(f.videos.every(video=>video.paused&&!video.src),'Leaving a transition must release its decoder pair');
+  await f.send({stop:true});await f.task;
+  assert.equal(f.messages.length,0);
+  assert.equal(f.disposed,['fade','dip_to_black','slide_left'].includes(kind)?0:1);
+}
+console.log('PASS: all transition draw modes, centered timing, retimed trim holds, bounded preloading, loading state, hidden workspace and teardown. Actual desktop pixels remain manual QA.');

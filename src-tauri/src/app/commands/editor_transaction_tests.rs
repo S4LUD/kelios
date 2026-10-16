@@ -3,6 +3,33 @@ mod editor_transaction_tests {
     use super::*;
 
     #[test]
+    fn scoped_transitions_compile_transactionally_and_restore_history_snapshots() {
+        let fixture=Fixture::new();
+        let operation=EditOperation::SetTransitions {
+            scope:kelios_project::TransitionEditScope::AllCuts {track_id:"track-screen".into()},
+            transition:Some(kelios_project::ClipTransition {kind:kelios_project::TransitionKind::Fade,duration_ticks:300_000}),
+        };
+        let rejected=compile_editor_steps(&fixture.original,&[EditorBatchStep::Edit {operation:operation.clone()}],
+            &uuid::Uuid::new_v4().to_string(),"generated",|_|unreachable!(),&AtomicBool::new(false));
+        assert!(rejected.is_err());
+        assert_eq!(fixture.read(),fixture.original,"An invalid boundary must not mutate the saved project");
+        let mut before=fixture.original.clone();
+        before.apply_edit(EditOperation::Split {clip_id:"clip-screen".into(),timeline_ticks:5_000_000}).unwrap();
+        let (compiled,assets)=compile_editor_steps(&before,&[EditorBatchStep::Edit {operation:operation.clone()}],
+            &uuid::Uuid::new_v4().to_string(),"generated",|_|unreachable!(),&AtomicBool::new(false)).unwrap();
+        assert!(assets.is_empty());
+        let mut candidate=before.clone();
+        candidate.apply_edit(operation).unwrap();
+        assert_eq!(compiled,candidate);
+        let mut history=EditorHistory::default();
+        history.push_undo(EditorHistoryEntry {project:before.clone(),label:"Changed transitions at all cuts".into()});
+        let undone=history.restore_steps(candidate.clone(),true,1).unwrap();
+        assert_eq!(undone,before);
+        assert_eq!(history.restore_steps(undone,false,1).unwrap(),candidate);
+        assert_eq!(std::fs::read(fixture.store.assets.join("screen.mp4")).unwrap(),b"immutable source data");
+    }
+
+    #[test]
     fn duplicate_main_video_compiles_commits_and_restores_in_one_history_step() {
         let fixture=Fixture::new();
         let id=uuid::Uuid::new_v4().to_string();

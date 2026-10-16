@@ -13,8 +13,10 @@ use serde::{Deserialize, Serialize};
 
 mod export_branding;
 pub use export_branding::{EXPORT_WATERMARK_SVG, export_watermark_layout};
+mod video_effect_scopes;
+pub use video_effect_scopes::{VideoFilterScope, ResolvedVideoFilterScope, TransitionEditScope, VideoCut};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 19;
+pub const CURRENT_SCHEMA_VERSION: u32 = 21;
 pub const MIN_CURSOR_SIZE_PERCENT: u16 = 50;
 pub const MAX_CURSOR_SIZE_PERCENT: u16 = 200;
 pub const fn default_cursor_size_percent() -> u16 {
@@ -112,6 +114,8 @@ pub struct ProjectManifest {
     pub output_canvas: OutputCanvas,
     #[serde(default)]
     pub video_adjustments: VideoAdjustments,
+    #[serde(default,skip_serializing_if="std::collections::HashMap::is_empty")]
+    pub clip_video_adjustments: std::collections::HashMap<String, VideoAdjustments>,
     /// Privacy-safe pointer activity captured alongside the untouched source.
     /// Coordinates are normalized to the recorded surface (0..=10_000).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -548,6 +552,31 @@ pub enum TransitionKind {
     Fade,
     DipToBlack,
     SlideLeft,
+    WhiteFlash,
+    Blur,
+    Gauss,
+    MoveRight,
+    MoveUp,
+    MoveDown,
+    Erase,
+    SwipeLeft,
+    SwipeRight,
+    SwipeUp,
+    SwipeDown,
+    ZoomIn,
+    ZoomOut,
+    SwirlIn,
+    SwirlOut,
+}
+
+impl TransitionKind {
+    pub const ALL:[Self;18]=[Self::Fade,Self::DipToBlack,Self::WhiteFlash,Self::Blur,Self::Gauss,Self::SlideLeft,Self::MoveRight,Self::MoveUp,Self::MoveDown,Self::Erase,Self::SwipeLeft,Self::SwipeRight,Self::SwipeUp,Self::SwipeDown,Self::ZoomIn,Self::ZoomOut,Self::SwirlIn,Self::SwirlOut];
+    pub fn key(self)->&'static str {match self {
+        Self::Fade=>"fade",Self::DipToBlack=>"dip_to_black",Self::SlideLeft=>"slide_left",Self::WhiteFlash=>"white_flash",Self::Blur=>"blur",Self::Gauss=>"gauss",Self::MoveRight=>"move_right",Self::MoveUp=>"move_up",Self::MoveDown=>"move_down",Self::Erase=>"erase",Self::SwipeLeft=>"swipe_left",Self::SwipeRight=>"swipe_right",Self::SwipeUp=>"swipe_up",Self::SwipeDown=>"swipe_down",Self::ZoomIn=>"zoom_in",Self::ZoomOut=>"zoom_out",Self::SwirlIn=>"swirl_in",Self::SwirlOut=>"swirl_out"}}
+    pub fn label(self)->&'static str {match self {
+        Self::Fade=>"Overlap",Self::DipToBlack=>"Black Flash",Self::SlideLeft=>"Move Left",Self::WhiteFlash=>"White Flash",Self::Blur=>"Blur",Self::Gauss=>"Gauss",Self::MoveRight=>"Move Right",Self::MoveUp=>"Move Up",Self::MoveDown=>"Move Down",Self::Erase=>"Erase",Self::SwipeLeft=>"Swipe Left",Self::SwipeRight=>"Swipe Right",Self::SwipeUp=>"Swipe Up",Self::SwipeDown=>"Swipe Down",Self::ZoomIn=>"Zoom In",Self::ZoomOut=>"Zoom Out",Self::SwirlIn=>"Swirl In",Self::SwirlOut=>"Swirl Out"}}
+    pub fn description(self)->&'static str {match self {
+        Self::Fade=>"Blend the clips together",Self::DipToBlack=>"Pass through black",Self::WhiteFlash=>"Pass through white",Self::Blur=>"Blend with horizontal motion blur",Self::Gauss=>"Blend with a soft Gaussian blur",Self::SlideLeft|Self::MoveRight|Self::MoveUp|Self::MoveDown=>"Push both clips in this direction",Self::Erase=>"Reveal outward from the center",Self::SwipeLeft|Self::SwipeRight|Self::SwipeUp|Self::SwipeDown=>"Wipe across the outgoing clip",Self::ZoomIn=>"Blend while zooming in",Self::ZoomOut=>"Blend while zooming out",Self::SwirlIn=>"Twist inward into the next clip",Self::SwirlOut=>"Twist outward into the next clip"}}
 }
 
 impl Default for VisualAdjustment {
@@ -603,6 +632,10 @@ pub enum SelectionTransform { Move, TrimStart, TrimEnd }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EditOperation {
+    SetScopedVideoAdjustment { scope: VideoFilterScope, property: VideoAdjustmentProperty, value: i16 },
+    SetScopedVideoAdjustments { scope: VideoFilterScope, settings: VideoAdjustments },
+    ResetScopedVideoAdjustments { scope: VideoFilterScope },
+    SetTransitions { scope: TransitionEditScope, transition: Option<ClipTransition> },
     TransformSelection { ids: Vec<String>, mode: SelectionTransform, delta_ticks: i64 },
     SetZoomOverride { zoom: ZoomOverride },
     RemoveZoomOverride { id: String },
@@ -791,6 +824,7 @@ impl ProjectManifest {
             caption_style: CaptionStyle::default(),
             output_canvas: OutputCanvas::default(),
             video_adjustments: VideoAdjustments::default(),
+            clip_video_adjustments: Default::default(),
             interactions: Vec::new(),
             auto_zoom: None,
             zoom_overrides: Vec::new(),

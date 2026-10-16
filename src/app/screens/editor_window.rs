@@ -219,8 +219,21 @@ pub(super) fn EditorWindow(
     let mut tools_panel_open = use_signal(|| false);
     let active_tool = use_signal(String::new);
     let video_adjustment_draft = use_signal(|| None::<kelios_project::VideoAdjustments>);
+    let mut scoped_adjustment_draft=use_signal(||None::<editor_video_adjustments::ScopedAdjustmentDraft>);
+    use_context_provider(||editor_video_adjustments::ScopedAdjustmentPreview {draft:scoped_adjustment_draft});
+    use_context_provider(||editor_playback::EditorPlaybackFeedback {error});
     let mut ai_panel_open = use_signal(|| false);
     let mut timeline_expanded=use_signal(||false);
+    let open_transition=use_callback(move |clip_id:String| {
+        let transition=if timeline_expanded(){editor_playback::capture_editor_layout_transition("#editor-timeline")}else{None};
+        selected_clip.set(clip_id);let mut tool=active_tool;tool.set("transitions".into());
+        tools_panel_open.set(true);ai_panel_open.set(false);timeline_expanded.set(false);
+        editor_playback::animate_editor_layout_transition(transition);
+        spawn(async move {next_animation_frame().await;next_animation_frame().await;
+            if let Some(title)=web_sys::window().and_then(|window|window.document()).and_then(|document|document.get_element_by_id("editor-transition-title")).and_then(|element|element.dyn_into::<web_sys::HtmlElement>().ok()) {let _=title.focus();title.scroll_into_view_with_bool(true);}
+        });
+    });
+    use_context_provider(||editor_transitions::TransitionActions {open:open_transition});
     use_effect(move || {if timeline_expanded(){element_settings_open.set(false);}});
     let mut ai_comparison=use_signal(||None::<EditorSessionInfo>);
     let ai_comparison_time=use_signal(||0.0);
@@ -284,6 +297,7 @@ pub(super) fn EditorWindow(
                             timeline_expanded.set(false);
                             let mut draft = video_adjustment_draft;
                             draft.set(None);
+                            scoped_adjustment_draft.set(None);
                         }
                         let selected_exists = next.project.tracks.iter().any(|track| {
                             track
@@ -386,7 +400,9 @@ pub(super) fn EditorWindow(
                                 video_adjustments: ai_comparison.read().as_ref().map_or_else(||video_adjustment_draft().unwrap_or(active.project.video_adjustments),|c|c.project.video_adjustments),
                                 error,
                                 session: preview_session,
-                                project: ai_comparison.read().as_ref().map_or_else(||active.project.clone(),|c|c.project.clone()),
+                                project: ai_comparison.read().as_ref().map_or_else(||{
+                                    let mut project=active.project.clone();if let Some(draft)=scoped_adjustment_draft(){let _=project.replace_scoped_video_adjustments(&draft.scope,draft.settings);}project
+                                },|c|c.project.clone()),
                                 selected_clip: if ai_comparison.read().is_some() {String::new()}else{selected_clip()},
                                 asset_paths: ai_comparison.read().as_ref().map_or_else(||active.asset_paths.clone(),|c|c.asset_paths.clone()),
                                 playing: if ai_comparison.read().is_some(){ai_comparison_playing}else{preview_playing},

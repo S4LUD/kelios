@@ -30,6 +30,7 @@ mod editor_annotation_export;
 mod editor_caption_export;
 mod editor_export;
 mod editor_export_graph;
+mod editor_transition_effects;
 mod editor_pointer_export;
 mod editor_video_adjustments;
 /// Windows creation flag that keeps the ffmpeg console window from flashing

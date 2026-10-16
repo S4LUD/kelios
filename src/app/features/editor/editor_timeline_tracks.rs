@@ -45,6 +45,7 @@ pub(super) fn TimelineTracks(
     frame_rate_denominator: u32,
 ) -> Element {
     let mute_busy = use_signal(|| false);
+    let transition_actions=try_consume_context::<editor_transitions::TransitionActions>();
     let mut clip_speed_menu = use_signal(|| None::<ClipSpeedMenu>);
     use_effect(move || {
         let Some(menu)=clip_speed_menu() else {return;};
@@ -599,6 +600,18 @@ pub(super) fn TimelineTracks(
                                 }
                                 }
                             }
+                        }
+                    }
+                    if track.kind==TrackKind::Screen {
+                        for cut in project.video_transition_cuts(&track.id).unwrap_or_default() {
+                            {let applied=track.clips.iter().find(|clip|clip.id==cut.from_clip_id).is_some_and(|clip|clip.transition_out.is_some());
+                            rsx! {button {r#type:"button",class:if applied {"timeline-transition-marker active"}else{"timeline-transition-marker"},title:format!("{} transition at {}",if applied {"Edit"}else{"Add"},fmt_timeline_time(cut.at_ticks as f64/f64::from(ticks_per_second),true)),
+                                aria_label:"Edit video transition",disabled:busy()||transition_actions.is_none(),
+                                style:format!("left:{:.8}%;",cut.at_ticks as f64*100.0/duration.max(1) as f64),
+                                onpointerdown:move |event|{event.stop_propagation();},
+                                onclick:{let id=cut.from_clip_id.clone();move |event|{event.stop_propagation();if let Some(actions)=transition_actions{actions.open.call(id.clone());}}},
+                                if applied {lucide_dioxus::ArrowRightLeft {size:12,stroke_width:2}}else{Plus {size:12,stroke_width:2}}
+                            }}}
                         }
                     }
                 }
