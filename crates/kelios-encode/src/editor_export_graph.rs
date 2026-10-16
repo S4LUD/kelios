@@ -220,6 +220,39 @@ pub(super) fn build_export_graph(
         ));
         video_label = String::from("screenzoomed");
     }
+    // Fork the processed main-video stream before camera, text, captions and
+    // pointer overlays: ambient fill repeats the video, never those overlays.
+    let (canvas_width, canvas_height) = project.output_canvas.dimensions(width, height);
+    let ambient_label = if project.output_canvas.ambient.mode != kelios_project::CanvasBackgroundMode::Color
+        && (canvas_width,canvas_height)!=(width,height) {
+        graph.push(format!("[{video_label}]split=2[canvasforeground][canvasambientinput]"));
+        video_label="canvasforeground".into();
+        let settings=project.output_canvas.ambient;
+        let strength=f64::from(settings.blur_percent)/100.0;
+        let sigma=f64::from(canvas_width.min(canvas_height))*strength*0.012;
+        let blur=if sigma>0.0 {format!(",gblur=sigma={sigma:.6}:steps=2")}else{String::new()};
+        let gain=1.0-f64::from(settings.dim_percent)/100.0;
+        // RGB gblur extends its boundaries; blur never changes scale or crop.
+        graph.push(format!("[canvasambientinput]scale={canvas_width}:{canvas_height}:force_original_aspect_ratio=increase:flags=lanczos,crop={canvas_width}:{canvas_height}{blur},format=rgb24,setsar=1[canvasambientdiffused]"));
+        let glass=if strength>0.0 {
+            // A static, tiny sheen texture avoids evaluating a gradient for
+            // every channel of every export frame. It never includes overlays.
+            let path=generated_assets.join("canvas-glass-sheen.png");
+            let mut image=tiny_skia::Pixmap::new(1,canvas_height).context("glass sheen is too large")?;
+            for (y,pixel) in image.data_mut().chunks_exact_mut(4).enumerate() {
+                let t=(y as f64+0.5)/f64::from(canvas_height);
+                let alpha=(255.0*strength*(0.10*(1.0-t)+0.025*t)).round() as u8;
+                pixel.copy_from_slice(&[alpha,alpha,alpha,alpha]);
+            }
+            image.save_png(&path).context("could not save glass sheen")?;
+            let input=inputs.len();inputs.push(path);
+            graph.push(format!("[{input}:v:0]loop=loop=-1:size=1:start=0,setpts=N/{fps:.9}/TB,scale={canvas_width}:{canvas_height}:flags=neighbor,format=rgba[canvasglasssheen]"));
+            graph.push("[canvasambientdiffused][canvasglasssheen]overlay=0:0:shortest=1:format=rgb[canvasglass]".into());
+            "canvasglass"
+        } else {"canvasambientdiffused"};
+        graph.push(format!("[{glass}]lutrgb=r='val*{gain:.6}':g='val*{gain:.6}':b='val*{gain:.6}'[canvasambient]"));
+        Some("canvasambient")
+    }else{None};
     for (sequence, clip) in project
         .tracks
         .iter()
@@ -425,8 +458,10 @@ pub(super) fn build_export_graph(
         ));
         video_label = String::from("captioned");
     }
-    let (canvas_width, canvas_height) = project.output_canvas.dimensions(width, height);
-    if (canvas_width, canvas_height) != (width, height)
+    if let Some(background)=ambient_label {
+        graph.push(format!("[{background}][{video_label}]overlay=(W-w)/2:(H-h)/2:shortest=1,setsar=1[canvasout]"));
+        video_label="canvasout".into();
+    } else if (canvas_width, canvas_height) != (width, height)
         || project.output_canvas.padding_percent != 0
     {
         graph.push(format!(

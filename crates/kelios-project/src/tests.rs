@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn ambient_canvas_round_trips_migrates_and_rejects_invalid_edits_atomically() {
+    let mut project=ProjectManifest::new("ambient",2.0,30);
+    project.add_recording_track(TrackKind::Screen,"screen.mp4");
+    let tracks=project.tracks.clone();
+    for mode in [CanvasBackgroundMode::VideoFill,CanvasBackgroundMode::BlurredVideo,CanvasBackgroundMode::Color] {
+        let settings=CanvasAmbient {mode,blur_percent:65,dim_percent:30};
+        let operation=serde_json::from_value(serde_json::to_value(EditOperation::SetCanvasAmbient {settings}).unwrap()).unwrap();
+        project.apply_edit(operation).unwrap();
+        assert_eq!(project.output_canvas.ambient,settings);
+        let saved=serde_json::to_string(&project).unwrap();
+        assert_eq!(decode_manifest(saved.as_bytes(),"ambient").unwrap().output_canvas.ambient,settings);
+    }
+    assert_eq!(tracks,project.tracks);
+    let before=project.clone();
+    for settings in [CanvasAmbient {blur_percent:101,..Default::default()},CanvasAmbient {dim_percent:101,..Default::default()}] {
+        assert!(project.apply_edit(EditOperation::SetCanvasAmbient {settings}).is_err());
+        assert_eq!(project,before);
+    }
+    let mut legacy=serde_json::to_value(project).unwrap();
+    legacy["schema_version"]=serde_json::json!(21);
+    legacy["output_canvas"].as_object_mut().unwrap().remove("ambient");
+    let migrated=decode_manifest(legacy.to_string().as_bytes(),"ambient").unwrap();
+    assert_eq!(migrated.schema_version,CURRENT_SCHEMA_VERSION);
+    assert_eq!(migrated.output_canvas.ambient,CanvasAmbient::default());
+    legacy["schema_version"]=serde_json::json!(CURRENT_SCHEMA_VERSION+1);
+    assert!(decode_manifest(legacy.to_string().as_bytes(),"ambient").is_err());
+}
+
+#[test]
 fn duplicate_main_video_preserves_trim_settings_and_syncs_recording_sidecars() {
     let mut project=ProjectManifest::new("duplicate-video",4.0,30);
     for (kind,path) in [(TrackKind::Screen,"screen.mp4"),(TrackKind::Microphone,"mic.wav"),(TrackKind::SystemAudio,"system.wav"),(TrackKind::Camera,"camera.mp4")] {project.add_recording_track(kind,path);}
@@ -510,6 +539,7 @@ fn independent_canvas_controls_preserve_each_other_and_unrelated_settings() {
     }
     assert_eq!(project.output_canvas, OutputCanvas {
         aspect: OutputAspect::Portrait, background_rgb: 0x123456, padding_percent: 8,
+        ..OutputCanvas::default()
     });
     assert_eq!(project.tracks, tracks);
     let before = project.clone();

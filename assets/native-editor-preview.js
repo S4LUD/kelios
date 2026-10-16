@@ -16,6 +16,7 @@ function sourceKey(video){return video?`${config?.revision?.session_id}:${video.
 function hole(enabled,stage){
   if(document.querySelector('.workspace-stage.is-leaving, .workspace-stage.is-entering, .workspace-stage.is-opening-editor, .workspace-stage.is-preparing-editor, .workspace-stage.is-revealing-editor'))enabled=false;
   // A late native seek response must not reveal raw video over a filter handoff.
+  if(stage?.parentElement?.dataset?.canvasAmbient==='video')enabled=false;
   if(stage?.classList?.contains('editor-filter-preview-active')||stage?.classList?.contains('editor-filter-preview-requested'))enabled=false;
   if(enabled&&stage){
     const editor=document.querySelector('.editor-window');

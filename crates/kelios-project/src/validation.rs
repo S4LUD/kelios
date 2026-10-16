@@ -30,6 +30,8 @@ impl ProjectManifest {
         }
         if self.output_canvas.background_rgb > 0x00ff_ffff
             || self.output_canvas.padding_percent > 20
+            || self.output_canvas.ambient.blur_percent > 100
+            || self.output_canvas.ambient.dim_percent > 100
         {
             return Err(ProjectValidationError::InvalidOutputCanvas);
         }

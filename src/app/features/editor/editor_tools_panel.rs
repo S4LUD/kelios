@@ -232,7 +232,7 @@ pub(super) fn EditorToolsPanel(
                             let canvas = active.project.output_canvas;
                             let shown_padding = canvas_padding_preview().unwrap_or(canvas.padding_percent);
                             rsx! { div { class: "editor-canvas-panel",
-                                p { "Frame, background, and spacing. Canvas adds space without shrinking the video; exports may have larger dimensions." }
+                                p { "Choose a frame and fill the empty space around your video." }
                                 div { class: "editor-canvas-aspects",
                                     for (aspect, label) in [
                                         (kelios_project::OutputAspect::Source, "Source"),
@@ -253,30 +253,19 @@ pub(super) fn EditorToolsPanel(
                                 }
                                 div {class:"editor-canvas-background",
                                     span {"Background"}
-                                    color_wheel::ColorWheel {key:"canvas-color-{active.output_path}",value:canvas.background_rgb,disabled:busy(),saving:editor_commands::editor_edits_pending(),
-                                        oncommit:move |rgb|submit_editor_edit(EditOperation::PatchOutputCanvas {aspect:None,background_rgb:Some(rgb),padding_percent:None},session,busy,error,can_undo,can_redo)}
-                                }
-                                label { class: "editor-canvas-setting",
-                                    span { "Padding: {shown_padding}%" }
-                                    SettingsSlider {
-                                        class: "canvas-padding-slider",
-                                        aria_label: "Canvas padding",
-                                        disabled: false,
-                                        min: 0.0,
-                                        max: 20.0,
-                                        step: 1.0,
-                                        value: f64::from(shown_padding),
-                                        oninput: move |value: f64| {
+                                    canvas_background::CanvasBackgroundControls {settings:canvas.ambient,session,busy,error,can_undo,can_redo,
+                                        padding_percent:shown_padding,
+                                        on_padding_input:move |value:f64| {
                                             canvas_padding_preview.set(Some(value.round() as u8));
                                             canvas_padding_dragging.set(true);
                                         },
-                                        oncommit: move |value: f64| {
+                                        on_padding_commit:move |value:f64| {
                                             canvas_padding_dragging.set(false);
-                                            let padding_percent = value.round() as u8;
-                                            submit_editor_edit(
-                                                EditOperation::PatchOutputCanvas { aspect: None, background_rgb: None, padding_percent: Some(padding_percent) },
-                                                session, busy, error, can_undo, can_redo,
-                                            );
+                                            submit_editor_edit(EditOperation::PatchOutputCanvas {aspect:None,background_rgb:None,padding_percent:Some(value.round() as u8)},session,busy,error,can_undo,can_redo);
+                                        },
+                                        color_controls:rsx! {
+                                    color_wheel::ColorWheel {key:"canvas-color-{active.output_path}",value:canvas.background_rgb,disabled:busy(),saving:editor_commands::editor_edits_pending(),
+                                        oncommit:move |rgb|submit_editor_edit(EditOperation::PatchOutputCanvas {aspect:None,background_rgb:Some(rgb),padding_percent:None},session,busy,error,can_undo,can_redo)}
                                         }
                                     }
                                 }

@@ -991,6 +991,7 @@ impl ProjectManifest {
             EditOperation::SetVideoAdjustment { property, value } => self.video_adjustments.set(property, value),
             EditOperation::ResetVideoAdjustments => self.video_adjustments = VideoAdjustments::default(),
             EditOperation::SetOutputCanvas { canvas } => self.output_canvas = canvas,
+            EditOperation::SetCanvasAmbient { settings } => self.output_canvas.ambient = settings,
             EditOperation::PatchOutputCanvas { aspect, background_rgb, padding_percent } => {
                 if let Some(aspect) = aspect { self.output_canvas.aspect = aspect; }
                 if let Some(rgb) = background_rgb { self.output_canvas.background_rgb = rgb; }

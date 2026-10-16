@@ -463,7 +463,7 @@ fn editor_edit_label(operation: &EditOperation) -> String {
         EditOperation::SetScopedVideoAdjustment {scope,property,..} => format!("Changed {} {property:?}",if matches!(scope,kelios_project::VideoFilterScope::Clip {..}){"clip"}else{"video track"}),
         EditOperation::SetScopedVideoAdjustments {scope,..} => format!("Changed {} look",if matches!(scope,kelios_project::VideoFilterScope::Clip {..}){"clip"}else{"video track"}),
         EditOperation::ResetScopedVideoAdjustments {scope} => format!("Reset {} adjustments",if matches!(scope,kelios_project::VideoFilterScope::Clip {..}){"clip"}else{"video track"}),
-        EditOperation::SetOutputCanvas { .. } | EditOperation::PatchOutputCanvas { .. } => String::from("Changed output canvas"),
+        EditOperation::SetOutputCanvas { .. } | EditOperation::PatchOutputCanvas { .. } | EditOperation::SetCanvasAmbient { .. } => String::from("Changed output canvas"),
         EditOperation::SetClipSpeed { speed_milli, .. } => {
             format!("Changed clip speed to {:.2}×", f64::from(*speed_milli) / 1_000.0)
         }

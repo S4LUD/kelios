@@ -193,6 +193,7 @@ function update(config) {
             const completed=drawMedia(media);
             if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height;}
             presentation.drawImage(completed,0,0,width,height);
+            state.presentationSerial=(state.presentationSerial||0)+1;
             state.hasFrame=true;
             state.lastKey = key;
           } catch (error) { canvas.style.display = 'none'; report(`Video adjustment preview failed: ${error.message}`); cleanup(); return; }

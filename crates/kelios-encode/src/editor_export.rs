@@ -56,6 +56,7 @@ fn copyable_video_asset(project: &ProjectManifest, quality: EditorExportQuality)
     if quality != EditorExportQuality::Original
         || project.output_canvas.aspect != OutputAspect::Source
         || project.output_canvas.padding_percent != 0
+        || project.output_canvas.ambient.mode != kelios_project::CanvasBackgroundMode::Color
         || project.video_adjustments != VideoAdjustments::default()
         || !project.clip_video_adjustments.is_empty()
         || project.captions_enabled
@@ -901,6 +902,7 @@ mod tests {
             aspect: kelios_project::OutputAspect::Square,
             background_rgb: 0xFF0000,
             padding_percent: 10,
+            ..kelios_project::OutputCanvas::default()
         };
         export_editor_project(
             EditorExportRequest {

@@ -16,7 +16,7 @@ pub use export_branding::{EXPORT_WATERMARK_SVG, export_watermark_layout};
 mod video_effect_scopes;
 pub use video_effect_scopes::{VideoFilterScope, ResolvedVideoFilterScope, TransitionEditScope, VideoCut};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 21;
+pub const CURRENT_SCHEMA_VERSION: u32 = 22;
 pub const MIN_CURSOR_SIZE_PERCENT: u16 = 50;
 pub const MAX_CURSOR_SIZE_PERCENT: u16 = 200;
 pub const fn default_cursor_size_percent() -> u16 {
@@ -182,12 +182,28 @@ pub enum CaptionStyle {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CanvasBackgroundMode { Color, VideoFill, BlurredVideo }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanvasAmbient {
+    pub mode: CanvasBackgroundMode,
+    pub blur_percent: u8,
+    pub dim_percent: u8,
+}
+impl Default for CanvasAmbient {
+    fn default() -> Self { Self {mode:CanvasBackgroundMode::Color,blur_percent:40,dim_percent:25} }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputCanvas {
     pub aspect: OutputAspect,
     /// Opaque sRGB value in 0xRRGGBB form.
     pub background_rgb: u32,
     /// Padding on every edge as a percentage of the shorter canvas side.
     pub padding_percent: u8,
+    #[serde(default)]
+    pub ambient: CanvasAmbient,
 }
 
 impl Default for OutputCanvas {
@@ -196,6 +212,7 @@ impl Default for OutputCanvas {
             aspect: OutputAspect::Source,
             background_rgb: 0x080910,
             padding_percent: 0,
+            ambient: CanvasAmbient::default(),
         }
     }
 }
@@ -788,6 +805,9 @@ pub enum EditOperation {
     },
     SetOutputCanvas {
         canvas: OutputCanvas,
+    },
+    SetCanvasAmbient {
+        settings: CanvasAmbient,
     },
     PatchOutputCanvas {
         aspect: Option<OutputAspect>,

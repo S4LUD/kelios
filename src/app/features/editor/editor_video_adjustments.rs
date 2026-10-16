@@ -9,7 +9,7 @@ fn preview_settings(scope:&kelios_project::VideoFilterScope,settings:VideoAdjust
     if matches!(scope,kelios_project::VideoFilterScope::Track {..}) {track.set(Some(settings));clip.set(None);}
     else {track.set(None);clip.set(Some(ScopedAdjustmentDraft {scope:scope.clone(),settings}));}
 }
-fn adjustment_config(settings:VideoAdjustments)->serde_json::Value {
+pub(super) fn adjustment_config(settings:VideoAdjustments)->serde_json::Value {
     serde_json::json!({"enabled":!settings.neutral(),"lut":settings.lut(),"sharpness":f64::from(settings.sharpness)/200.0,
         "grain":f64::from(settings.grain)/100.0*0.10,"vignette":f64::from(settings.vignette)/100.0*0.85})
 }

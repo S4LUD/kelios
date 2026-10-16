@@ -74,6 +74,10 @@ mod timeline_selection;
 mod editor_timeline_support;
 #[path = "features/editor/editor_timeline_tracks.rs"]
 mod editor_timeline_tracks;
+#[path = "features/editor/timeline_thumbnails.rs"]
+mod timeline_thumbnails;
+#[path = "features/editor/canvas_background.rs"]
+mod canvas_background;
 #[path = "features/editor/caption_timeline.rs"]
 mod caption_timeline;
 #[path = "features/editor/editor_tools_panel.rs"]

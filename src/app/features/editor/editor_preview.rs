@@ -344,15 +344,16 @@ pub(super) fn EditorPreview(
     let license = pro_ui();
     let has_transitions=project.tracks.iter().any(|track|track.clips.iter().any(|clip|clip.transition_out.is_some()));
     let has_filters=!video_adjustments.neutral()||!project.clip_video_adjustments.is_empty();
+    let has_ambient=project.output_canvas.ambient.mode!=kelios_project::CanvasBackgroundMode::Color;
     let mut native_editor=use_signal(||None::<document::Eval>);
-    use_effect(use_reactive!(|(read_only,has_transitions,has_filters)|{
+    use_effect(use_reactive!(|(read_only,has_transitions,has_filters,has_ambient)|{
         let revision=session.read().as_ref().and_then(|s|s.edit_revision.clone());
         let current=*native_editor.peek();
         let current=current.unwrap_or_else(||{
             let current=document::eval(include_str!("../../../../assets/native-editor-preview.js"));
             native_editor.set(Some(current));current
         });
-        let _=current.send(serde_json::json!({"enabled":!read_only&&!has_transitions&&!has_filters,"revision":revision}));
+        let _=current.send(serde_json::json!({"enabled":!read_only&&!has_transitions&&!has_filters&&!has_ambient,"revision":revision}));
     }));
     use_drop(move||{if let Some(current)=*native_editor.peek(){let _=current.send(serde_json::json!({"stop":true}));}});
     let playhead_seconds = playhead_seconds;
@@ -1098,10 +1099,12 @@ pub(super) fn EditorPreview(
                     "data-canvas-aspect": "{canvas_aspect}",
                     "data-source-aspect": "{stable_source_aspect}",
                     "data-canvas-padding": "{canvas_padding}",
+                    "data-canvas-ambient":if has_ambient {"video"}else{"color"},
+                    canvas_background::AmbientPreview {settings:project.output_canvas.ambient,error}
                     div {
                         id: "editor-preview-content",
                         class: if preview_filter_active {"editor-preview-content editor-filter-preview-requested"}else{"editor-preview-content"},
-                        style:if background_only {format!("background-color:{canvas_color};")}else{String::new()},
+                        style:if background_only {format!("background-color:{};",if has_ambient {"#000000"}else{&canvas_color})}else{String::new()},
                 if visual_clips.last().is_some_and(|clip|clip.timeline_start_ticks.saturating_add(clip.duration_ticks) < project.duration_ticks) {
                     div { id:"editor-preview-audio-tail", class:"editor-preview-audio-tail",
                         "data-video-end":visual_clips.last().map(|clip|clip.timeline_start_ticks.saturating_add(clip.duration_ticks) as f64 / ticks_per_second).unwrap_or(project_duration),

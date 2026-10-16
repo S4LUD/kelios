@@ -18,6 +18,8 @@ const checks = [
   'test-local-captions.mjs',
   'test-audio-scheduling.mjs',
   'test-timeline-selection.mjs',
+  'test-timeline-thumbnails.mjs',
+  'test-canvas-ambient.mjs',
   'test-voiceover-options.mjs',
   'test-slider-feedback.mjs',
   'test-background-timeline.mjs',

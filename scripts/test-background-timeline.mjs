@@ -6,7 +6,7 @@ const preview=source('src/app/features/editor/editor_preview.rs');
 assert(!preview.includes('No visual track is available for preview.'),'A missing video must not unmount the editor stage');
 assert(preview.includes('class: "editor-preview-overlays"'));
 assert(source('assets/editor.css').includes('.editor-preview-overlays { display:contents; }'),'Separating overlays from video must not add grid rows or a new positioning box');
-assert(preview.includes('style:if background_only {format!("background-color:{canvas_color};")}'));
+assert(preview.includes('style:if background_only {format!("background-color:{};",if has_ambient {"#000000"}else{&canvas_color})}'),'Empty canvas uses the selected solid color, or black for a video-fill gap');
 assert(preview.includes('background_only && !playing()'),'Background playback must not force-seek audio every reactive clock tick');
 assert(preview.includes('Your timeline is empty'));
 const playback=source('src/app/features/editor/editor_playback.rs');

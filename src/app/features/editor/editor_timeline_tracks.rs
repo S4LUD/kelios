@@ -202,6 +202,9 @@ pub(super) fn TimelineTracks(
                                 .and_then(|location| location.thumbnail_path.as_deref())
                                 .map(convert_file_src);
                             let has_thumbnail = thumbnail_source.is_some();
+                            let filmstrip_source = asset.filter(|asset| matches!(asset.kind,AssetKind::Video|AssetKind::Image))
+                                .and_then(|_|asset_paths.iter().find(|path|path.asset_id==clip.asset_id)).map(|path|convert_file_src(&path.path));
+                            let has_thumbnail = has_thumbnail || filmstrip_source.is_some();
                             let clip_id = clip.id.clone();
                             let click_clip_id = clip.id.clone();
                             let context_clip_id = clip.id.clone();
@@ -495,6 +498,14 @@ pub(super) fn TimelineTracks(
                                         span { class: "timeline-element-label",
                                             Image { size: 13, stroke_width: 2 }
                                             span { "{clip_label}" }
+                                        }
+                                    } else if let Some(source) = filmstrip_source {
+                                        timeline_thumbnails::TimelineFilmstrip {
+                                            id:element_id.clone(),source,fallback:thumbnail_source.clone(),
+                                            image:asset.is_some_and(|asset|asset.kind==AssetKind::Image),
+                                            start:clip.source_start_ticks,span:clip.source_duration_ticks(),ticks_per_second,
+                                            clip_filter:if main_visual {project.clip_video_adjustments.get(&clip.id).copied().unwrap_or_default()} else {Default::default()},
+                                            track_filter:if main_visual {project.video_adjustments} else {Default::default()},
                                         }
                                     } else if let Some(thumbnail_source) = thumbnail_source.as_ref() {
                                             span { class: "timeline-clip-frames",

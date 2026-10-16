@@ -8,6 +8,75 @@ use std::{
 struct Fixture(PathBuf);
 
 #[test]
+fn ambient_canvas_exports_follow_cuts_filters_and_audio_without_changing_foreground() {
+    let root=Fixture::new();
+    let red=root.video("ambient-red.mp4","red","160x90",1.0,true);
+    let blue=root.video("ambient-blue.mp4","blue","160x90",1.0,false);
+    let camera=root.video("ambient-camera.mp4","lime","160x90",2.0,false);
+    let original=std::fs::read(&red).unwrap();
+    let mut project=ProjectManifest::new("ambient",1.0,10);
+    project.add_recording_track(TrackKind::Screen,"ambient-red.mp4");
+    project.add_recording_track(TrackKind::SystemAudio,"ambient-red.mp4");
+    project.assets.push(ProjectAsset {id:"blue".into(),kind:AssetKind::Video,display_name:None,is_element:false,generated:false,relative_path:"ambient-blue.mp4".into(),duration_ticks:1_000_000,waveform:None});
+    project.apply_edit(EditOperation::AppendAssetToVideoTrack {asset_id:"blue".into()}).unwrap();
+    project.add_recording_track(TrackKind::Camera,"ambient-camera.mp4");
+    project.apply_edit(EditOperation::SetTransition {clip_id:"clip-screen".into(),transition:Some(ClipTransition {kind:TransitionKind::Fade,duration_ticks:400_000})}).unwrap();
+    project.output_canvas.aspect=OutputAspect::Portrait;
+    let dims=project.output_canvas.dimensions(160,90);
+    let assets=vec![("asset-screen".into(),red.clone()),("asset-system_audio".into(),red.clone()),("blue".into(),blue),("asset-camera".into(),camera)];
+    for mode in [CanvasBackgroundMode::VideoFill,CanvasBackgroundMode::BlurredVideo] {
+        project.output_canvas.ambient=CanvasAmbient {mode,blur_percent:40,dim_percent:25};
+        let output=root.export(project.clone(),assets.clone(),&format!("ambient-{mode:?}.mp4"));
+        let probe=probe_media(&output).unwrap();
+        assert_eq!((probe.width.unwrap(),probe.height.unwrap()),dims);
+        assert!(probe.has_audio);
+        assert!((probe.duration_s-2.0).abs()<0.12);
+        for (at,channel) in [(0.3,0),(1.7,2)] {
+            let pixels=frame(&output,at);
+            let foreground=pixel(&pixels,dims.0 as usize,dims.0 as usize/2,dims.1 as usize/2);
+            let ambient=pixel(&pixels,dims.0 as usize,dims.0 as usize/2,10);
+            assert!(foreground[channel]>210,"Foreground changed: {foreground:?}");
+            assert!(ambient[channel]>140&&ambient[channel]<210,"Ambient did not follow cut/dimming: {ambient:?}");
+            assert!(ambient[(channel+1)%3]<30);
+        }
+        let middle=frame(&output,1.0);
+        let ambient=pixel(&middle,dims.0 as usize,dims.0 as usize/2,10);
+        assert!(ambient[0]>35&&ambient[2]>35&&ambient[1]<25,"Ambient must follow the transition without repeating the green camera: {ambient:?}");
+    }
+    // A monochrome filter must affect the empty-space fill as well as the video.
+    project.video_adjustments.saturation=-100;
+    let output=root.export(project,assets,"ambient-mono.mp4");
+    let pixels=frame(&output,0.3);
+    let ambient=pixel(&pixels,dims.0 as usize,dims.0 as usize/2,10);
+    assert!((i16::from(ambient[0])-i16::from(ambient[2])).abs()<8);
+    assert_eq!(std::fs::read(red).unwrap(),original);
+}
+
+#[test]
+fn ambient_blur_changes_only_the_fill_not_the_sharp_foreground() {
+    let root=Fixture::new();
+    let source=root.0.join("ambient-detail.mp4");
+    let generated=ffmpeg_command().args(["-v","error","-y","-f","lavfi","-i","testsrc2=size=160x90:rate=10:duration=1","-c:v","libx264","-pix_fmt","yuv420p"]).arg(&source).output().unwrap();
+    assert!(generated.status.success());
+    let mut project=ProjectManifest::new("ambient-detail",1.0,10);
+    project.add_recording_track(TrackKind::Screen,"ambient-detail.mp4");
+    project.output_canvas.aspect=OutputAspect::Portrait;
+    project.output_canvas.ambient=CanvasAmbient {mode:CanvasBackgroundMode::BlurredVideo,blur_percent:0,dim_percent:0};
+    let dims=project.output_canvas.dimensions(160,90);
+    let sharp=root.export(project.clone(),vec![("asset-screen".into(),source.clone())],"ambient-sharp.mp4");
+    project.output_canvas.ambient.blur_percent=100;
+    let blurred=root.export(project,vec![("asset-screen".into(),source)],"ambient-blurred.mp4");
+    let a=frame(&sharp,0.3);let b=frame(&blurred,0.3);
+    let width=dims.0 as usize;let center=dims.1 as usize/2;
+    let foreground_error=(center-30..center+30).flat_map(|y|(10..width-10).map(move|x|(x,y)))
+        .flat_map(|(x,y)|pixel(&a,width,x,y).iter().zip(pixel(&b,width,x,y)).map(|(a,b)|(f64::from(*a)-f64::from(*b)).abs())).sum::<f64>()/((width-20)*60*3) as f64;
+    assert!(foreground_error<5.0,"Blur leaked into foreground: {foreground_error}");
+    let energy=|pixels:&[u8]|(5..60).flat_map(|y|(5..width-6).map(move|x|(x,y)))
+        .map(|(x,y)|pixel(pixels,width,x,y).iter().zip(pixel(pixels,width,x+1,y)).map(|(a,b)|(f64::from(*a)-f64::from(*b)).abs()).sum::<f64>()).sum::<f64>();
+    assert!(energy(&b)<energy(&a)*0.8,"Blur must soften the actual exported background");
+}
+
+#[test]
 fn every_transition_exports_distinct_pixels_without_retiming_or_source_mutation() {
     let root=Fixture::new();
     let mut sources=Vec::new();
@@ -110,7 +179,7 @@ fn free_watermark_is_last_and_persistent_while_all_pro_qualities_stay_clean() {
         let mut project=ProjectManifest::new("branding",0.6,10);
         project.add_recording_track(TrackKind::Screen,"branding-source.mp4");
         project.add_recording_track(TrackKind::SystemAudio,"branding-source.mp4");
-        project.output_canvas=OutputCanvas {aspect,padding_percent:padding,background_rgb:0x0000ff};
+        project.output_canvas=OutputCanvas {aspect,padding_percent:padding,background_rgb:0x0000ff,..OutputCanvas::default()};
         for quality in [EditorExportQuality::FreeStandard,EditorExportQuality::Standard,EditorExportQuality::High,EditorExportQuality::Original] {
             let destination=root.0.join(format!("branding-{aspect:?}-{quality:?}.mp4"));
             export_editor_project(EditorExportRequest {
