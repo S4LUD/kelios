@@ -424,8 +424,13 @@ pub fn App() -> Element {
         dev_recording_settings::DevRecordingAccessLoader { access: dev_recording_access }
         WindowChrome { maximizable: window_maximizable }
         WorkspaceSwitcher { workspace, error, transition: workspace_transition, disabled: busy() || (recording && !dev_recording_access()) }
-        div { class: "workspace-stage {stage_class}",
-            if workspace.read().starts_with("editor") {
+        if matches!(workspace_transition(),WorkspaceTransition::OpeningEditor|WorkspaceTransition::PreparingEditor|WorkspaceTransition::RevealingEditor) {
+            workspace_switcher::EditorOpeningShell { revealing:workspace_transition()==WorkspaceTransition::RevealingEditor }
+        }
+        div { class: "workspace-stage {stage_class}",inert:workspace_transition().inert_attribute(),
+            if workspace.read().as_str()=="editor-opening" {
+                // The visible shell owns this phase; do not mount editor effects yet.
+            } else if workspace.read().starts_with("editor") {
                 EditorWindow {
                     initial_session: initial_editor_session,
                     on_projects: move |_| workspace_switcher::transition_main_workspace(false, "projects", workspace, error, workspace_transition),

@@ -40,10 +40,30 @@
 .workspace-stage > * { transition: opacity 180ms cubic-bezier(.2,.75,.3,1), transform 180ms cubic-bezier(.2,.75,.3,1); }
 .workspace-stage.is-leaving > * { opacity: 0; transform: translateY(-4px); pointer-events: none; transition-duration: 120ms; }
 .workspace-stage.is-entering > * { opacity: 0; transform: translateY(6px); pointer-events: none; transition: none; }
+.workspace-stage.is-preparing-editor > * { opacity:0 !important; transform:none !important; pointer-events:none; transition:none !important; }
+.workspace-stage.is-revealing-editor > * { transform:none; transition:none; animation:workspace-editor-reveal 220ms cubic-bezier(.2,.75,.3,1) both; pointer-events:none; }
+.editor-opening-shell { position:fixed; z-index:850; inset:0; pointer-events:none; }
+.editor-opening-shell.is-revealing { animation:workspace-shell-exit 220ms cubic-bezier(.2,.75,.3,1) both; }
+.editor-opening-announcement { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+.editor-opening-tool { display:flex; min-height:var(--editor-rail-item-height); flex:none; flex-direction:column; align-items:center; justify-content:center; gap:4px; color:var(--text-soft); font-size:10px; }
+.editor-opening-preview { min-height:0; display:flex; flex-direction:column; gap:14px; align-items:center; justify-content:center; color:var(--text-soft); font-size:13px; }
+.editor-opening-preview .kelios-logo { width:40px; height:40px; }
+.editor-opening-timeline { overflow:hidden; }
+.editor-opening-toolbar { height:64px; display:flex; align-items:center; justify-content:space-between; padding:16px; gap:20px; border-bottom:1px solid var(--line); }
+.editor-opening-toolbar span { width:100px; height:18px; border-radius:8px; background:rgba(175,188,218,.1); }
+.editor-opening-toolbar span:nth-child(2) { width:40px; height:40px; border-radius:50%; }
+.editor-opening-tracks { padding:30px 44px 16px 52px; display:flex; flex-direction:column; gap:12px; }
+.editor-opening-tracks span { display:block; height:40px; border-radius:5px; background:rgba(130,148,200,.1); }
+:root:not([data-window-maximized="true"]) .editor-opening-timeline { height:208px; }
+:root:not([data-window-maximized="true"]) .editor-opening-toolbar { height:52px; }
+:root:not([data-window-maximized="true"]) .editor-opening-tracks span { height:24px; }
+@keyframes workspace-shell-exit { from {opacity:1} to {opacity:0} }
+@keyframes workspace-editor-reveal { from {opacity:0} to {opacity:1} }
 
 @media (prefers-reduced-motion: reduce) {
     .workspace-stage > * { opacity: 1 !important; transform: none !important; transition: none !important; }
     .workspace-switcher { opacity: 1 !important; transition: none !important; }
+    .workspace-stage.is-revealing-editor > *, .editor-opening-shell { animation:none !important; }
 }
 
 html:has(.recorder-home),

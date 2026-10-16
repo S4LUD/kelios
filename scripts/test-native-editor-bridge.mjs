@@ -17,7 +17,7 @@ const nativeSource=readFileSync(new URL('../crates/kelios-capture/src/windows/gp
 assert.match(nativeSource,/root\.AddVisual\(\s*&video\.as_ref\(\)\.unwrap\(\)\.container,\s*true,\s*&plate\.container,?\s*\)/,
   'native video must explicitly sit above the opaque background plate');
 const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
-let receive,resolveSync;const commands=[],frames=new Map(),classes=new Set(),listeners=new Map();let frameId=0,clock=100,dialog=false,status=1,delay=false,startOk=false;
+let receive,resolveSync;const commands=[],frames=new Map(),classes=new Set(),listeners=new Map();let frameId=0,clock=100,dialog=false,opening=false,status=1,delay=false,startOk=false;
 const box={left:10,top:20,right:650,bottom:380,width:640,height:360};
 const style={setProperty(){}};
 const root={dataset:{theme:'dark'},style,classList:{contains:v=>classes.has(v),add:v=>classes.add(v),remove:v=>classes.delete(v)}};
@@ -31,7 +31,7 @@ const canvas={style:{backgroundColor:'#123456',setProperty:(name,value)=>canvasP
   getBoundingClientRect:()=>({...box,left:0,top:0,width:700,height:400})};
 const editor={style};
 const document={documentElement:root,hidden:false,getElementById:id=>id==='editor-preview-canvas'?canvas:stage,
-  querySelector:selector=>selector==='.editor-window'?editor:selector.startsWith('dialog')&&dialog?{}:null};
+  querySelector:selector=>selector==='.editor-window'?editor:(selector.startsWith('dialog')&&dialog)||(selector.startsWith('.workspace-stage.')&&opening)?{}:null};
 const window={__TAURI__:{core:{invoke:async(name,args)=>{commands.push([name,args]);if(name==='start_native_editor_preview')return {ok:startOk};if(delay&&name==='sync_native_editor_preview'){delay=false;return await new Promise(resolve=>{resolveSync=resolve;});}return {ok:true,data:name==='sync_native_editor_preview'?status:null};}}}};
 const dioxus={recv:()=>new Promise(resolve=>{receive=resolve;})};
 const run=new AsyncFunction('window','document','dioxus','CSS','requestAnimationFrame','cancelAnimationFrame',
@@ -80,6 +80,12 @@ assert(!classes.has('native-editor-active'),'Late native responses must not expo
 await paint();assert.equal(commands.filter(([n])=>n==='sync_native_editor_preview').at(-1)[1].clipId,null);
 stageClasses.clear();clock+=500;await paint();assert(classes.has('native-editor-active'));
 }
+
+delay=true;video.currentTime+=0.02;await paint();opening=true;classes.delete('native-editor-active');
+resolveSync({ok:true,data:1});await micro();
+assert(!classes.has('native-editor-active'),'Late native responses must not paint ahead of the editor opening fade');
+await paint();assert.equal(commands.filter(([n])=>n==='sync_native_editor_preview').at(-1)[1].clipId,null);
+opening=false;clock+=500;await paint();assert(classes.has('native-editor-active'));
 
 dialog=true;await paint();assert(!classes.has('native-editor-active'));
 assert.equal(commands.filter(([n])=>n==='sync_native_editor_preview').at(-1)[1].clipId,null);

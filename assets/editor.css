@@ -1,4 +1,6 @@
 .editor-window {
+    --editor-surface: #1e2029;
+    --editor-surface-divider: rgba(255,255,255,.1);
     --editor-window-inset: 16px;
     display: grid;
     width: 100%;
@@ -699,7 +701,7 @@ button.editor-ai-send-icon:disabled { opacity:.4; cursor:default; }
     width: auto;
     height: auto;
     max-height: none;
-    background: #161822;
+    background: var(--editor-surface);
     border-radius: 0;
 }
 .editor-background { display: contents; }
@@ -827,12 +829,11 @@ button.editor-transport-play:hover { color: #090a0b; background: var(--accent-li
     min-width: 0;
     flex-direction: column;
     overflow: hidden;
-    background: linear-gradient(145deg, rgba(255,255,255,.055), rgba(255,255,255,.022));
-    border: 1px solid rgba(255,255,255,.1);
-    border-radius: 14px;
-    box-shadow: inset 0 1px 0 rgba(255,255,255,.035), 0 14px 34px rgba(0,0,0,.12);
-    backdrop-filter: blur(18px) saturate(115%);
-    -webkit-backdrop-filter: blur(18px) saturate(115%);
+    background: var(--editor-surface);
+    border: 0;
+    border-top: 1px solid var(--editor-surface-divider);
+    border-radius: 0;
+    box-shadow: none;
 }
 .editor-timeline.menu-open { position: relative; z-index: 950; overflow: visible; }
 
@@ -1098,7 +1099,7 @@ button.editor-toggle.active { color: #ffd4d9; background: rgba(255, 104, 121, 0.
 .editor-control input[type="range"]:disabled { opacity: 0.4; cursor: default; }
 
 /* Active editor alignment with the frameless application theme. */
-.editor-window:not(.editor-library-view) { width: 100%; height: 100vh; margin: 0; padding: 70px 16px 16px; border-radius: 0; }
+.editor-window:not(.editor-library-view) { --editor-window-inset:0px; width: 100%; height: 100vh; margin: 0; padding: 58px 0 0; border-radius: 0; }
 :root[data-window-maximized="true"] .editor-window:not(.editor-library-view) { width: 100%; height: 100vh; margin: 0; border-radius: 0; }
 .editor-window button:focus-visible { outline: 0; outline-offset: 0; }
 
@@ -1400,11 +1401,12 @@ button.editor-toggle.active { color: #ffd4d9; background: rgba(255, 104, 121, 0.
    preview and timeline without carrying the outer window gutter into the dock. */
 body:has(.editor-window) { --editor-dock-width:clamp(240px,23vw,360px); --editor-titlebar-drawer:0px; --editor-panel-duration:240ms; --editor-panel-ease:cubic-bezier(.22,1,.36,1); }
 body:has(.editor-workspace:is(.tools-open,.ai-open)) { --editor-titlebar-drawer:var(--editor-dock-width); }
-.editor-workspace { position:relative; overflow:visible; --editor-tools-width:var(--editor-dock-width); --editor-ai-width:var(--editor-dock-width); --editor-left-drawer:0px; padding-left:calc(76px - var(--editor-window-inset) + var(--editor-left-drawer)); padding-right:0; }
+.editor-workspace { position:relative; overflow:visible; --editor-tools-width:var(--editor-dock-width); --editor-ai-width:var(--editor-dock-width); --editor-left-drawer:0px; padding-left:calc(64px + var(--editor-left-drawer)); padding-right:0; }
 .editor-workspace.tools-open { --editor-left-drawer:var(--editor-tools-width); }
 .editor-workspace.ai-open { --editor-left-drawer:var(--editor-ai-width); }
 .editor-upper-workspace { --editor-tools-width:inherit; --editor-ai-width:inherit; padding-inline:0; }
-.editor-workspace .editor-upper-workspace { min-height:0; flex:1; grid-template-areas:"preview"; grid-template-rows:minmax(0,1fr); grid-template-columns:minmax(0,1fr); }
+/* Keep preview breathing room without turning the timeline into an inset card. */
+.editor-workspace .editor-upper-workspace { min-height:0; flex:1; margin:12px 16px 0 12px; grid-template-areas:"preview"; grid-template-rows:minmax(0,1fr); grid-template-columns:minmax(0,1fr); }
 .editor-workspace .editor-preview:not(.fullscreen) { min-height:0; }
 /* Animate the real flex item: the preview receives the remaining height on
    every frame, rather than jumping to a separately animated final rectangle. */
@@ -1434,7 +1436,7 @@ body:has(.editor-window) .app-window-actions { margin-left:auto; }
 .editor-tool-rail button.editor-rail-action.active { color:#b5c8ff; background:rgba(82,121,232,.2); }
 .editor-tool-rail button:focus-visible { box-shadow:inset 0 0 0 2px #7f9fff; }
 .editor-tool-rail .editor-creator-trigger { display:flex; width:100%; height:auto; min-height:58px; padding:9px 2px; flex:none; flex-direction:column; align-items:center; justify-content:center; gap:6px; font-size:10px; background:transparent; border:0; box-shadow:none; }
-.editor-panel-slot > :is(.editor-tools-panel,.editor-ai-panel) { border:0; background:#1d1f28; border-radius:0; box-shadow:none; }
+.editor-panel-slot > :is(.editor-tools-panel,.editor-ai-panel) { border:0; border-right:1px solid var(--editor-surface-divider); background:var(--editor-surface); border-radius:0; box-shadow:none; backdrop-filter:none; -webkit-backdrop-filter:none; }
 @media (max-width:1100px) {
     body:has(.editor-window) { --editor-dock-width:220px; }
 }

@@ -37,6 +37,24 @@ fn tool_icon(tool: &str) -> Element {
 }
 
 #[component]
+pub(super) fn EditorToolRailSkeleton() -> Element {
+    rsx! { div { class:"editor-tool-rail editor-tool-rail-left",
+        div {class:"editor-rail-brand",KeliosLogo {}}
+        div {class:"editor-opening-tool",ArrowLeft {size:18} span {"Back"}}
+        div {class:"editor-rail-tools",
+            for (value,label) in EDITOR_TOOL_TABS {
+                div {class:"editor-opening-tool",{tool_icon(value)} span {"{label}"}}
+            }
+        }
+        div {class:"editor-rail-assistants",
+            div {class:"editor-opening-tool",Sparkles {size:18} span {"AI"}}
+            div {class:"editor-opening-tool",Sparkles {size:18} span {"Creator"}}
+            div {class:"editor-opening-tool",lucide_dioxus::Download {size:18} span {"Export"}}
+        }
+    }}
+}
+
+#[component]
 pub(super) fn EditorToolRail(mut active_tool: Signal<String>, mut open: Signal<bool>, mut ai_open: Signal<bool>, on_back: EventHandler<()>, children: Element) -> Element {
     let mut element_actions=use_context::<element_editor::ElementActionContext>();
     rsx! { nav {class:"editor-tool-rail editor-tool-rail-left",aria_label:"Editor tools",

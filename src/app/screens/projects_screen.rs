@@ -163,26 +163,15 @@ async fn refresh_projects(
 fn open_project(
     path: String,
     workspace: Signal<String>,
-    mut error: Signal<String>,
-    mut busy: Signal<bool>,
+    error: Signal<String>,
+    busy: Signal<bool>,
     transition: Signal<WorkspaceTransition>,
-    mut initial_editor_session: Signal<Option<EditorSessionInfo>>,
+    initial_editor_session: Signal<Option<EditorSessionInfo>>,
 ) {
-    if busy() {
+    if busy() || transition()!=WorkspaceTransition::Idle {
         return;
     }
-    busy.set(true);
-    error.set(String::new());
-    spawn(async move {
-        match load_editor_recording(path).await {
-            Ok(next) => {
-                initial_editor_session.set(Some(next));
-                workspace_switcher::transition_main_workspace(true, "editor-direct", workspace, error, transition);
-            }
-            Err(message) => error.set(message),
-        }
-        busy.set(false);
-    });
+    workspace_switcher::open_project_in_editor(path, workspace, error, transition, initial_editor_session);
 }
 
 fn delete_project(

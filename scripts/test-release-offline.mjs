@@ -31,6 +31,7 @@ const checks = [
   'test-transition-preview.mjs',
   'test-transition-effects.mjs',
   'test-preview-replay.mjs',
+  'test-project-opening.mjs',
   'test-dropdown-placement.mjs',
   'test-filter-samples.mjs',
 ];
