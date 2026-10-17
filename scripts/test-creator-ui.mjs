@@ -1,3 +1,5 @@
+import {readRecorderCssSources} from './read-recorder-css-sources.mjs';
+import {readEditorCssSources} from './read-editor-css-sources.mjs';
 // Geometry fixtures using the shipped CSS. No app launch or provider traffic.
 import assert from 'node:assert/strict';
 import {readFileSync,mkdtempSync} from 'node:fs';
@@ -5,7 +7,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createRequire} from 'node:module';
 const {chromium}=createRequire(import.meta.url)(process.env.KELIOS_PLAYWRIGHT_MODULE||'playwright');
-const css=['styles.css','recorder.css','editor.css'].map(file=>readFileSync(new URL(`../assets/${file}`,import.meta.url),'utf8')).join('\n');
+const css=['styles.css','recorder.css','editor.css'].map((file)=>file === 'editor.css' ? readEditorCssSources() : file === 'recorder.css' ? readRecorderCssSources() : readFileSync(new URL(`../assets/${file}`,import.meta.url),'utf8')).join('\n');
 const output=mkdtempSync(join(tmpdir(),'kelios-creator-ui-'));
 const browser=await chromium.launch({headless:true});
 try {

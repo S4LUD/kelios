@@ -1,0 +1,165 @@
+.editor-library { display: flex; min-height: 0; padding: 0; flex: 1; flex-direction: column; overflow-y: auto; background: transparent; border: 0; border-radius: 0; }
+.editor-library-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); align-content: start; gap: 16px; }
+.editor-library-project { position: relative; min-width: 0; overflow: hidden; color: var(--text); background: #191b1e; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 10px; transition: background-color 0.16s ease, border-color 0.16s ease; }
+.editor-library-project:hover,
+.editor-library-project:focus-within { background: #202226; border-color: rgba(255, 255, 255, 0.13); }
+button.editor-library-project-open { display: flex; width: 100%; min-width: 0; min-height: 0; padding: 0; align-items: stretch; flex-direction: column; gap: 0; color: var(--text); text-align: left; background: transparent; border: 0; border-radius: 0; box-shadow: none; }
+button.editor-library-project-open:hover { background: transparent; filter: none; transform: none; }
+button.editor-project-delete { position: absolute; z-index: 2; top: 9px; right: 9px; display: grid; width: 34px; min-width: 34px; height: 34px; min-height: 34px; padding: 0; place-items: center; color: #ffd6db; background: rgba(16, 17, 20, 0.82); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 9px; box-shadow: none; opacity: 0; backdrop-filter: blur(8px); transition: color 0.16s ease, background-color 0.16s ease, opacity 0.16s ease; }
+.editor-library-project:hover button.editor-project-delete,
+.editor-library-project:focus-within button.editor-project-delete { opacity: 1; }
+button.editor-project-delete:hover { color: #fff; background: var(--danger); border-color: transparent; filter: none; transform: none; }
+@media (hover: none) {
+    button.editor-project-delete { opacity: 1; }
+}
+.editor-delete-modal-layer { position: fixed; z-index: 1400; inset: 0; display: grid; padding: 24px; place-items: center; }
+button.editor-delete-modal-backdrop { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; background: rgba(4, 5, 7, 0.72); border: 0; border-radius: 0; box-shadow: none; backdrop-filter: blur(5px); }
+button.editor-delete-modal-backdrop:hover { background: rgba(4, 5, 7, 0.72); filter: none; transform: none; }
+.editor-delete-modal { position: relative; z-index: 1; display: flex; width: min(420px, 100%); padding: 22px; flex-direction: column; gap: 12px; color: var(--text); background: #191a1e; border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: 0 24px 72px rgba(0, 0, 0, 0.48); }
+.editor-delete-modal h2 { font-size: 17px; font-weight: 620; }
+.editor-delete-modal > p { color: var(--text-soft); line-height: 1.5; }
+.editor-delete-modal .editor-delete-modal-error { padding: 10px 12px; color: #ffc4cb; background: rgba(255, 104, 121, 0.1); border-radius: 8px; }
+.editor-delete-modal-actions { display: flex; margin-top: 6px; justify-content: flex-end; gap: 8px; }
+.editor-delete-modal-actions button { min-width: 96px; flex: 0 0 auto; }
+.app-alert-modal-layer { position: fixed; z-index: 1400; inset: 0; display: grid; min-width: 0; padding: 24px; place-items: center; }
+button.app-alert-modal-backdrop { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; background: rgba(4, 5, 7, 0.72); border: 0; border-radius: 0; box-shadow: none; backdrop-filter: blur(5px); }
+button.app-alert-modal-backdrop:hover { background: rgba(4, 5, 7, 0.72); filter: none; transform: none; }
+.app-alert-modal { position: relative; z-index: 1; display: flex; width: min(420px, 100%); min-width: 0; max-width: calc(100vw - 48px); max-height: calc(100vh - 48px); padding: 22px; overflow: hidden; flex-direction: column; gap: 12px; color: var(--text); background: #191a1e; border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: 0 24px 72px rgba(0, 0, 0, 0.48); }
+.app-alert-modal h2 { font-size: 17px; font-weight: 620; }
+.app-alert-modal > p { min-width: 0; max-height: min(50vh, 360px); overflow: auto; overflow-wrap: anywhere; color: var(--text-soft); line-height: 1.5; }
+.app-alert-modal-actions { display: flex; margin-top: 6px; justify-content: flex-end; }
+.app-alert-modal-actions button { min-width: 96px; flex: 0 0 auto; }
+.editor-project-thumbnail { display: grid; width: 100%; aspect-ratio: 16 / 9; place-items: center; overflow: hidden; color: var(--text-faint); background: #08090a; }
+.editor-project-thumbnail img { display: block; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+.editor-project-copy { display: flex; min-width: 0; padding: 12px 14px 14px; flex-direction: column; gap: 5px; }
+.editor-project-copy b { overflow: hidden; font-size: var(--type-title); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.editor-project-copy small { color: var(--text-faint); font-family: var(--mono); font-size: var(--type-metadata); }
+.editor-library-empty { display: grid; width: 100%; min-height: 420px; flex: 1; place-content: center; gap: 8px; color: var(--text-soft); text-align: center; }
+.editor-library-empty h2 { color: var(--text); font-size: var(--type-title); }
+.editor-library-empty p { font-size: var(--type-supporting); }
+
+.editor-empty {
+    display: grid;
+    min-height: 360px;
+    place-content: center;
+    gap: 8px;
+    color: var(--text-soft);
+    text-align: center;
+    background: #111214;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 13px;
+}
+
+.editor-empty h2 { color: var(--text); font-size: 20px; font-weight: 620; }
+.editor-empty p { font-size: var(--type-supporting); }
+.editor-empty-action { width: max-content; margin: 16px auto 0; min-height: 40px; padding: 0 18px; color: #0b0c0d; background: #a8e5f4; border-radius: 9px; box-shadow: none; font-size: var(--type-body); }
+.editor-no-project { display: grid; min-height: 0; flex: 1; place-content: center; justify-items: center; gap: 8px; color: var(--text-soft); text-align: center; }
+.editor-no-project h2 { color: var(--text); font-size: 18px; }
+.editor-no-project button { width: auto; min-height: 40px; margin-top: 10px; padding: 0 18px; flex: none; }
+.editor-workspace {
+    --editor-workspace-gap: 20px;
+    display: flex;
+    min-height: 0;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--editor-workspace-gap);
+}
+.editor-upper-workspace {
+    --editor-tools-width: clamp(280px, 23vw, 340px);
+    --editor-ai-width: clamp(260px, 22vw, 320px);
+    --editor-side-clearance: calc(max(var(--editor-tools-width), var(--editor-ai-width)) + var(--editor-workspace-gap));
+    display: grid;
+    min-height: 0;
+    flex: 1;
+    position: relative;
+    /* Fixed, symmetric clearance keeps the preview centered and unchanged
+       across all panel states. Panels themselves are out of document flow. */
+    padding-inline: var(--editor-side-clearance);
+    grid-template-areas: "preview";
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+    transition: grid-template-rows 240ms cubic-bezier(.22, 1, .36, 1), min-height 240ms cubic-bezier(.22, 1, .36, 1), padding-inline 240ms cubic-bezier(.22, 1, .36, 1);
+}
+.editor-panel-slot { position: absolute; z-index: 24; top: 0; bottom: 0; min-width: 0; min-height: 0; overflow: hidden; }
+.editor-panel-slot-left { left: var(--editor-tools-inset, 0px); width: var(--editor-tools-width); }
+.editor-panel-slot-right { right: var(--editor-ai-inset, 0px); width: var(--editor-ai-width); height: 100%; max-height: 100%; }
+@media (min-width: 1600px) {
+    .editor-upper-workspace {
+        --editor-ai-width: clamp(360px, 22vw, 480px);
+        --editor-tools-width: var(--editor-ai-width);
+    }
+}
+.editor-panel-slot > .editor-tools-panel,
+.editor-panel-slot > .editor-ai-panel {
+    width: 100%;
+    height: 100%;
+    opacity: 1;
+    transform: translateX(0);
+    transform-origin: center;
+    transition: opacity 150ms ease, transform 240ms cubic-bezier(.22, 1, .36, 1);
+}
+.editor-panel-slot-left.collapsed > .editor-tools-panel { opacity: 0; transform: translateX(-12px); pointer-events: none; }
+.editor-panel-slot-right.collapsed > .editor-ai-panel { opacity: 0; transform: translateX(12px); pointer-events: none; }
+.editor-panel-float {
+    position: absolute;
+    z-index: 25;
+    top: 50%;
+    display: grid;
+    width: 40px;
+    min-width: 40px;
+    height: 44px;
+    min-height: 44px;
+    padding: 0;
+    place-items: center;
+    color: var(--text-soft);
+    background: rgba(28,30,41,.76);
+    border: 1px solid rgba(255,255,255,.12);
+    border-radius: 11px;
+    box-shadow: none;
+    backdrop-filter: blur(16px) saturate(115%);
+    -webkit-backdrop-filter: blur(16px) saturate(115%);
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(-50%) scale(.96);
+    transition: opacity 140ms ease, transform 180ms cubic-bezier(.22, 1, .36, 1), background-color 140ms ease, color 140ms ease;
+}
+.editor-panel-float-left { left: calc(var(--editor-tools-inset, 0px) + 4px); }
+.editor-panel-float-right { right: calc(var(--editor-ai-inset, 0px) + 4px); }
+.editor-panel-float.visible { opacity: 1; pointer-events: auto; transform: translateY(-50%) scale(1); transition-delay: 100ms, 100ms, 0ms, 0ms; }
+.editor-panel-float:hover { color: var(--text); background: rgba(42,45,58,.92); filter: none; transform: translateY(-50%) scale(1); }
+.editor-panel-float span {
+    position: absolute;
+    top: 50%;
+    width: max-content;
+    padding: 5px 8px;
+    color: var(--text);
+    background: rgba(20,22,30,.96);
+    border: 1px solid rgba(255,255,255,.1);
+    border-radius: 7px;
+    font-size: 10px;
+    font-weight: 600;
+    white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(-50%);
+    transition: opacity 120ms ease;
+}
+.editor-panel-float-left span { left: calc(100% + 8px); }
+.editor-panel-float-right span { right: calc(100% + 8px); }
+.editor-panel-float:hover span { opacity: 1; }
+.editor-panel-collapse {
+    display: grid;
+    width: 30px;
+    min-width: 30px;
+    height: 30px;
+    min-height: 30px;
+    padding: 0;
+    flex: 0 0 30px;
+    place-items: center;
+    color: var(--text-faint);
+    background: transparent;
+    border: 0;
+    border-radius: 7px;
+    box-shadow: none;
+}
+.editor-panel-collapse:hover { color: var(--text); background: rgba(255,255,255,.07); filter: none; transform: none; }

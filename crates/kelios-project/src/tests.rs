@@ -1785,7 +1785,7 @@ fn transitions_are_bound_to_valid_screen_clip_boundaries() {
     project
         .apply_edit(EditOperation::SetTransition {
             clip_id: String::from("clip-screen"),
-            transition: Some(ClipTransition {
+            transition: Some(ClipTransition { speed_base_duration_ticks: None, inserted: false,
                 kind: TransitionKind::Fade,
                 duration_ticks: 400_000,
             }),

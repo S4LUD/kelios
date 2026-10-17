@@ -51,6 +51,7 @@ mod tests {
     use super::*;
     #[test]
     fn split_trim_and_speed_ranges_sample_their_own_source_without_the_outpoint() {
+        assert_eq!(source_samples(3_900_000,0,1_000_000),vec![3.9;6]);
         assert_eq!(source_samples(0,6_000_000,1_000_000),vec![0.,1.,2.,3.,4.,5.]);
         assert_eq!(source_samples(4_000_000,3_000_000,1_000_000),vec![4.,4.5,5.,5.5,6.,6.5]);
         assert_eq!(source_samples(4_000_000,6_000_000,1_000_000),vec![4.,5.,6.,7.,8.,9.]);

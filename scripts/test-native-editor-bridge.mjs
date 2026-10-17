@@ -1,8 +1,9 @@
+import {readEditorCssSources} from './read-editor-css-sources.mjs';
 // Offline control/teardown checks; no browser, media files or GPU needed.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const source=readFileSync(new URL('../assets/native-editor-preview.js',import.meta.url),'utf8');
-const css=readFileSync(new URL('../assets/editor.css',import.meta.url),'utf8');
+const css=readEditorCssSources();
 const nativeCommand=readFileSync(new URL('../src-tauri/src/app/media/gpu_editor_preview.rs',import.meta.url),'utf8');
 assert.match(nativeCommand,/const NATIVE_EDITOR_UNDERLAY_VERIFIED: bool = false;/,
   'unverified native underlay must not replace the working browser preview');

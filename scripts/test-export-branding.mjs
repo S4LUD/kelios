@@ -1,9 +1,11 @@
+import {readEditorCssSources} from './read-editor-css-sources.mjs';
+import {readEditorPreviewSources} from './read-editor-panel-sources.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
 const native=read('src-tauri/src/app/commands/editor_export.rs');
 const encode=read('crates/kelios-encode/src/editor_export.rs');
-const preview=read('src/app/features/editor/editor_preview.rs');
+const preview=readEditorPreviewSources();
 assert.equal((native.match(/licensed_export_quality\(requested_quality, access\)/g)||[]).length,2,'Authorize before and after the destination picker');
 assert.match(native,/Quality::Standard \| Quality::FreeStandard => Ok\(if access.high_export \{ Quality::Standard \} else \{ Quality::FreeStandard \}\)/);
 assert.match(encode,/quality != EditorExportQuality::Original/, 'Only Pro Original can stream-copy video');
@@ -14,8 +16,8 @@ assert.match(preview,/dangerous_inner_html:kelios_project::EXPORT_WATERMARK_SVG/
 assert.match(read('src/app/features/editor/editor_export.rs'),/Free exports include the Kelios logo/);
 const svg=read('crates/kelios-project/assets/export-watermark.svg');
 assert.doesNotMatch(svg,/currentColor|prefers-color-scheme|<script|href=/);
-assert.match(read('assets/editor.css'),/\.editor-export-watermark \{[^}]*pointer-events:none;/);
-const batch=read('src-tauri/src/app/commands/editor_batch_export.rs');
+assert.match(readEditorCssSources(),/\.editor-export-watermark \{[^}]*pointer-events:none;/);
+const batch=read('src-tauri/src/app/commands/editor_batch_export.rs')+'\n'+read('src-tauri/src/app/commands/editor_batch_export/social.rs');
 assert.match(batch,/quality: preview_quality/,'Social previews must not accidentally brand Pro output');
 assert.match(batch,/licensed_export_quality\(export_quality, access\)/,'Batch exports must use the same native branding policy');
 console.log('PASS: native-only branding selection, final compositing, persistent logo, shared preview artwork and Free disclosure. Pixel rendering is verified by Rust/FFmpeg tests.');

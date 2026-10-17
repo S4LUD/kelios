@@ -1,3 +1,5 @@
+import {readRecorderCssSources} from './read-recorder-css-sources.mjs';
+import {readEditorCssSources} from './read-editor-css-sources.mjs';
 // Rendered layout/focus checks using the real styles. No app, credentials,
 // microphone, provider request, or production license activation is involved.
 import assert from 'node:assert/strict';
@@ -6,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 const { chromium } = createRequire(import.meta.url)(process.env.KELIOS_PLAYWRIGHT_MODULE || 'playwright');
-const css = ['styles.css','recorder.css','editor.css'].map(file => readFileSync(new URL(`../assets/${file}`,import.meta.url),'utf8')).join('\n');
+const css = ['styles.css','recorder.css','editor.css'].map((file) => file === 'editor.css' ? readEditorCssSources() : file === 'recorder.css' ? readRecorderCssSources() : readFileSync(new URL(`../assets/${file}`,import.meta.url),'utf8')).join('\n');
 const output = mkdtempSync(join(tmpdir(),'kelios-pro-ui-'));
 const browser = await chromium.launch({ headless:true });
 try {

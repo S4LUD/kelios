@@ -3,11 +3,27 @@ mod editor_transaction_tests {
     use super::*;
 
     #[test]
+    fn inserted_transition_is_durable_and_one_history_transaction() {
+        let fixture=Fixture::new();let id=uuid::Uuid::new_v4().to_string();
+        let steps=vec![EditorBatchStep::Split {clip:"clip-screen".into(),timeline_ticks:5_000_000,right_alias:"right".into()},EditorBatchStep::Edit {operation:EditOperation::SetTransitions {scope:kelios_project::TransitionEditScope::AllCuts {track_id:"track-screen".into()},transition:Some(kelios_project::ClipTransition { speed_base_duration_ticks: None,kind:kelios_project::TransitionKind::Fade,duration_ticks:1_000_000,inserted:true})}}];
+        let (candidate,assets)=compile_editor_steps(&fixture.original,&steps,&id,"generated",|_|unreachable!(),&AtomicBool::new(false)).unwrap();
+        assert_eq!(candidate.duration_ticks,fixture.original.duration_ticks+1_000_000);
+        let base=fixture.store.fingerprint(&fixture.original,&AtomicBool::new(false),false).unwrap().0;
+        fixture.store.commit(&id,&fixture.original,&candidate,&base,&editor_digest(b"inserted-transition"),kelios_project::encode_manifest(&candidate).unwrap(),&assets,&AtomicBool::new(false),|_|Ok(())).unwrap();
+        assert_eq!(fixture.read(),candidate);
+        let mut history=EditorHistory::default();
+        history.push_undo(EditorHistoryEntry {project:fixture.original.clone(),label:"Inserted transition".into()});
+        let undone=history.restore_steps(candidate.clone(),true,1).unwrap();assert_eq!(undone,fixture.original);
+        assert_eq!(history.restore_steps(undone,false,1).unwrap(),candidate);
+        assert_eq!(std::fs::read(fixture.store.assets.join("screen.mp4")).unwrap(),b"immutable source data");
+    }
+
+    #[test]
     fn scoped_transitions_compile_transactionally_and_restore_history_snapshots() {
         let fixture=Fixture::new();
         let operation=EditOperation::SetTransitions {
             scope:kelios_project::TransitionEditScope::AllCuts {track_id:"track-screen".into()},
-            transition:Some(kelios_project::ClipTransition {kind:kelios_project::TransitionKind::Fade,duration_ticks:300_000}),
+            transition:Some(kelios_project::ClipTransition { speed_base_duration_ticks: None, inserted: false,kind:kelios_project::TransitionKind::Fade,duration_ticks:300_000}),
         };
         let rejected=compile_editor_steps(&fixture.original,&[EditorBatchStep::Edit {operation:operation.clone()}],
             &uuid::Uuid::new_v4().to_string(),"generated",|_|unreachable!(),&AtomicBool::new(false));

@@ -1,3 +1,5 @@
+import {readEditorCssSources} from './read-editor-css-sources.mjs';
+import {readEditorPanelSources} from './read-editor-panel-sources.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const code=readFileSync(new URL('../assets/filter-samples.js',import.meta.url),'utf8');
@@ -13,9 +15,9 @@ receive({id:'sample',source:'next-thumbnail',lut:lut.map((value,i)=>i%4===3?255:
 assert(images[0].released);assert.equal(images[0].onload,null);
 images[1].onload();for(const [i,value]of [175,135,55,255].entries())assert(Math.abs(output[i]-value)<=1);
 receive({stop:true});await run;assert(images[1].released);assert.equal(images[1].onload,null);
-const ui=readFileSync(new URL('../src/app/features/editor/editor_tools_panel.rs',import.meta.url),'utf8');
+const ui=readEditorPanelSources();
 for(const name of ['filters','transitions','enhance'])assert(ui.includes(`active_tool() == "${name}"`));
-const css=readFileSync(new URL('../assets/editor.css',import.meta.url),'utf8');
+const css=readEditorCssSources();
 const resetRule=css.match(/\.editor-adjustment-group-heading button\s*\{([^}]+)\}/)?.[1];
 assert(resetRule,'Group reset styling must exist');
 assert.match(resetRule,/flex:\s*0 0 auto\s*;/,'Reset must not inherit the global growing button flex');

@@ -52,6 +52,10 @@ impl<T: Serialize> OpResult<T> {
 // Platform integration and native application state.
 include!("app/support/platform.rs");
 include!("app/core/state.rs");
+#[path = "app/core/state/audio_meters.rs"]
+mod state_audio_meters;
+#[path = "app/core/state/history.rs"]
+mod state_history;
 #[path = "app/ai/mod.rs"]
 mod ai_connection;
 #[path = "app/licensing/mod.rs"]
@@ -64,29 +68,76 @@ include!("app/commands/settings.rs");
 include!("app/commands/licensing.rs");
 include!("app/commands/feedback.rs");
 include!("app/commands/editor_coordination.rs");
+#[path = "app/commands/editor_transaction_store/files.rs"]
+mod editor_transaction_files;
+#[path = "app/commands/editor_transaction_store/recovery.rs"]
+mod editor_transaction_recovery;
 include!("app/commands/editor_transaction_store.rs");
 include!("app/commands/editor_voice_cleanup.rs");
+#[path = "app/commands/editor_proposals/compilation.rs"]
+mod editor_proposal_compilation;
+#[path = "app/commands/editor_proposals/application.rs"]
+mod editor_proposal_application;
+use editor_proposal_compilation::{compile_editor_steps, editor_changed_fields};
 include!("app/commands/editor_proposals.rs");
 include!("app/commands/editor_ai_tools.rs");
+#[path = "app/commands/editor_ai_analysis/range.rs"]
+mod editor_analysis_range;
+use editor_analysis_range::{editor_analysis_guard, editor_analysis_mapping};
 include!("app/commands/editor_ai_analysis.rs");
 include!("app/commands/ai_connection.rs");
+#[path = "app/commands/ai_editor/sandbox.rs"]
+mod editor_ai_sandbox;
+#[path = "app/commands/ai_editor/request.rs"]
+mod editor_ai_request;
+#[path = "app/commands/ai_editor/review.rs"]
+mod editor_ai_review;
+#[cfg(test)]
+use editor_ai_sandbox::AiPlanEngine;
+#[cfg(test)]
+use editor_ai_review::ai_changes;
 include!("app/commands/ai_editor.rs");
 include!("app/commands/ai_edit_approval.rs");
 include!("app/commands/ai_markdown.rs");
 include!("app/commands/editor_transaction_tests.rs");
+#[path = "app/commands/recording/finalization.rs"]
+mod recording_finalization;
+use recording_finalization::remove_discarded_recording;
 include!("app/commands/recording.rs");
 include!("app/commands/microphone_test.rs");
 include!("app/support/recording_access.rs");
+#[path = "app/commands/editor_loading/cache.rs"]
+mod editor_loading_cache;
+#[path = "app/commands/editor_loading/catalog.rs"]
+mod editor_loading_catalog;
 include!("app/commands/editor_loading.rs");
 include!("app/commands/project_recovery.rs");
+#[path = "app/commands/editor_mutation/history.rs"]
+mod editor_mutation_history;
+#[path = "app/commands/editor_mutation/labels.rs"]
+mod editor_mutation_labels;
+#[path = "app/commands/editor_mutation/project_files.rs"]
+mod editor_mutation_project_files;
 include!("app/commands/editor_mutation.rs");
+#[path = "app/commands/editor_import/media.rs"]
+mod editor_import_media;
+#[path = "app/commands/editor_import/recording.rs"]
+mod editor_import_recording;
+#[path = "app/commands/editor_import/elements.rs"]
+mod editor_import_elements;
 include!("app/commands/editor_import.rs");
 include!("app/commands/editor_transcript.rs");
 include!("app/commands/editor_captions.rs");
 include!("app/commands/editor_creator_tools.rs");
 include!("app/commands/editor_voice.rs");
+#[path = "app/commands/editor_narration/application.rs"]
+mod editor_narration_application;
 include!("app/commands/editor_narration.rs");
 include!("app/commands/editor_export.rs");
+#[path = "app/commands/editor_batch_export/social.rs"]
+mod editor_batch_social;
+#[path = "app/commands/editor_batch_export/worker.rs"]
+mod editor_batch_worker;
 include!("app/commands/editor_batch_export.rs");
 include!("app/commands/editor_creator_tests.rs");
 include!("app/commands/workspace.rs");
@@ -95,6 +146,8 @@ include!("app/commands/workspace.rs");
 include!("app/windows/window_chrome.rs");
 include!("app/windows/project_picker.rs");
 include!("app/windows/controls_menu.rs");
+#[path = "app/windows/controls/camera.rs"]
+mod recording_control_camera;
 include!("app/windows/controls.rs");
 include!("app/windows/floating_bounds.rs");
 include!("app/windows/annotation_window.rs");

@@ -226,11 +226,12 @@ pub(super) fn EditorWindow(
     let mut timeline_expanded=use_signal(||false);
     let open_transition=use_callback(move |clip_id:String| {
         let transition=if timeline_expanded(){editor_playback::capture_editor_layout_transition("#editor-timeline")}else{None};
-        selected_clip.set(clip_id);let mut tool=active_tool;tool.set("transitions".into());
+        if *selected_clip.peek()!=clip_id {selected_clip.set(clip_id);}
+        let mut tool=active_tool;if tool.peek().as_str()!="transitions" {tool.set("transitions".into());}
         tools_panel_open.set(true);ai_panel_open.set(false);timeline_expanded.set(false);
         editor_playback::animate_editor_layout_transition(transition);
         spawn(async move {next_animation_frame().await;next_animation_frame().await;
-            if let Some(title)=web_sys::window().and_then(|window|window.document()).and_then(|document|document.get_element_by_id("editor-transition-title")).and_then(|element|element.dyn_into::<web_sys::HtmlElement>().ok()) {let _=title.focus();title.scroll_into_view_with_bool(true);}
+            let _=document::eval("document.getElementById('editor-transition-title')?.focus({preventScroll:true});");
         });
     });
     use_context_provider(||editor_transitions::TransitionActions {open:open_transition});

@@ -43,4 +43,20 @@ for(const kind of kinds){
   assert.equal(f.messages.length,0);
   assert.equal(f.disposed,['fade','dip_to_black','slide_left'].includes(kind)?0:1);
 }
-console.log('PASS: all transition draw modes, centered timing, retimed trim holds, bounded preloading, loading state, hidden workspace and teardown. Actual desktop pixels remain manual QA.');
+for(const kind of kinds){
+  const f=fixture();const incoming={...to,start:2};
+  await f.send({fps:10,cuts:[{id:'inserted',kind,inserted:true,at:1,before:0,after:1,from,to:incoming}]});
+  f.root.dataset.effectPlaying='true';
+  f.frame();
+  const held=f.videos.map(video=>video.currentTime);
+  for(const time of [1,1.25,1.5,1.75,1.99]){
+    f.root.dataset.effectTime=String(time);f.frame();
+    assert.equal(f.canvas.style.display,'block');
+    assert.deepEqual(f.videos.map(video=>video.currentTime),held,'Endpoints must not advance during the inserted interval');
+    assert(f.videos.every(video=>video.paused),'Neither clip plays during the inserted transition');
+  }
+  f.root.dataset.effectTime='2';f.frame();assert.equal(f.canvas.style.display,'block','Hold the completed frame while the incoming slot is not ready');
+  f.document.querySelector=()=>({dataset:{clipId:'b'}});f.frame();assert.equal(f.canvas.style.display,'none','Release only after incoming handoff');
+  await f.send({stop:true});await f.task;
+}
+console.log('PASS: all transition draw modes, legacy overlap and inserted held-frame timing, bounded preloading, loading state, hidden workspace and teardown. Actual desktop pixels remain manual QA.');

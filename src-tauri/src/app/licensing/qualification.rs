@@ -137,7 +137,8 @@ fn phase4_native_entrypoints_retain_guards_before_side_effects() {
     // installed Tauri-window interaction tests (those belong to Phase 5).
     let recording=include_str!("../commands/recording.rs");
     assert!(recording.find("Feature::AdvancedCursor").unwrap()<recording.find("stop_capture_previews_now()").unwrap());
-    assert!(recording.contains("!access.smart_zoom"));
+    assert!(recording.contains("toggles: ToggleSource::None"));
+    assert!(!recording.contains("ToggleSource::Hotkeys"));
     assert!(recording.contains("Some(access)"));
     assert!(recording.contains("recommended_fps_for_target"));
     let ai=include_str!("../commands/ai_editor.rs");

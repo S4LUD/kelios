@@ -1,3 +1,4 @@
+import {readNativeImportSources} from './read-editor-panel-sources.mjs';
 // Source/config regression guards; native dimensions still need desktop QA.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -25,10 +26,12 @@ const access=read('../src-tauri/src/app/support/recording_access.rs');
 assert(access.includes('!cfg!(debug_assertions)'));
 assert(access.includes('normalize_recording_path'));
 assert(access.includes('This recording is still being captured or saved'));
-const recording=read('../src-tauri/src/app/commands/recording.rs');
+const recording=read('../src-tauri/src/app/commands/recording.rs')+read('../src-tauri/src/app/commands/recording/finalization.rs');
+assert(recording.includes('toggles: ToggleSource::None'),'app recordings must not register global zoom shortcuts');
+assert(!recording.includes('ToggleSource::Hotkeys'),'legacy function-key zoom bindings must stay disabled in the app');
 assert(recording.includes('reserve_recording_storage'));
 assert.equal(recording.split('finish_recording_storage()').length-1,2,'stop and discard retain output protection through finalization');
 assert(recording.includes('if !preserve_editor'),'finishing a dev recording must not replace an open editor');
 for(const file of ['editor_loading','editor_mutation','editor_export','editor_import'])
-  assert(read('../src-tauri/src/app/commands/'+file+'.rs').includes('protect_active_recording_path'));
+  assert((file==='editor_import' ? readNativeImportSources() : read('../src-tauri/src/app/commands/'+file+'.rs')).includes('protect_active_recording_path'));
 console.log('Dev recording access guards passed: native debug gate, active-output protection, preserved editor and unchanged release restrictions.');

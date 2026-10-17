@@ -1,0 +1,68 @@
+/* Recorder and editor share one restrained application shell. */
+.app-titlebar {
+    position: fixed;
+    z-index: 900;
+    top: 0;
+    right: 0;
+    left: 0;
+    display: flex;
+    height: 48px;
+    padding-left: 16px;
+    align-items: center;
+    justify-content: space-between;
+    color: #e9ebef;
+    background: rgba(8, 9, 10, 0.94);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    user-select: none;
+}
+.app-titlebar-brand { display: flex; height: 100%; align-items: center; gap: 8px; font-weight: 620; }
+.app-titlebar-brand .kelios-logo { display: block; width: 25px; height: 25px; flex: 0 0 auto; }
+.app-window-actions { display: flex; height: 100%; flex: 0 0 auto; align-items: center; }
+.app-window-actions button { display: grid; width: 40px; min-width: 40px; max-width: 40px; height: 40px; min-height: 40px; max-height: 40px; padding: 0; flex: 0 0 40px; place-items: center; color: inherit; background: transparent; border: 0; border-radius: 10px; box-shadow: none; }
+.app-window-actions button.app-window-maximize > span { grid-area: 1 / 1; display: grid; place-items: center; }
+.app-window-actions button.app-window-maximize > span.app-window-restore-icon { display: none; }
+:root[data-window-maximized="true"] .app-window-actions button.app-window-maximize > span.app-window-maximize-icon { display: none; }
+:root[data-window-maximized="true"] .app-window-actions button.app-window-maximize > span.app-window-restore-icon { display: grid; }
+.app-window-actions button:hover { background: rgba(255, 255, 255, 0.08); filter: none; transform: none; }
+.app-window-actions button.close:hover { color: #e5484d; background: rgba(229, 72, 77, .1); }
+.workspace-switcher { position: fixed; z-index: 910; top: 76px; left: 50%; transform: translateX(-50%); transition: opacity 180ms cubic-bezier(.2,.75,.3,1); }
+.workspace-switcher.is-leaving { opacity: 0; pointer-events: none; transition-duration: 120ms; }
+.workspace-switcher.is-entering { opacity: 0; pointer-events: none; transition: none; }
+.app-segmented-switch { display: flex; height: 36px; padding: 4px; align-items: center; gap: 3px; background: rgba(52,64,101,.08); border-radius: 11px; backdrop-filter: blur(14px); }
+.app-segmented-switch button { width: auto; min-width: 78px; height: 28px; min-height: 28px; padding: 0 12px; flex: none; color: #737d9f; background: transparent; border: 0; border-radius: 7px; outline: 0; box-shadow: none; font-size: 12px; font-weight: 620; }
+.app-segmented-switch button:hover { color: #344a84; background: rgba(255,255,255,.48); filter: none; transform: none; }
+.app-segmented-switch button.active,
+.app-segmented-switch button.active:hover { color: #315ed2; background: rgba(255,255,255,.76); box-shadow: 0 3px 9px rgba(28,36,64,.1); }
+.app-segmented-switch button:focus-visible { box-shadow: none; }
+
+.workspace-stage { position: fixed; inset: 0; overflow: hidden; background: radial-gradient(circle at 20% 20%, rgba(116, 158, 255, .2), transparent 31%), radial-gradient(circle at 81% 34%, rgba(255, 191, 189, .22), transparent 34%), linear-gradient(145deg, #edf3ff 0%, #f8f4fa 48%, #e9edfb 100%); }
+:root[data-theme="dark"] .workspace-stage { background: radial-gradient(circle at 18% 14%, rgba(74, 105, 190, .18), transparent 30%), radial-gradient(circle at 84% 26%, rgba(117, 69, 92, .15), transparent 35%), linear-gradient(145deg, #171a24 0%, #1d1d26 48%, #151822 100%); }
+.workspace-stage > * { transition: opacity 180ms cubic-bezier(.2,.75,.3,1), transform 180ms cubic-bezier(.2,.75,.3,1); }
+.workspace-stage.is-leaving > * { opacity: 0; transform: translateY(-4px); pointer-events: none; transition-duration: 120ms; }
+.workspace-stage.is-entering > * { opacity: 0; transform: translateY(6px); pointer-events: none; transition: none; }
+.workspace-stage.is-preparing-editor > * { opacity:0 !important; transform:none !important; pointer-events:none; transition:none !important; }
+.workspace-stage.is-revealing-editor > * { transform:none; transition:none; animation:workspace-editor-reveal 220ms cubic-bezier(.2,.75,.3,1) both; pointer-events:none; }
+.editor-opening-shell { position:fixed; z-index:850; inset:0; pointer-events:none; }
+.editor-opening-shell.is-revealing { animation:workspace-shell-exit 220ms cubic-bezier(.2,.75,.3,1) both; }
+.editor-opening-announcement { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+.editor-opening-tool { display:flex; min-height:var(--editor-rail-item-height); flex:none; flex-direction:column; align-items:center; justify-content:center; gap:4px; color:var(--text-soft); font-size:10px; }
+.editor-opening-preview { min-height:0; display:flex; flex-direction:column; gap:14px; align-items:center; justify-content:center; color:var(--text-soft); font-size:13px; }
+.editor-opening-preview .kelios-logo { width:40px; height:40px; }
+.editor-opening-timeline { overflow:hidden; }
+.editor-opening-toolbar { height:64px; display:flex; align-items:center; justify-content:space-between; padding:16px; gap:20px; border-bottom:1px solid var(--line); }
+.editor-opening-toolbar span { width:100px; height:18px; border-radius:8px; background:rgba(175,188,218,.1); }
+.editor-opening-toolbar span:nth-child(2) { width:40px; height:40px; border-radius:50%; }
+.editor-opening-tracks { padding:30px 44px 16px 52px; display:flex; flex-direction:column; gap:12px; }
+.editor-opening-tracks span { display:block; height:40px; border-radius:5px; background:rgba(130,148,200,.1); }
+:root:not([data-window-maximized="true"]) .editor-opening-timeline { height:208px; }
+:root:not([data-window-maximized="true"]) .editor-opening-toolbar { height:52px; }
+:root:not([data-window-maximized="true"]) .editor-opening-tracks span { height:24px; }
+@keyframes workspace-shell-exit { from {opacity:1} to {opacity:0} }
+@keyframes workspace-editor-reveal { from {opacity:0} to {opacity:1} }
+
+@media (prefers-reduced-motion: reduce) {
+    .workspace-stage > * { opacity: 1 !important; transform: none !important; transition: none !important; }
+    .workspace-switcher { opacity: 1 !important; transition: none !important; }
+    .workspace-stage.is-revealing-editor > *, .editor-opening-shell { animation:none !important; }
+}
+

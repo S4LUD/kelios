@@ -1,3 +1,11 @@
+use editor_loading_cache::{
+    combined_cache_path, editor_thumbnail_cache_path, read_valid_combined_cache,
+    source_fingerprint, write_combined_project_cache,
+};
+#[cfg(test)]
+use editor_loading_cache::upgrade_combined_cache_project;
+use editor_loading_catalog::list_editor_recordings_blocking;
+
 fn make_editor_session(
     app: &tauri::AppHandle,
     output_path: std::path::PathBuf,
@@ -10,13 +18,24 @@ fn make_editor_session(
     };
     // Backfill companion audio metadata for imports saved by earlier builds.
     // No source rewriting or extra audio timeline is needed.
-    let imported_videos: Vec<_> = project.assets.iter().filter(|asset| asset.kind == AssetKind::Video
-        && asset.display_name.is_some() && !asset.is_element
-        && project.imported_video_audio_asset(&asset.id).is_none()).cloned().collect();
+    let imported_videos: Vec<_> = project
+        .assets
+        .iter()
+        .filter(|asset| {
+            asset.kind == AssetKind::Video
+                && asset.display_name.is_some()
+                && !asset.is_element
+                && project.imported_video_audio_asset(&asset.id).is_none()
+        })
+        .cloned()
+        .collect();
     for asset in imported_videos {
         let path = asset_root.join(&asset.relative_path);
         if kelios_encode::probe_media(&path).is_ok_and(|probe| probe.has_audio) {
-            project.register_imported_video_audio(&asset.id, kelios_encode::summarize_media_audio(&path).unwrap_or(None));
+            project.register_imported_video_audio(
+                &asset.id,
+                kelios_encode::summarize_media_audio(&path).unwrap_or(None),
+            );
         }
     }
     let asset_paths: Vec<EditorAssetPath> = project
@@ -29,13 +48,17 @@ fn make_editor_session(
                 AssetKind::Image => Some(path.to_string_lossy().into_owned()),
                 AssetKind::Video => {
                     let cache = if output_path.is_dir() {
-                        Some(asset_root
-                            .join(".kelios-thumbnails")
-                            .join(format!("asset-{index}-{}.jpg", asset.id)))
+                        Some(
+                            asset_root
+                                .join(".kelios-thumbnails")
+                                .join(format!("asset-{index}-{}.jpg", asset.id)),
+                        )
                     } else {
                         editor_thumbnail_cache_path(app, &path).ok()
                     };
-                    cache.as_deref().and_then(|cache| cached_editor_thumbnail(&path, cache))
+                    cache
+                        .as_deref()
+                        .and_then(|cache| cached_editor_thumbnail(&path, cache))
                         .map(|thumbnail| thumbnail.to_string_lossy().into_owned())
                 }
                 _ => None,
@@ -47,8 +70,13 @@ fn make_editor_session(
             }
         })
         .collect();
-    let source_aspect_ratio = project.canvas_reference_asset()
-        .and_then(|reference| asset_paths.iter().find(|asset| asset.asset_id == reference.id))
+    let source_aspect_ratio = project
+        .canvas_reference_asset()
+        .and_then(|reference| {
+            asset_paths
+                .iter()
+                .find(|asset| asset.asset_id == reference.id)
+        })
         .and_then(|asset| kelios_encode::probe_media(std::path::Path::new(&asset.path)).ok())
         .and_then(|probe| match (probe.width, probe.height) {
             (Some(width), Some(height)) if height > 0 => Some(f64::from(width) / f64::from(height)),
@@ -60,7 +88,9 @@ fn make_editor_session(
         .flatten();
     EditorSession {
         edit_revision: EditorRevision::fresh(),
-        manifest_fingerprint: editor_manifest_fingerprint(app, &output_path).ok().flatten(),
+        manifest_fingerprint: editor_manifest_fingerprint(app, &output_path)
+            .ok()
+            .flatten(),
         output_path: output_path.to_string_lossy().into_owned(),
         project,
         asset_paths,
@@ -124,8 +154,13 @@ fn read_editor_project(
                 asset.relative_path
             ));
         }
-        if asset.generated && !manifest.element_designs.contains_key(&asset.id)
-            && canonical_asset.extension().and_then(|extension| extension.to_str()) == Some("png") {
+        if asset.generated
+            && !manifest.element_designs.contains_key(&asset.id)
+            && canonical_asset
+                .extension()
+                .and_then(|extension| extension.to_str())
+                == Some("png")
+        {
             if let Some(kind) = asset.display_name.as_deref().map(str::to_ascii_lowercase) {
                 if let Some((_, svg)) = editor_element_definition(&kind) {
                     kelios_encode::render_svg_asset(svg.as_bytes(), &canonical_asset).map_err(
@@ -153,140 +188,6 @@ fn read_editor_project(
             .map_err(|error| format!("could not repair project asset paths: {error}"))?;
     }
     Ok((canonical_root, manifest))
-}
-
-fn source_fingerprint(path: &std::path::Path) -> Result<(u64, u128), String> {
-    let metadata = path
-        .metadata()
-        .map_err(|error| format!("could not inspect recording: {error}"))?;
-    if !metadata.is_file() {
-        return Err(String::from("selected recording is not a file"));
-    }
-    let modified_ms = metadata
-        .modified()
-        .ok()
-        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|duration| duration.as_millis())
-        .unwrap_or(0);
-    Ok((metadata.len(), modified_ms))
-}
-
-fn combined_cache_path(
-    app: &tauri::AppHandle,
-    source: &std::path::Path,
-) -> Result<std::path::PathBuf, String> {
-    // Stable FNV-1a avoids leaking the source filename into application data
-    // and does not depend on Rust's deliberately unspecified default hasher.
-    let identity = if cfg!(windows) {
-        source.to_string_lossy().to_lowercase()
-    } else {
-        source.to_string_lossy().into_owned()
-    };
-    let hash = identity
-        .as_bytes()
-        .iter()
-        .fold(0xcbf29ce484222325u64, |hash, byte| {
-            (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
-        });
-    let cache_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("could not locate Kelios application data: {error}"))?
-        .join("editor-projects");
-    Ok(cache_dir.join(format!("{hash:016x}.json")))
-}
-
-fn editor_thumbnail_cache_path(
-    app: &tauri::AppHandle,
-    source: &std::path::Path,
-) -> Result<std::path::PathBuf, String> {
-    let canonical_source = source
-        .canonicalize()
-        .map_err(|error| format!("could not resolve thumbnail source: {error}"))?;
-    Ok(combined_cache_path(app, &canonical_source)?.with_extension("jpg"))
-}
-
-fn write_combined_project_cache(
-    app: &tauri::AppHandle,
-    source: &std::path::Path,
-    project: &ProjectManifest,
-) -> Result<(), String> {
-    let canonical_source = source
-        .canonicalize()
-        .map_err(|error| format!("could not resolve recording path: {error}"))?;
-    let (source_len, source_modified_ms) = source_fingerprint(&canonical_source)?;
-    project
-        .validate()
-        .map_err(|error| format!("combined editor project is invalid: {error}"))?;
-    let cache_path = combined_cache_path(app, &canonical_source)?;
-    let cache_dir = cache_path
-        .parent()
-        .ok_or_else(|| String::from("editor cache directory is invalid"))?;
-    std::fs::create_dir_all(cache_dir)
-        .map_err(|error| format!("could not create editor cache: {error}"))?;
-    let payload = CombinedProjectCache {
-        source_path: canonical_source.to_string_lossy().into_owned(),
-        source_len,
-        source_modified_ms,
-        project: project.clone(),
-    };
-    let bytes = kelios_project::serialize_bounded_json(&payload, kelios_project::MAX_PROJECT_CACHE_BYTES)
-        .map_err(|error| format!("could not encode editor cache: {error}"))?;
-    if bytes.len() as u64 > MAX_EDITOR_DOCUMENT_BYTES { return Err("project exceeds the supported cache size".into()); }
-    let temporary = cache_path.with_extension(format!("{}.tmp", std::process::id()));
-    let mut file = std::fs::File::create(&temporary)
-        .map_err(|error| format!("could not create editor cache: {error}"))?;
-    std::io::Write::write_all(&mut file, &bytes)
-        .map_err(|error| format!("could not write editor cache: {error}"))?;
-    file.sync_all()
-        .map_err(|error| format!("could not flush editor cache: {error}"))?;
-    drop(file);
-    if !cache_path.exists() {
-        return std::fs::rename(&temporary, &cache_path)
-            .map_err(|error| format!("could not publish editor cache: {error}"));
-    }
-    let previous = cache_path.with_extension("previous.json");
-    let _ = std::fs::remove_file(&previous);
-    std::fs::rename(&cache_path, &previous)
-        .map_err(|error| format!("could not back up editor cache: {error}"))?;
-    if let Err(error) = std::fs::rename(&temporary, &cache_path) {
-        let _ = std::fs::rename(&previous, &cache_path);
-        return Err(format!("could not publish editor cache: {error}"));
-    }
-    Ok(())
-}
-
-fn read_valid_combined_cache(
-    app: &tauri::AppHandle,
-    canonical_source: &std::path::Path,
-) -> Option<ProjectManifest> {
-    const MAX_CACHE_BYTES: u64 = MAX_EDITOR_DOCUMENT_BYTES;
-    let (source_len, source_modified_ms) = source_fingerprint(canonical_source).ok()?;
-    let cache_path = combined_cache_path(app, canonical_source).ok()?;
-    let previous = cache_path.with_extension("previous.json");
-    let source_filename = canonical_source.file_name()?.to_str()?;
-    for candidate in [&cache_path, &previous] {
-        let Ok(metadata) = candidate.metadata() else { continue };
-        if !metadata.is_file() || metadata.len() > MAX_CACHE_BYTES { continue; }
-        let Ok(bytes) = editor_read_bounded(&candidate, MAX_CACHE_BYTES) else { continue };
-        let Ok(mut cache) = serde_json::from_slice::<CombinedProjectCache>(&bytes) else { continue };
-        let Ok(project) = upgrade_combined_cache_project(&cache.project) else { continue };
-        cache.project = project;
-        let valid = cache.source_path == canonical_source.to_string_lossy()
-            && cache.source_len == source_len
-            && cache.source_modified_ms == source_modified_ms
-            && cache.project.assets.iter().any(|asset| {
-                asset.kind == AssetKind::Video && asset.relative_path == source_filename
-            })
-            && cache.project.validate().is_ok();
-        if valid { return Some(cache.project); }
-    }
-    None
-}
-
-fn upgrade_combined_cache_project(project: &ProjectManifest) -> Result<ProjectManifest, String> {
-    let bytes = serde_json::to_vec(project).map_err(|error| error.to_string())?;
-    kelios_project::decode_manifest(&bytes, &project.project_id).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -368,139 +269,22 @@ async fn list_editor_recordings(app: tauri::AppHandle) -> OpResult<Vec<EditorRec
     }
 }
 
-fn list_editor_recordings_blocking(app: &tauri::AppHandle) -> OpResult<Vec<EditorRecordingEntry>> {
-    // Listing may repair/recover manifests, so it shares the mutation boundary.
-    let state: State<AppState> = app.state();
-    let _mutation = state.20.lock().unwrap();
-    let recordings_dir = default_out_dir(app);
-    if !recordings_dir.exists() {
-        return OpResult::ok(Vec::new());
-    }
-    let canonical_root = match recordings_dir.canonicalize() {
-        Ok(root) => root,
-        Err(error) => return OpResult::err(format!("could not open recordings folder: {error}")),
-    };
-    let entries = match std::fs::read_dir(&canonical_root) {
-        Ok(entries) => entries,
-        Err(error) => return OpResult::err(format!("could not list recordings: {error}")),
-    };
-    let mut recordings = Vec::new();
-    for entry in entries.flatten() {
-        let Ok(path) = entry.path().canonicalize() else {
-            continue;
-        };
-        if !path.starts_with(&canonical_root) {
-            continue;
-        }
-        if protect_active_recording_path(&path).is_err() {
-            recordings.push(unavailable_recording_entry(&path, "Recording in progress"));
-            continue;
-        }
-        if path.is_dir() && path.join("project.json").is_file() {
-            let (project_root, project) = match recover_editor_transactions(app, &path)
-                .and_then(|_| read_editor_project(&path)) {
-                Ok(project) => project,
-                Err(error) => {
-                    eprintln!("could not list editor project {}: {error}", path.display());
-                    recordings.push(unavailable_recording_entry(&path, "Project details could not be loaded. Try opening it again."));
-                    continue;
-                }
-            };
-            let video_path = project
-                .assets
-                .iter()
-                .find(|asset| asset.kind == AssetKind::Video)
-                .and_then(|asset| project_root.join(&asset.relative_path).canonicalize().ok())
-                .filter(|asset_path| asset_path.starts_with(&project_root) && asset_path.is_file());
-            let thumbnail_path = video_path
-                .as_deref()
-                .and_then(|source| {
-                    cached_editor_thumbnail(source, &project_root.join(".kelios-thumbnail.jpg"))
-                })
-                .map(|path| path.to_string_lossy().into_owned());
-            let mut size_bytes = 0u64;
-            let mut modified_ms = 0u128;
-            for asset in &project.assets {
-                if let Ok(metadata) = project_root.join(&asset.relative_path).metadata() {
-                    size_bytes = size_bytes.saturating_add(metadata.len());
-                    modified_ms = modified_ms.max(metadata_modified_ms(&metadata));
-                }
-            }
-            recordings.push(EditorRecordingEntry {
-                path: project_root.to_string_lossy().into_owned(),
-                name: project.project_id.clone(),
-                thumbnail_path,
-                duration_s: Some(project.duration_seconds()),
-                track_count: project.tracks.len(),
-                size_bytes,
-                modified_ms,
-                load_error: None,
-            });
-            continue;
-        }
-        if path.is_dir() && is_standalone_kelios_recording(&path)
-            && (path.join("screen.mp4").is_file() || path.join("screen.mkv").is_file()) {
-            recordings.push(unavailable_recording_entry(&path, "Interrupted recording — not finalized"));
-            continue;
-        }
-        let extension = path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if !path.is_file()
-            || !matches!(extension.as_str(), "mp4" | "mkv")
-            || !is_standalone_kelios_recording(&path)
-        {
-            continue;
-        }
-        let Ok(metadata) = path.metadata() else {
-            continue;
-        };
-        let cached_project = read_valid_combined_cache(app, &path);
-        let thumbnail_cache = editor_thumbnail_cache_path(app, &path).ok();
-        recordings.push(EditorRecordingEntry {
-            path: path.to_string_lossy().into_owned(),
-            name: path
-                .file_stem()
-                .and_then(|name| name.to_str())
-                .unwrap_or("Kelios recording")
-                .to_owned(),
-            thumbnail_path: thumbnail_cache
-                .as_deref()
-                .and_then(|cache| cached_editor_thumbnail(&path, cache))
-                .map(|thumbnail| thumbnail.to_string_lossy().into_owned()),
-            duration_s: cached_project
-                .as_ref()
-                .map(ProjectManifest::duration_seconds),
-            track_count: cached_project
-                .as_ref()
-                .map(|project| project.tracks.len())
-                .unwrap_or(1),
-            size_bytes: metadata.len(),
-            modified_ms: metadata_modified_ms(&metadata),
-            load_error: None,
-        });
-    }
-    recordings.sort_by(|left, right| {
-        right
-            .modified_ms
-            .cmp(&left.modified_ms)
-            .then_with(|| left.name.cmp(&right.name))
-    });
-    recordings.truncate(500);
-    OpResult::ok(recordings)
-}
-
 fn unavailable_recording_entry(path: &std::path::Path, message: &str) -> EditorRecordingEntry {
     EditorRecordingEntry {
         path: path.to_string_lossy().into_owned(),
-        name: path.file_name().and_then(|name| name.to_str()).unwrap_or("Kelios recording").to_owned(),
+        name: path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("Kelios recording")
+            .to_owned(),
         thumbnail_path: None,
         duration_s: None,
         track_count: 0,
         size_bytes: 0,
-        modified_ms: path.metadata().map(|metadata| metadata_modified_ms(&metadata)).unwrap_or_default(),
+        modified_ms: path
+            .metadata()
+            .map(|metadata| metadata_modified_ms(&metadata))
+            .unwrap_or_default(),
         load_error: Some(message.to_owned()),
     }
 }
@@ -520,18 +304,36 @@ fn is_standalone_kelios_recording(path: &std::path::Path) -> bool {
 /// Only recognize recorder-owned raw folders, never arbitrary directories.
 /// Active-session and canonical-root protection must be checked by the caller.
 fn is_interrupted_recording_directory(path: &std::path::Path) -> bool {
-    if !path.is_dir() || path.extension().is_some() || !is_standalone_kelios_recording(path)
+    if !path.is_dir()
+        || path.extension().is_some()
+        || !is_standalone_kelios_recording(path)
         || path.join("project.json").exists()
-        || !(path.join("screen.mkv").is_file() || path.join("screen.mp4").is_file()) {
+        || !(path.join("screen.mkv").is_file() || path.join("screen.mp4").is_file())
+    {
         return false;
     }
-    let Ok(mut entries) = std::fs::read_dir(path) else { return false; };
+    let Ok(mut entries) = std::fs::read_dir(path) else {
+        return false;
+    };
     entries.all(|entry| {
-        let Ok(entry) = entry else { return false; };
-        let Ok(kind) = entry.file_type() else { return false; };
-        kind.is_file() && matches!(entry.file_name().to_str(),
-            Some("screen.mkv" | "screen.mp4" | "camera.mkv" | "camera.mp4"
-                | "microphone.wav" | "system-audio.wav"))
+        let Ok(entry) = entry else {
+            return false;
+        };
+        let Ok(kind) = entry.file_type() else {
+            return false;
+        };
+        kind.is_file()
+            && matches!(
+                entry.file_name().to_str(),
+                Some(
+                    "screen.mkv"
+                        | "screen.mp4"
+                        | "camera.mkv"
+                        | "camera.mp4"
+                        | "microphone.wav"
+                        | "system-audio.wav"
+                )
+            )
     })
 }
 
@@ -614,7 +416,9 @@ async fn open_editor_recording(path: String, app: tauri::AppHandle) -> OpResult<
     match tauri::async_runtime::spawn_blocking(move || {
         let state: State<AppState> = app.state();
         open_editor_recording_blocking(path, app.clone(), state)
-    }).await {
+    })
+    .await
+    {
         Ok(result) => result,
         Err(_) => OpResult::err("editor project could not be opened"),
     }
@@ -638,7 +442,9 @@ fn open_editor_recording_blocking(
         }
         Err(error) => return OpResult::err(format!("recording is unavailable: {error}")),
     };
-    if let Err(error) = protect_active_recording_path(&selected) { return OpResult::err(error); }
+    if let Err(error) = protect_active_recording_path(&selected) {
+        return OpResult::err(error);
+    }
     let loaded = if selected.is_dir() {
         recover_editor_transactions(&app, &selected).and_then(|_| read_editor_project(&selected))
     } else if selected
@@ -646,7 +452,8 @@ fn open_editor_recording_blocking(
         .map(|parent| parent.join("project.json").is_file())
         .unwrap_or(false)
     {
-        recover_editor_transactions(&app, selected.parent().unwrap()).and_then(|_| read_editor_project(selected.parent().unwrap()))
+        recover_editor_transactions(&app, selected.parent().unwrap())
+            .and_then(|_| read_editor_project(selected.parent().unwrap()))
     } else {
         read_combined_recording(&app, &selected)
     };

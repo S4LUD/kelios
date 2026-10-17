@@ -1,37 +1,20 @@
 use super::*;
 
-pub(super) fn spawn_demo_thread(
-    schedule: Vec<(u64, usize)>,
-    clock: MediaClock,
-    tx: Sender<kelios_hotkeys::HotkeyEvent>,
-    stop: Arc<AtomicBool>,
-) -> Result<JoinHandle<()>> {
-    std::thread::Builder::new()
-        .name("kelios-demo".into())
-        .spawn(move || {
-            for (at_ms, preset_index) in schedule {
-                while !clock.is_started() {
-                    if stop.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(2));
-                }
-                while clock.elapsed() < Duration::from_millis(at_ms) {
-                    if stop.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    let remaining = Duration::from_millis(at_ms).saturating_sub(clock.elapsed());
-                    std::thread::sleep(remaining.min(Duration::from_millis(10)));
-                }
-                if stop.load(Ordering::Relaxed) {
-                    return;
-                }
-                info!("demo toggle: preset index {preset_index} at t={at_ms}ms");
-                let _ = tx.send(kelios_hotkeys::HotkeyEvent { preset_index });
-            }
-        })
-        .context("failed to spawn demo thread")
-}
+#[path = "recording_loop/camera.rs"]
+mod camera;
+#[path = "recording_loop/demo.rs"]
+mod demo;
+#[path = "recording_loop/interactions.rs"]
+mod interactions;
+#[path = "recording_loop/preview.rs"]
+mod preview;
+
+pub(super) use demo::spawn_demo_thread;
+use interactions::{
+    RecordingDragButtons, normalized_interaction_position, push_interaction, recorded_cursor,
+};
+use preview::make_native_recording_preview;
+pub(super) use preview::make_recording_preview;
 
 pub(super) const NANOS_PER_SECOND: u128 = 1_000_000_000;
 
@@ -151,11 +134,16 @@ pub(super) fn run_transform(
         if paused.load(Ordering::Acquire) {
             if let Some(kind) = drag_buttons.update(cursor.lock().unwrap().primary_down, true) {
                 let position = last_interaction_position.unwrap_or((5000, 5000));
-                push_interaction(&interactions, kelios_project::InteractionEvent {
-                    at_ticks: clock.elapsed().as_micros() as u64,
-                    kind,
-                    x: position.0, y: position.1, cursor: kelios_project::CursorAppearance::Arrow,
-                });
+                push_interaction(
+                    &interactions,
+                    kelios_project::InteractionEvent {
+                        at_ticks: clock.elapsed().as_micros() as u64,
+                        kind,
+                        x: position.0,
+                        y: position.1,
+                        cursor: kelios_project::CursorAppearance::Arrow,
+                    },
+                );
             }
             match frame_rx.recv_timeout(Duration::from_millis(25)) {
                 Ok(frame) => last_frame = Some(frame),
@@ -204,14 +192,30 @@ pub(super) fn run_transform(
         let sample = *cursor.lock().unwrap();
         if let Some(kind) = drag_buttons.update(sample.primary_down, false) {
             let press = (kind == kelios_project::InteractionKind::PointerDown)
-                .then(|| clicks.lock().unwrap().iter().rev().find(|click| !click.right).copied()).flatten();
-            let position = press.map_or_else(|| normalized_interaction_position(sample.x, sample.y, source),
-                |click| normalized_interaction_position(click.x, click.y, source));
-            push_interaction(&interactions, kelios_project::InteractionEvent {
-                at_ticks: now.saturating_mul(1_000),
-                kind,
-                x: position.0, y: position.1, cursor: recorded_cursor(sample.kind),
-            });
+                .then(|| {
+                    clicks
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .rev()
+                        .find(|click| !click.right)
+                        .copied()
+                })
+                .flatten();
+            let position = press.map_or_else(
+                || normalized_interaction_position(sample.x, sample.y, source),
+                |click| normalized_interaction_position(click.x, click.y, source),
+            );
+            push_interaction(
+                &interactions,
+                kelios_project::InteractionEvent {
+                    at_ticks: now.saturating_mul(1_000),
+                    kind,
+                    x: position.0,
+                    y: position.1,
+                    cursor: recorded_cursor(sample.kind),
+                },
+            );
         }
         if sample.updated_ms > 0 {
             let position = normalized_interaction_position(sample.x, sample.y, source);
@@ -277,82 +281,16 @@ pub(super) fn run_transform(
         } else {
             transformer.process(&frame.data, crop)?
         };
-        // Webcam PiP under the cursor overlay: latest frame only, placed
-        // per the configured corner (`Auto` avoids the zoom focus).
-        if composite_camera && camera_enabled.load(Ordering::Acquire) {
-            let current_feed = cam
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone();
-            if let Some(feed) = current_feed.as_ref() {
-                let raw = feed.slot.lock().unwrap().clone();
-                if let Some(raw) = raw {
-                    if let Some(requested_width) = feed.pip_width {
-                        let (width, height) = crate::camera_composition::camera_dimensions(
-                            requested_width,
-                            feed.shape,
-                            source,
-                        );
-                        let stale = prepared_cam.as_ref().is_none_or(|frame| {
-                            frame.sequence != raw.sequence
-                                || frame.width != width
-                                || frame.height != height
-                        });
-                        if stale {
-                            prepared_cam = kelios_cam::resize_bgra_frame(&raw, width, height);
-                        }
-                    } else {
-                        prepared_cam = Some(raw);
-                    }
-                }
-                if let Some(cf) = prepared_cam.as_ref() {
-                    let (px, py) = match feed.placement {
-                        CameraPlacement::Corner(corner) => {
-                            pip_current =
-                                kelios_focus::resolve_pip_corner(kelios_focus::PipResolveInput {
-                                    source_size: kelios_focus::Vec2::new(src_w, src_h),
-                                    focus,
-                                    pip_size: kelios_focus::Vec2::new(
-                                        cf.width as f32,
-                                        cf.height as f32,
-                                    ),
-                                    margin: 24.0,
-                                    requested: corner,
-                                    current: pip_current,
-                                });
-                            kelios_focus::pip_position(
-                                src_w,
-                                src_h,
-                                cf.width as f32,
-                                cf.height as f32,
-                                24.0,
-                                pip_current,
-                            )
-                        }
-                        CameraPlacement::Absolute { x, y } => (
-                            x.clamp(0, source.0.saturating_sub(cf.width) as i32) as f32,
-                            y.clamp(0, source.1.saturating_sub(cf.height) as i32) as f32,
-                        ),
-                    };
-                    transform::overlay_pip(
-                        &mut out,
-                        source.0,
-                        source.1,
-                        &cf.data,
-                        px as u32,
-                        py as u32,
-                        cf.width,
-                        cf.height,
-                        if feed.shape == CameraShape::Circle {
-                            cf.width / 2
-                        } else {
-                            16
-                        },
-                        3,
-                    );
-                }
-            }
-        }
+        camera::overlay_camera(
+            &mut out,
+            source,
+            focus,
+            &cam,
+            &camera_enabled,
+            composite_camera,
+            &mut prepared_cam,
+            &mut pip_current,
+        );
         // Annotations live in source-relative coordinates, so they remain
         // aligned while cursor-focused zoom changes the output crop.
         if burn_annotations {
@@ -472,8 +410,11 @@ pub(super) fn run_transform(
                 };
                 &annotated_preview
             };
-            let frame=if cfg!(windows) {make_native_recording_preview(preview_source,source.0,source.1,preview_sequence)}
-                else {make_recording_preview(preview_source,source.0,source.1,preview_sequence)};
+            let frame = if cfg!(windows) {
+                make_native_recording_preview(preview_source, source.0, source.1, preview_sequence)
+            } else {
+                make_recording_preview(preview_source, source.0, source.1, preview_sequence)
+            };
             if let Some(frame) = frame {
                 *preview.lock().unwrap_or_else(|value| value.into_inner()) = Some(frame);
                 last_preview_ms = now;
@@ -509,107 +450,6 @@ pub(super) fn run_transform(
         stats.frames_dropped_transform.load(Ordering::Relaxed)
     );
     Ok(())
-}
-
-const MAX_INTERACTION_EVENTS: usize = 1_000_000;
-
-#[derive(Default)]
-struct RecordingDragButtons { down: bool, await_release: bool }
-impl RecordingDragButtons {
-    fn update(&mut self, held: bool, paused: bool) -> Option<kelios_project::InteractionKind> {
-        if !held { self.await_release = false; }
-        if paused { self.await_release = held; }
-        let next = held && !paused && !self.await_release;
-        if next == self.down { return None; }
-        self.down = next;
-        Some(if next { kelios_project::InteractionKind::PointerDown } else { kelios_project::InteractionKind::PointerUp })
-    }
-}
-
-fn normalized_interaction_position(x: f32, y: f32, source: (u32, u32)) -> (u16, u16) {
-    let normalized = |value: f32, extent: u32| {
-        if extent <= 1 || !value.is_finite() {
-            return 0;
-        }
-        (value.clamp(0.0, extent.saturating_sub(1) as f32) * 10_000.0
-            / extent.saturating_sub(1) as f32)
-            .round() as u16
-    };
-    (normalized(x, source.0), normalized(y, source.1))
-}
-
-fn push_interaction(
-    interactions: &Arc<Mutex<Vec<kelios_project::InteractionEvent>>>,
-    event: kelios_project::InteractionEvent,
-) {
-    let mut events = interactions
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if events.len() < MAX_INTERACTION_EVENTS {
-        events.push(event);
-    }
-}
-
-fn recorded_cursor(kind: kelios_capture::CursorKind) -> kelios_project::CursorAppearance {
-    match kind {
-        kelios_capture::CursorKind::Arrow => kelios_project::CursorAppearance::Arrow,
-        kelios_capture::CursorKind::Hand => kelios_project::CursorAppearance::Hand,
-        kelios_capture::CursorKind::Grabbing => kelios_project::CursorAppearance::Grabbing,
-        kelios_capture::CursorKind::Pencil => kelios_project::CursorAppearance::Pencil,
-        kelios_capture::CursorKind::IBeam => kelios_project::CursorAppearance::IBeam,
-        kelios_capture::CursorKind::Hidden => kelios_project::CursorAppearance::Hidden,
-    }
-}
-
-pub(super) fn make_recording_preview(
-    bgra: &[u8],
-    source_width: u32,
-    source_height: u32,
-    sequence: u64,
-) -> Option<RecordingPreviewFrame> {
-    const MAX_WIDTH: u32 = 1280;
-    const MAX_HEIGHT: u32 = 720;
-    let expected_len = usize::try_from(source_width)
-        .ok()?
-        .checked_mul(usize::try_from(source_height).ok()?)?
-        .checked_mul(4)?;
-    if source_width == 0 || source_height == 0 || bgra.len() != expected_len {
-        return None;
-    }
-    let scale = (MAX_WIDTH as f64 / source_width as f64)
-        .min(MAX_HEIGHT as f64 / source_height as f64)
-        .min(1.0);
-    let width = (source_width as f64 * scale).round().max(1.0) as u32;
-    let height = (source_height as f64 * scale).round().max(1.0) as u32;
-    let mut rgba = vec![0u8; width as usize * height as usize * 4];
-    let source_columns = (0..width)
-        .map(|x| (u64::from(x) * u64::from(source_width) / u64::from(width)) as usize * 4)
-        .collect::<Vec<_>>();
-    for y in 0..height {
-        let source_y = (u64::from(y) * u64::from(source_height) / u64::from(height)) as usize;
-        let source_row = source_y * source_width as usize * 4;
-        let destination_row = y as usize * width as usize * 4;
-        for (x, source_column) in source_columns.iter().copied().enumerate() {
-            let source_index = source_row + source_column;
-            let destination_index = destination_row + x * 4;
-            rgba[destination_index] = bgra[source_index + 2];
-            rgba[destination_index + 1] = bgra[source_index + 1];
-            rgba[destination_index + 2] = bgra[source_index];
-            rgba[destination_index + 3] = bgra[source_index + 3];
-        }
-    }
-    Some(RecordingPreviewFrame {
-        data: Arc::from(rgba),
-        width,
-        height,
-        sequence,
-        bgra:false,
-    })
-}
-
-fn make_native_recording_preview(bgra:&[u8],width:u32,height:u32,sequence:u64) -> Option<RecordingPreviewFrame> {
-    if width==0 || height==0 || u64::from(width)*u64::from(height)*4!=bgra.len() as u64 {return None;}
-    Some(RecordingPreviewFrame {data:Arc::from(bgra),width,height,sequence,bgra:true})
 }
 
 #[cfg(test)]

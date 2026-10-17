@@ -1,3 +1,4 @@
+import {readEditorPanelSources, readEditorTimelineSources, readNativeNarrationSources, readNativeSpeechSources} from './read-editor-panel-sources.mjs';
 // Native IPC/UI contract regressions; no app launch or network requests.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -17,7 +18,7 @@ assert(ui.includes('Apply captions'));
 assert(ui.includes('cancel_editor_captions'));
 assert(source('src-tauri/tauri.conf.json').includes('resources/speech/**/*'));
 const timeline=source('src/app/features/editor/caption_timeline.rs');
-assert(source('src/app/features/editor/editor_timeline.rs').includes('caption_timeline::CaptionTimeline'));
+assert(readEditorTimelineSources().includes('caption_timeline::CaptionTimeline'));
 assert(timeline.includes('transcript.segments'));
 assert(timeline.includes('ondoubleclick'));
 assert(timeline.includes('oncontextmenu'));
@@ -47,11 +48,11 @@ for (const event of ['onclick', 'ondoubleclick', 'onpointerdown', 'onpointerup']
     assert(dialog.includes(`${event}: move |event| event.stop_propagation()`));
 }
 assert(!timeline.includes('DeleteTranscriptWords'));
-assert(!source('src/app/features/editor/editor_tools_panel.rs').includes('class: "editor-transcript-list"'));
+assert(!readEditorPanelSources().includes('class: "editor-transcript-list"'));
 assert(native.includes('original_audio_asset'));
 assert(native.includes('midpoint<chunk.start || midpoint>=chunk.end'));
 assert(native.includes('context.start'));
-const speech=source('src-tauri/src/app/speech/mod.rs');
+const speech=readNativeSpeechSources();
 assert(speech.includes('parakeet-tdt-0.6b-v2-int8'));
 assert(speech.includes('speech_ranges'));
 assert(speech.includes('result.durations'));
@@ -67,7 +68,7 @@ assert(voiceUi.includes('transcript.segments.iter().take(50)'));
 assert(!voiceUi.includes('readonly:caption_track().is_some()'));
 assert(!voiceUi.includes('text.set(String::new())'));
 assert(voiceUi.includes('completed.set(0);total.set(0)'));
-const captionsPanel=source('src/app/features/editor/editor_tools_panel.rs');
+const captionsPanel=readEditorPanelSources();
 assert(captionsPanel.includes('caption_timeline::CaptionStyleControls'));
 const captionSettings=source('src/app/features/editor/caption_timeline.rs');
 assert(captionSettings.includes('segmented app-choice-switch editor-caption-style-picker'));
@@ -76,7 +77,7 @@ assert(captionSettings.includes('Style applies to all captions in the video.'));
 assert(!captionsPanel.includes('editor-caption-output-toggle enabled'));
 assert(source('assets/styles.css').includes('.segmented.app-choice-switch'));
 assert(source('src-tauri/src/app/commands/editor_narration.rs').includes('local_speech::VoiceSynth'));
-const narration=source('src-tauri/src/app/commands/editor_narration.rs');
+const narration=readNativeNarrationSources();
 assert(narration.includes('caption_track_id'));
 assert(narration.includes('segment.start_ticks'));
 assert(narration.includes('fit_caption_voice'));

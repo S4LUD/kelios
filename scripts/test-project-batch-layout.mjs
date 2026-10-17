@@ -1,3 +1,5 @@
+import {readRecorderCssSources} from './read-recorder-css-sources.mjs';
+import {readEditorCssSources} from './read-editor-css-sources.mjs';
 // Real project/header styles, no native app or media capture.
 import assert from 'node:assert/strict';
 import {readFileSync,mkdtempSync} from 'node:fs';
@@ -5,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createRequire} from 'node:module';
 const {chromium}=createRequire(import.meta.url)(process.env.KELIOS_PLAYWRIGHT_MODULE||'playwright');
-const css=['styles.css','recorder.css','editor.css','project_picker.css'].map(name=>readFileSync(new URL(`../assets/${name}`,import.meta.url),'utf8')).join('\n');
+const css=['styles.css','recorder.css','editor.css','project_picker.css'].map((name)=>name === 'editor.css' ? readEditorCssSources() : name === 'recorder.css' ? readRecorderCssSources() : readFileSync(new URL(`../assets/${name}`,import.meta.url),'utf8')).join('\n');
 const output=mkdtempSync(join(tmpdir(),'kelios-project-batch-'));
 const browser=await chromium.launch({headless:true});
 try {

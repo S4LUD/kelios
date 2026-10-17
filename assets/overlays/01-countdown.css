@@ -1,0 +1,51 @@
+.countdown-card {
+    display: flex;
+    align-items: center;
+    flex-direction: column;
+    gap: 18px;
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+}
+
+.countdown-number {
+    font-size: 72px;
+    font-weight: 650;
+    line-height: 1;
+    letter-spacing: -0.06em;
+    animation-duration: 900ms;
+    animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+    animation-fill-mode: both;
+    will-change: transform, opacity;
+}
+
+.countdown-tick-even { animation-name: countdown-tick-even; }
+.countdown-tick-odd { animation-name: countdown-tick-odd; }
+
+@keyframes countdown-tick-even {
+    0% { opacity: 0; transform: scale(0.88); }
+    18% { opacity: 1; transform: scale(1); }
+    76% { opacity: 1; transform: scale(1); }
+    100% { opacity: 0; transform: scale(1.04); }
+}
+
+@keyframes countdown-tick-odd {
+    0% { opacity: 0; transform: scale(0.88); }
+    18% { opacity: 1; transform: scale(1); }
+    76% { opacity: 1; transform: scale(1); }
+    100% { opacity: 0; transform: scale(1.04); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .countdown-number { animation: none; }
+}
+.countdown-skip { width: auto; min-height: 28px; padding: 0 6px; color: rgba(255, 255, 255, 0.78); background: transparent; border: 0; border-radius: 0; box-shadow: none; font-size: var(--type-body); }
+.countdown-skip:hover { color: #fff; background: transparent; }
+
+.countdown-screen {
+    width: 100vw;
+    height: 100vh;
+    background: rgba(8, 9, 11, 0.48);
+    backdrop-filter: none;
+}
+

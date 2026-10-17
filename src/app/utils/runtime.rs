@@ -10,8 +10,86 @@ static RECORDER_CSS: Asset = asset!(
     "/assets/recorder.css",
     AssetOptions::css().with_static_head(true)
 );
+// Preserve recorder rule order before editor styles in both startup paths.
+static RECORDER_SHELL_CSS: Asset = asset!(
+    "/assets/recorder/00-shell.css",
+    AssetOptions::css().with_static_head(true)
+);
+static RECORDER_HOME_CSS: Asset = asset!(
+    "/assets/recorder/01-home.css",
+    AssetOptions::css().with_static_head(true)
+);
+static RECORDER_WORKSPACE_CSS: Asset = asset!(
+    "/assets/recorder/02-workspace.css",
+    AssetOptions::css().with_static_head(true)
+);
+static RECORDER_SETTINGS_CSS: Asset = asset!(
+    "/assets/recorder/03-settings.css",
+    AssetOptions::css().with_static_head(true)
+);
+static RECORDER_SOURCE_PICKER_CSS: Asset = asset!(
+    "/assets/recorder/04-source-picker.css",
+    AssetOptions::css().with_static_head(true)
+);
+static RECORDER_THEME_CSS: Asset = asset!(
+    "/assets/recorder/05-theme.css",
+    AssetOptions::css().with_static_head(true)
+);
+static RECORDER_LICENSING_CSS: Asset = asset!(
+    "/assets/recorder/06-licensing.css",
+    AssetOptions::css().with_static_head(true)
+);
+static RECORDER_SETTINGS_UTILITIES_CSS: Asset = asset!(
+    "/assets/recorder/07-settings-utilities.css",
+    AssetOptions::css().with_static_head(true)
+);
 static EDITOR_CSS: Asset = asset!(
     "/assets/editor.css",
+    AssetOptions::css().with_static_head(true)
+);
+// Keep editor modules in their original cascade order, before project styles.
+static EDITOR_SHELL_CSS: Asset = asset!(
+    "/assets/editor/00-shell.css",
+    AssetOptions::css().with_static_head(true)
+);
+static EDITOR_EFFECTS_CSS: Asset = asset!(
+    "/assets/editor/01-effects.css",
+    AssetOptions::css().with_static_head(true)
+);
+static EDITOR_NAVIGATION_CSS: Asset = asset!(
+    "/assets/editor/02-navigation.css",
+    AssetOptions::css().with_static_head(true)
+);
+static EDITOR_WORKSPACE_CSS: Asset = asset!(
+    "/assets/editor/03-workspace.css",
+    AssetOptions::css().with_static_head(true)
+);
+static EDITOR_PANELS_CSS: Asset = asset!(
+    "/assets/editor/04-panels.css",
+    AssetOptions::css().with_static_head(true)
+);
+static EDITOR_AI_CSS: Asset = asset!(
+    "/assets/editor/05-ai.css",
+    AssetOptions::css().with_static_head(true)
+);
+static EDITOR_PREVIEW_CSS: Asset = asset!(
+    "/assets/editor/06-preview.css",
+    AssetOptions::css().with_static_head(true)
+);
+static EDITOR_TIMELINE_CSS: Asset = asset!(
+    "/assets/editor/07-timeline.css",
+    AssetOptions::css().with_static_head(true)
+);
+static EDITOR_DRAWER_CSS: Asset = asset!(
+    "/assets/editor/08-drawer.css",
+    AssetOptions::css().with_static_head(true)
+);
+static EDITOR_CREATOR_CSS: Asset = asset!(
+    "/assets/editor/09-creator.css",
+    AssetOptions::css().with_static_head(true)
+);
+static EDITOR_DOCK_CSS: Asset = asset!(
+    "/assets/editor/10-dock.css",
     AssetOptions::css().with_static_head(true)
 );
 static PROJECT_PICKER_CSS: Asset = asset!(
@@ -20,6 +98,35 @@ static PROJECT_PICKER_CSS: Asset = asset!(
 );
 static OVERLAYS_CSS: Asset = asset!(
     "/assets/overlays.css",
+    AssetOptions::css().with_static_head(true)
+);
+// Preserve overlay rule order in runtime links and the path-sorted static head.
+static OVERLAYS_CAPTURE_SELECTION_CSS: Asset = asset!(
+    "/assets/overlays/00-capture-selection.css",
+    AssetOptions::css().with_static_head(true)
+);
+static OVERLAYS_COUNTDOWN_CSS: Asset = asset!(
+    "/assets/overlays/01-countdown.css",
+    AssetOptions::css().with_static_head(true)
+);
+static OVERLAYS_FLOATING_CONTROLS_CSS: Asset = asset!(
+    "/assets/overlays/02-floating-controls.css",
+    AssetOptions::css().with_static_head(true)
+);
+static OVERLAYS_ANNOTATIONS_CSS: Asset = asset!(
+    "/assets/overlays/03-annotations.css",
+    AssetOptions::css().with_static_head(true)
+);
+static OVERLAYS_NOTIFICATIONS_CSS: Asset = asset!(
+    "/assets/overlays/04-notifications.css",
+    AssetOptions::css().with_static_head(true)
+);
+static OVERLAYS_CAMERA_CSS: Asset = asset!(
+    "/assets/overlays/05-camera.css",
+    AssetOptions::css().with_static_head(true)
+);
+static OVERLAYS_RESPONSIVE_CSS: Asset = asset!(
+    "/assets/overlays/06-responsive.css",
     AssetOptions::css().with_static_head(true)
 );
 static TELEPROMPTER_CSS: Asset = asset!(
@@ -50,9 +157,35 @@ pub(super) fn Stylesheets() -> Element {
     rsx! {
         link { rel: "stylesheet", href: BASE_CSS }
         link { rel: "stylesheet", href: RECORDER_CSS }
+        link { rel: "stylesheet", href: RECORDER_SHELL_CSS }
+        link { rel: "stylesheet", href: RECORDER_HOME_CSS }
+        link { rel: "stylesheet", href: RECORDER_WORKSPACE_CSS }
+        link { rel: "stylesheet", href: RECORDER_SETTINGS_CSS }
+        link { rel: "stylesheet", href: RECORDER_SOURCE_PICKER_CSS }
+        link { rel: "stylesheet", href: RECORDER_THEME_CSS }
+        link { rel: "stylesheet", href: RECORDER_LICENSING_CSS }
+        link { rel: "stylesheet", href: RECORDER_SETTINGS_UTILITIES_CSS }
         link { rel: "stylesheet", href: EDITOR_CSS }
+        link { rel: "stylesheet", href: EDITOR_SHELL_CSS }
+        link { rel: "stylesheet", href: EDITOR_EFFECTS_CSS }
+        link { rel: "stylesheet", href: EDITOR_NAVIGATION_CSS }
+        link { rel: "stylesheet", href: EDITOR_WORKSPACE_CSS }
+        link { rel: "stylesheet", href: EDITOR_PANELS_CSS }
+        link { rel: "stylesheet", href: EDITOR_AI_CSS }
+        link { rel: "stylesheet", href: EDITOR_PREVIEW_CSS }
+        link { rel: "stylesheet", href: EDITOR_TIMELINE_CSS }
+        link { rel: "stylesheet", href: EDITOR_DRAWER_CSS }
+        link { rel: "stylesheet", href: EDITOR_CREATOR_CSS }
+        link { rel: "stylesheet", href: EDITOR_DOCK_CSS }
         link { rel: "stylesheet", href: PROJECT_PICKER_CSS }
         link { rel: "stylesheet", href: OVERLAYS_CSS }
+        link { rel: "stylesheet", href: OVERLAYS_CAPTURE_SELECTION_CSS }
+        link { rel: "stylesheet", href: OVERLAYS_COUNTDOWN_CSS }
+        link { rel: "stylesheet", href: OVERLAYS_FLOATING_CONTROLS_CSS }
+        link { rel: "stylesheet", href: OVERLAYS_ANNOTATIONS_CSS }
+        link { rel: "stylesheet", href: OVERLAYS_NOTIFICATIONS_CSS }
+        link { rel: "stylesheet", href: OVERLAYS_CAMERA_CSS }
+        link { rel: "stylesheet", href: OVERLAYS_RESPONSIVE_CSS }
         link { rel: "stylesheet", href: TELEPROMPTER_CSS }
         link { rel: "stylesheet", href: NOTES_CSS }
         link { rel: "stylesheet", href: DROPDOWNS_CSS }

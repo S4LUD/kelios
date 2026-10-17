@@ -1,3 +1,4 @@
+import {readRecorderCssSources} from './read-recorder-css-sources.mjs';
 // Source wiring guards complement Rust readiness/lifecycle tests; they do not
 // establish visual frame pacing of a packaged Windows app.
 import assert from 'node:assert/strict';
@@ -8,7 +9,7 @@ assert(workspace.indexOf('transition.set(WorkspaceTransition::PreparingEditor)')
 assert(workspace.indexOf('wait_for_editor_presentation().await')<workspace.indexOf('transition.set(WorkspaceTransition::RevealingEditor)'));
 assert.match(workspace,/video\.ready_state\(\)>=2&&!video\.seeking\(\)/);
 assert.match(workspace,/elapsed>=2_000\.0/,'Slow or missing media must not strand the app hidden');
-const css=read('assets/recorder.css');
+const css=readRecorderCssSources();
 assert.match(css,/\.workspace-stage\.is-preparing-editor[^}]*opacity:0 !important/);
 assert.match(css,/\.workspace-stage\.is-revealing-editor[^}]*transform:none[^}]*animation:workspace-editor-reveal/,'Editor opening fades only; transforming a fixed-position workspace breaks layout');
 assert.match(read('src/app.rs'),/inert:workspace_transition\(\)\.inert_attribute\(\)/);

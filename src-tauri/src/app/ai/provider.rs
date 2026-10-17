@@ -1,3 +1,19 @@
+#[path = "provider/errors.rs"]
+mod errors;
+#[path = "provider/models.rs"]
+mod models;
+#[path = "provider/responses.rs"]
+mod responses;
+use errors::{classify_error, retry_delay};
+#[cfg(test)]
+use errors::status_error;
+use models::{ModelLimits, model_limits};
+#[cfg(test)]
+use models::price;
+use responses::probe_call;
+pub(crate) use responses::bounded_thinking;
+pub(super) use responses::{readable_thinking, response_message};
+
 use super::{AiError, Qualification, RoutingPolicy, credentials::ApiKey};
 use reqwest::{
     Client, Method,
@@ -73,55 +89,6 @@ pub async fn cancelable<T>(
         }
         tokio::select! {result=&mut future=>return result,_=tokio::time::sleep(Duration::from_millis(50))=>{}}
     }
-}
-fn status_error(status: u16) -> AiError {
-    match status {
-        401 => AiError::InvalidKey,
-        402 => AiError::Credits,
-        403 => AiError::Refused,
-        404 => AiError::RouteUnavailable,
-        400 | 422 => AiError::UnsupportedModel,
-        _ => AiError::Connection,
-    }
-}
-fn classify_error(status: u16, path: &str, body: &[u8]) -> AiError {
-    if status == 404 && path == "/api/v1/chat/completions" {
-        // Inspect bounded data locally; only return a fixed safe category,
-        // never provider text, metadata, paths, prompts or credentials.
-        if let Ok(value) = serde_json::from_slice::<Value>(body) {
-            let message = value["error"]["message"]
-                .as_str()
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if message.contains("data policy")
-                || message.contains("data policies")
-                || message.contains("privacy")
-                || message.contains("zero data retention")
-                || message.contains("zdr")
-            {
-                return AiError::PrivacyRoute;
-            }
-        }
-    }
-    status_error(status)
-}
-fn retry_delay(
-    status: u16,
-    header: Option<&str>,
-    attempt: usize,
-) -> Result<Option<Duration>, AiError> {
-    if !matches!(status, 429 | 502 | 503 | 504) || attempt >= 2 {
-        return Ok(None);
-    }
-    let seconds = match header {
-        Some(v) => v.parse::<u64>().map_err(|_| AiError::Connection)?,
-        None => (attempt + 1) as u64,
-    };
-    // Refuse an excessive/unparseable wait, never retry earlier than requested.
-    if seconds > 30 {
-        return Err(AiError::Connection);
-    }
-    Ok(Some(Duration::from_secs(seconds)))
 }
 pub struct Transport {
     config: super::profiles::ApiConfig,
@@ -354,51 +321,6 @@ impl Transport {
     }
 }
 
-pub(crate) fn bounded_thinking<'a>(parts: impl IntoIterator<Item=&'a str>) -> String {
-    let mut output=String::new();
-    for part in parts {
-        if !output.is_empty() && !part.is_empty() && output.len()<16384 {output.push('\n');}
-        for ch in part.chars() {
-            if output.len()+ch.len_utf8()>16384 {return output;}
-            output.push(ch);
-        }
-    }
-    output
-}
-pub(super) fn readable_thinking(message:&Value) -> String {
-    for key in ["reasoning", "reasoning_content"] {
-        if let Some(text)=message[key].as_str().filter(|t|!t.is_empty()) {
-            return bounded_thinking([text]);
-        }
-    }
-    let mut parts=Vec::new();
-    if let Some(details)=message["reasoning_details"].as_array() {
-        for detail in details {
-            if matches!(detail["type"].as_str(),Some("reasoning.text"|"reasoning.summary")) {
-                if let Some(text)=detail["text"].as_str().or_else(||detail["summary"].as_str()) {parts.push(text);}
-            }
-        }
-    }
-    if let Some(blocks)=message["_kelios_anthropic_content"].as_array() {
-        for block in blocks {
-            if block["type"]=="thinking" {
-                if let Some(text)=block["thinking"].as_str() {parts.push(text);}
-            }
-        }
-    }
-    bounded_thinking(parts)
-}
-
-#[derive(Clone)]
-struct ModelLimits {
-    image_input: Option<bool>,
-    probe_reasoning: Option<Value>,
-    reasoning: Option<Value>,
-    context: u64,
-    completion: u64,
-    prompt_price: String,
-    completion_price: String,
-}
 async fn discover_limits(
     transport: &mut Transport,
     key: &ApiKey,
@@ -419,80 +341,6 @@ async fn discover_limits(
         completion: transport.config.output_tokens,
         prompt_price: "unknown".into(),
         completion_price: "unknown".into(),
-    })
-}
-fn price(value: &Value) -> Result<String, AiError> {
-    let text = value.as_str().ok_or(AiError::Budget)?;
-    if text.len() > 32 || text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit() || b == b'.')
-    {
-        return Err(AiError::Budget);
-    }
-    let price = text.parse::<f64>().map_err(|_| AiError::Budget)?;
-    if !price.is_finite() || price < 0.0 {
-        return Err(AiError::Budget);
-    }
-    Ok(text.to_owned())
-}
-fn model_limits(catalog: &Value, model: &str) -> Result<ModelLimits, AiError> {
-    let entries = catalog["data"].as_array().ok_or(AiError::Malformed)?;
-    let data = entries
-        .iter()
-        .find(|entry| entry["id"].as_str() == Some(model))
-        .ok_or(AiError::UnsupportedModel)?;
-    let params = data["supported_parameters"]
-        .as_array()
-        .ok_or(AiError::UnsupportedModel)?;
-    if !["tools", "tool_choice", "max_tokens"]
-        .iter()
-        .all(|p| params.iter().any(|v| v.as_str() == Some(p)))
-    {
-        return Err(AiError::UnsupportedModel);
-    }
-    for field in ["input_modalities", "output_modalities"] {
-        if !data["architecture"][field]
-            .as_array()
-            .is_some_and(|v| v.iter().any(|v| v.as_str() == Some("text")))
-        {
-            return Err(AiError::UnsupportedModel);
-        }
-    }
-    if data["architecture"]["tokenizer"]
-        .as_str()
-        .is_none_or(|v| v.is_empty())
-    {
-        return Err(AiError::Budget);
-    }
-    let context = data["context_length"].as_u64().ok_or(AiError::Budget)?;
-    let context = context.min(
-        data["top_provider"]["context_length"]
-            .as_u64()
-            .ok_or(AiError::Budget)?,
-    );
-    let completion = data["top_provider"]["max_completion_tokens"]
-        .as_u64()
-        .ok_or(AiError::Budget)?
-        .min(4096);
-    if context < 4096 || completion < 128 {
-        return Err(AiError::Budget);
-    }
-    Ok(ModelLimits {
-        image_input: Some(data["architecture"]["input_modalities"].as_array().is_some_and(|values|values.iter().any(|value|value=="image"))),
-        // Leave optional reasoning at the provider's default; do not force it off.
-        probe_reasoning: (data["reasoning"]["mandatory"] == true
-            && params.iter().any(|v| v == "reasoning"))
-        .then(|| json!({"enabled":true})),
-        reasoning: if completion >= 2048
-            && params.iter().any(|v| v == "reasoning")
-            && data["reasoning"]["supports_max_tokens"] == true
-        {
-            Some(json!({"enabled":true,"max_tokens":1024}))
-        } else {
-            None
-        },
-        context,
-        completion,
-        prompt_price: price(&data["pricing"]["prompt"])?,
-        completion_price: price(&data["pricing"]["completion"])?,
     })
 }
 fn probe_tool() -> Value {
@@ -521,50 +369,6 @@ fn body(
     }
     Ok(value)
 }
-pub(super) fn response_message(
-    response: &Value,
-    model: &str,
-    finish: &str,
-) -> Result<(Value, String), AiError> {
-    if response.get("error").is_some() {
-        return Err(AiError::Malformed);
-    }
-    // OpenRouter may normalize a routing suffix to the same model's canonical
-    // slug. Only exact match or removal of known endpoint-selection suffixes is
-    // accepted; a different model never inherits qualification.
-    let actual = response["model"].as_str().ok_or(AiError::Malformed)?;
-    let canonical = model
-        .strip_suffix(":free")
-        .or_else(|| model.strip_suffix(":nitro"))
-        .unwrap_or(model);
-    if actual != model && actual != canonical {
-        return Err(AiError::UnsupportedModel);
-    }
-    let provider = response["provider"]
-        .as_str()
-        .filter(|p| !p.is_empty() && p.len() <= 128 && !p.chars().any(char::is_control))
-        .ok_or(AiError::Malformed)?
-        .to_owned();
-    let choices = response["choices"]
-        .as_array()
-        .filter(|v| v.len() == 1)
-        .ok_or(AiError::Malformed)?;
-    if choices[0]["finish_reason"].as_str() != Some(finish) {
-        if choices[0]["finish_reason"] == "length" {
-            return Err(AiError::Truncated);
-        }
-        return Err(AiError::Refused);
-    }
-    let message = choices[0]["message"].clone();
-    if message["role"] != "assistant" || message.get("refusal").is_some_and(|v| !v.is_null()) {
-        return Err(AiError::Refused);
-    }
-    if message.get("images").is_some() || message.get("audio").is_some() {
-        return Err(AiError::Malformed);
-    }
-    Ok((message, provider))
-}
-
 pub(super) async fn refresh_limits(
     transport: &mut Transport,
     key: &ApiKey,
@@ -584,29 +388,6 @@ pub(super) async fn refresh_limits(
         prompt_price: limits.prompt_price,
         completion_price: limits.completion_price,
     })
-}
-fn probe_call(message: &Value, marker: &str) -> Result<String, AiError> {
-    let calls = message["tool_calls"]
-        .as_array()
-        .filter(|v| v.len() == 1)
-        .ok_or(AiError::Malformed)?;
-    let call = &calls[0];
-    let id = call["id"]
-        .as_str()
-        .filter(|v| !v.is_empty() && v.len() <= 128 && !v.chars().any(char::is_control))
-        .ok_or(AiError::Malformed)?;
-    if call["type"] != "function" || call["function"]["name"] != "kelios_connection_probe" {
-        return Err(AiError::Malformed);
-    }
-    let args = call["function"]["arguments"]
-        .as_str()
-        .filter(|v| v.len() <= 1024)
-        .ok_or(AiError::Malformed)?;
-    let args: Value = serde_json::from_str(args).map_err(|_| AiError::Malformed)?;
-    if args != json!({"marker":marker}) {
-        return Err(AiError::Malformed);
-    }
-    Ok(id.to_owned())
 }
 pub async fn verify(
     key: ApiKey,

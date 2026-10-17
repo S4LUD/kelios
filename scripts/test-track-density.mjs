@@ -1,3 +1,5 @@
+import {readEditorCssSources} from './read-editor-css-sources.mjs';
+import {readEditorPanelSources, readEditorTimelineSources} from './read-editor-panel-sources.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
@@ -22,14 +24,14 @@ for (const initial of [undefined,'true','false']) {
   value=initial;emit();assert.equal(sent.length,3,'Restoring window state must restore its density preference');
   shutdown(true);await running;assert.equal(disconnected,1,'Unmount must remove the native-state observer');
 }
-const timeline=read('src/app/features/editor/editor_timeline.rs');
+const timeline=readEditorTimelineSources();
 assert.match(timeline,/aria_label:"Compact tracks",aria_pressed:compact/);
 assert.match(timeline,/span \{"Compact tracks"\}/,'Density toggle must explain itself without an icon tooltip');
 assert.doesNotMatch(timeline,/lucide_dioxus::Rows3/);
 assert.match(timeline,/density_preference.with_mut\(\|preference\|preference.toggle\(window_maximized\(\)\)\)/);
 assert.match(timeline,/if compact \{" compact"\}else\{""\}/);
-assert.match(timeline,/use_drop\(move \|\| \{if let Some\(watcher\)/);
-const css=read('assets/editor.css');
+assert.match(timeline,/use_drop\(move \|\| \{\s*if let Some\(watcher\)/);
+const css=readEditorCssSources();
 assert.match(css,/button.timeline-tool-button:disabled:hover \{ opacity:1; color:#777b89;/,
   'Disabled toolbar icons must remain visible instead of inheriting whole-button fading');
 assert.match(css,/button.timeline-tool-button > svg \{ display:block; flex:none; overflow:visible;/);
@@ -39,5 +41,5 @@ assert.match(css,/\.editor-window \.editor-timeline\.compact:not\(\.expanded\):n
 assert.match(css,/\.editor-timeline\.compact \.timeline-track-row \{ height:36px;/);
 assert.match(css,/\.editor-rail-tools \{[^}]*min-height:0;[^}]*overflow-y:auto;/);
 assert.match(css,/\.editor-tool-rail \{ --editor-rail-item-height:58px;[^}]*overflow-y:hidden;/);
-assert.match(read('src/app/features/editor/editor_tools_panel.rs'),/div \{class:"editor-rail-tools",\s*for \(value,label\) in EDITOR_TOOL_TABS/);
+assert.match(readEditorPanelSources(),/div \{class:"editor-rail-tools",\s*for \(value,label\) in EDITOR_TOOL_TABS/);
 console.log('PASS: native maximize/restore observation, duplicate suppression, teardown, manual density toggle, compact rows and independently scrolling tool rail. Desktop geometry remains unverified.');

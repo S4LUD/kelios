@@ -1,0 +1,44 @@
+.editor-window {
+    --editor-surface: #1e2029;
+    --editor-surface-divider: rgba(255,255,255,.1);
+    --editor-window-inset: 16px;
+    display: grid;
+    width: 100%;
+    height: 100vh;
+    padding: 62px 16px 16px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+    overflow: hidden;
+    background: radial-gradient(circle at 18% 14%, rgba(74,105,190,.18), transparent 30%), radial-gradient(circle at 84% 26%, rgba(117,69,92,.15), transparent 35%), linear-gradient(145deg, #171a24 0%, #1d1d26 48%, #151822 100%);
+}
+
+/* The native video target is below WebView children, never above edit UI.
+   Punch a hole only in background paint; do not mask captions or controls. */
+html.native-editor-active,
+html.native-editor-active body,
+html.native-editor-active .editor-window,
+html.native-editor-active .editor-preview-content,
+html.native-editor-active .editor-preview.fullscreen { background:transparent !important; }
+/* The canvas is another opaque ancestor of the video. Preserve its padding
+   color, but never paint it over the below-WebView native surface. */
+html.native-editor-active .editor-preview-canvas { background:transparent !important; }
+html.native-editor-active .editor-preview-canvas::before {
+    content:"";position:absolute;inset:0;pointer-events:none;
+    background:var(--native-editor-canvas-background, #000);
+    mask-image:linear-gradient(#fff,#fff),linear-gradient(#fff,#fff);
+    mask-size:100% 100%,var(--native-editor-w) var(--native-editor-h);
+    mask-position:0 0,var(--native-editor-content-x) var(--native-editor-content-y);
+    mask-repeat:no-repeat;mask-composite:exclude;
+}
+html.native-editor-active .editor-window { isolation:isolate; }
+html.native-editor-active .editor-window::before {
+    content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
+    background:var(--native-editor-background);
+    mask-image:linear-gradient(#fff,#fff),linear-gradient(#fff,#fff);
+    mask-size:100% 100%,var(--native-editor-w) var(--native-editor-h);
+    mask-position:0 0,var(--native-editor-x) var(--native-editor-y);
+    mask-repeat:no-repeat;mask-composite:exclude;
+}
+html.native-editor-active #editor-preview-content > video[data-editor-video-active="true"] {opacity:0 !important;}
+
+.editor-main { display: flex; min-width: 0; min-height: 0; flex-direction: column; gap: 16px; }

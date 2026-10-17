@@ -36,6 +36,9 @@ const checks = [
   'test-project-opening.mjs',
   'test-dropdown-placement.mjs',
   'test-filter-samples.mjs',
+  'test-editor-css-loading.mjs',
+  'test-overlay-css-loading.mjs',
+  'test-recorder-css-loading.mjs',
 ];
 const git = args => {
   const result = spawnSync('git', args, {cwd:root, encoding:'utf8', timeout:10000});

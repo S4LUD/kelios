@@ -1,9 +1,12 @@
+import {readNativeImportSources} from './read-editor-panel-sources.mjs';
+import {readEditorCssSources} from './read-editor-css-sources.mjs';
+import {readEditorPanelSources, readEditorPreviewSources, readEditorTimelineSources} from './read-editor-panel-sources.mjs';
 // Offline layout wiring guards, not a screenshot/browser test.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const read = p => readFileSync(new URL('../'+p,import.meta.url),'utf8');
-const css=read('assets/editor.css'), window=read('src/app/screens/editor_window.rs');
-const tools=read('src/app/features/editor/editor_tools_panel.rs');
+const css=readEditorCssSources(), window=read('src/app/screens/editor_window.rs');
+const tools=readEditorPanelSources();
 assert.match(css,/\.editor-workspace \{ position:relative; overflow:visible;/);
 assert.match(css,/padding-left:calc\(64px \+ var\(--editor-left-drawer\)\)/);
 assert.match(css,/\.editor-window:not\(\.editor-library-view\)\s*\{[^}]*padding: 58px 0 0;/,'Anchor the timeline to the bottom/right workspace edges');
@@ -20,7 +23,7 @@ assert.doesNotMatch(window,/editor-window-header|editor-project-name-input|Choos
 assert.match(window,/class:"editor-rail-action editor-rail-export"/);
 assert.match(window,/onclick:move \|_\|export_launch\.set\(true\)/);
 const exporter=read('src/app/features/editor/editor_export.rs');
-const timeline=read('src/app/features/editor/editor_timeline.rs');
+const timeline=readEditorTimelineSources();
 assert.doesNotMatch(css,/57vw/, 'Preview must use the remaining workspace, not a viewport-based panel allowance');
 assert.match(css,/\.editor-preview \{\s*display: flex;\s*width: 100%;/);
 assert.match(css,/\.editor-preview-canvas > button\.editor-preview-fullscreen-toggle \{ position: absolute; right: 12px; bottom: 12px;/);
@@ -30,8 +33,9 @@ assert.match(css,/\.editor-window \.editor-timeline:not\(\.expanded\) \{ transit
   'Animate real timeline height so preview and timeline share one layout clock');
 assert.match(css,/\.editor-window \.editor-timeline:not\(\.expanded\):not\(\.minimized\) \{ min-height:64px; \}/,
   'Compact-window minimum height must not snap restore directly to 296px');
-const preview=read('src/app/features/editor/editor_preview.rs');
-assert.equal((preview.match(/let bounds=stage.get_bounding_client_rect\(\);/g)||[]).length,2,
+const preview=readEditorPreviewSources();
+const previewClock=read('src/app/features/editor/preview/playback_clock.rs');
+assert.equal((previewClock.match(/let bounds\s*=\s*stage.get_bounding_client_rect\(\);/g)||[]).length,2,
   'Playing and paused preview must follow subpixel resize geometry on every frame');
 assert.match(timeline,/inert:timeline_minimized\(\).then_some\(""\)/,'Collapsed tracks must not retain keyboard focus during fade-out');
 assert.doesNotMatch(css,/\.editor-timeline\.minimized[^}]*\.timeline-scroll \{ display:none/,
@@ -51,7 +55,7 @@ assert.match(css,/\.editor-panel-slot > :is\(\.editor-tools-panel,\.editor-ai-pa
 assert.match(timeline,/if event.key\(\)==Key::Escape[\s\S]*?timeline_expanded.set\(false\)/);
 assert.match(timeline,/trap_expanded_timeline_focus\(event.modifiers\(\).shift\(\)\)/);
 assert.match(timeline,/id:"timeline-expand-toggle"/);
-assert.match(timeline,/get_element_by_id\("timeline-expand-toggle"\)[^\n]*button.focus\(\)/);
+assert.match(timeline,/get_element_by_id\("timeline-expand-toggle"\)[\s\S]*?button.focus\(\)/);
 assert.match(exporter,/if !launch\(\) \{ return; \}/);
 assert.match(exporter,/query_selector_all\(\s*"\.editor-workspace"/);
 assert(window.indexOf('EditorExportControl {') > window.indexOf('section { class: "editor-no-project"'), 'Export modal owner remains outside the inert workspace');
@@ -79,5 +83,5 @@ assert.match(tools,/active_tool\(\) == "text"[\s\S]*?EditorTextPanel/);
 const elementsBody=tools.slice(tools.indexOf('fn EditorElementsPanel('),tools.indexOf('pub(super) fn ElementControls('));
 assert.doesNotMatch(elementsBody,/Add text|editor-text-element-create/);
 assert.match(tools,/key:"text-panel-\{clip.id\}",sidebar:true/);
-assert.match(read('src-tauri/src/app/commands/editor_import.rs'),/styled_text_element_svg\(&value, &font_family, &text_style\)/);
+assert.match(readNativeImportSources(),/styled_text_element_svg\(&value, &font_family, &text_style\)/);
 console.log('PASS: full-height rails, internal Back, shared preview/timeline drawer clearance, inert closed panels and persisted text-style wiring. Desktop geometry remains unverified.');

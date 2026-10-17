@@ -1,0 +1,167 @@
+.floating-recording-shell {
+    position: relative;
+    display: grid;
+    width: 100vw;
+    height: 100vh;
+    padding: 6px;
+    align-items: end;
+    justify-items: center;
+}
+
+.floating-delete-confirmation-shell {
+    display: grid;
+    width: 100vw;
+    height: 100vh;
+    padding: 6px;
+    overflow: hidden;
+    place-items: center;
+}
+
+html:has(.floating-delete-confirmation-shell),
+body:has(.floating-delete-confirmation-shell) {
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+    background: transparent;
+}
+
+.floating-delete-confirmation {
+    position: relative;
+    z-index: 3;
+    display: flex;
+    width: 100%;
+    min-height: 54px;
+    padding: 8px 9px 8px 12px;
+    align-items: center;
+    gap: 12px;
+    color: #27304d;
+    background: linear-gradient(145deg, rgba(239, 245, 255, .98), rgba(250, 245, 249, .98));
+    border: 0;
+    border-radius: 13px;
+    box-shadow: none;
+    font-size: 12px;
+    font-weight: 600;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(5px);
+    transition: opacity 140ms ease, transform 160ms cubic-bezier(.2,.8,.2,1);
+}
+
+.floating-delete-confirmation.open { opacity: 1; pointer-events: auto; transform: translateY(0); }
+
+.floating-delete-actions { display: flex; align-items: center; gap: 4px; }
+button.floating-delete-cancel,
+button.floating-delete-confirm { display: flex; width: auto; min-width: 0; min-height: 32px; padding: 0 10px; align-items: center; justify-content: center; border: 0; border-radius: 8px; box-shadow: none; font-size: 12px; }
+button.floating-delete-cancel { color: #59637e; background: rgba(255, 255, 255, .55); }
+button.floating-delete-cancel:hover { color: #27304d; background: rgba(255, 255, 255, .86); filter: none; transform: none; }
+button.floating-delete-confirm { color: #fff; background: #c8455a; }
+button.floating-delete-confirm:hover { background: #b93b50; filter: none; transform: none; }
+
+.floating-recording-pill {
+    display: flex;
+    width: 100%;
+    height: 52px;
+    padding: 6px;
+    align-items: center;
+    gap: 6px;
+    color: #27304d;
+    background: linear-gradient(145deg, rgba(239, 245, 255, .97), rgba(250, 245, 249, .97));
+    border: 0;
+    border-radius: 16px;
+    box-shadow: none;
+    backdrop-filter: blur(18px);
+}
+
+.floating-recording-status {
+    display: flex;
+    min-width: 78px;
+    height: 100%;
+    padding: 0 7px;
+    align-items: center;
+    gap: 8px;
+    cursor: move;
+}
+
+.recording-dot {
+    width: 8px;
+    height: 8px;
+    flex: 0 0 auto;
+    background: var(--danger);
+    border-radius: 50%;
+    box-shadow: 0 0 0 4px rgba(255, 104, 121, 0.13);
+}
+
+.recording-dot.paused { background: #f1b95e; box-shadow: 0 0 0 4px rgba(241, 185, 94, 0.13); }
+.recording-time { font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+button.floating-control-button {
+    flex: 1;
+    min-width: 0;
+    min-height: 38px;
+    padding: 0 12px;
+    color: #46516f;
+    background: rgba(255, 255, 255, .58);
+    border: 0;
+    border-radius: 10px;
+    box-shadow: none;
+    font-size: var(--type-body);
+}
+
+button.floating-control-button:hover { color: #27304d; background: rgba(255, 255, 255, .84); filter: none; transform: none; }
+button.floating-control-button:focus-visible,
+button.floating-menu-chevron:focus-visible { outline: 0; box-shadow: none; }
+
+button.floating-control-button.stop {
+    color: #46516f;
+    background: rgba(255, 255, 255, .58);
+}
+
+button.floating-control-button.stop:hover { color: #27304d; background: rgba(255, 255, 255, .84); }
+button.floating-control-button.delete { color: #b23c50; background: rgba(224, 92, 112, .11); }
+button.floating-control-button.delete:hover { color: #fff; background: #c8455a; }
+
+button.floating-control-button.mic {
+    display: grid;
+    width: 38px;
+    min-width: 38px;
+    padding: 0;
+    flex: 0 0 38px;
+    place-items: end center;
+}
+
+button.floating-control-button.mic svg { transition: color 80ms linear; }
+button.floating-control-button.mic.active svg { color: #5279e8; }
+button.floating-control-button.mic.muted { color: #b23c50; }
+button.floating-control-button.icon { display: grid; width: 38px; min-width: 38px; padding: 0; flex: 0 0 38px; place-items: center; }
+button.floating-control-button.system.active svg,
+button.floating-control-button.more.active svg { color: var(--accent-light); }
+button.floating-control-button.system.muted { color: #ffdfe3; background: rgba(255, 104, 121, 0.12); }
+button.floating-control-button.annotate { display: grid; width: 38px; min-width: 38px; padding: 0; flex: 0 0 38px; place-items: center; }
+button.floating-control-button.annotate.active,
+button.floating-control-button.annotate.visible { color: #5279e8; }
+.floating-split-control { display: flex; height: 38px; flex: 0 0 auto; align-items: stretch; overflow: hidden; background: rgba(255, 255, 255, .58); border: 0; border-radius: 10px; }
+.floating-split-control:has(button.floating-control-button.muted) { background: rgba(224, 92, 112, .11); }
+.floating-split-control button.floating-control-button { background: transparent; border: 0; border-radius: 0; }
+button.floating-menu-chevron { display: grid; width: 22px; min-width: 22px; min-height: 36px; padding: 0; place-items: center; color: #737d9f; background: transparent; border: 0; border-radius: 0; box-shadow: none; }
+button.floating-menu-chevron:hover,
+button.floating-menu-chevron.active { color: #27304d; background: rgba(82, 121, 232, .1); transform: none; }
+button.floating-control-button.camera.active svg { color: #5279e8; }
+button.floating-control-button.camera.muted { color: #b23c50; }
+
+.floating-recording-menu-shell { width: 100vw; height: auto; }
+.floating-recording-menu { display: flex; width: 100%; height: auto; padding: 7px; flex-direction: column; gap: 5px; color: #27304d; background: linear-gradient(145deg, rgba(239, 245, 255, .98), rgba(250, 245, 249, .98)); border: 0; border-radius: 13px; box-shadow: none; }
+html:has(.floating-recording-menu-shell),
+body:has(.floating-recording-menu-shell) { min-height: 0; overflow: hidden; background: transparent; }
+.floating-menu-title { padding: 5px 7px 2px; color: #737d9f; font-size: var(--type-supporting); }
+.floating-selection-menu { padding: 4px; gap: 1px; }
+.floating-selection-menu .floating-menu-title { padding: 2px 6px 3px; font-size: var(--type-metadata); line-height: 1.15; }
+.floating-camera-menu .floating-menu-section-title { margin-top: 4px; padding-top: 6px; border-top: 1px solid rgba(115, 125, 159, .18); }
+.floating-camera-menu .floating-source-list { max-height: 112px; }
+.floating-camera-color { display: flex; min-height: 30px; padding: 2px 7px; align-items: center; justify-content: space-between; gap: 10px; color: #737d9f; font-size: var(--type-metadata); }
+.floating-camera-color input { width: 30px; height: 24px; padding: 0; overflow: hidden; background: transparent; border: 0; border-radius: 6px; cursor: pointer; }
+.floating-source-list { display: flex; min-height: 0; max-height: 168px; flex-direction: column; gap: 1px; overflow-x: hidden; overflow-y: auto; }
+button.floating-source { display: block; width: 100%; min-height: 24px; padding: 0 7px; overflow: hidden; color: #737d9f; background: transparent; border: 0; border-radius: 6px; box-shadow: none; font-size: var(--type-metadata); line-height: 1; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+button.floating-source:hover,
+button.floating-source.active { color: #315ed2; background: rgba(82, 121, 232, .11); filter: none; transform: none; }
+

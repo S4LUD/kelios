@@ -1,7 +1,8 @@
+import {readEditorCssSources} from './read-editor-css-sources.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-const css = readFileSync(new URL('../assets/editor.css', import.meta.url), 'utf8');
+const css = readEditorCssSources();
 const rule = css.match(/\.timeline-ruler-label,\s*\.timeline-ruler,\s*\.timeline-ruler-add-spacer\s*\{([^}]+)\}/)?.[1];
 assert(rule, 'All three ruler cells share the sticky header rule');
 assert.match(rule, /position:\s*sticky/);

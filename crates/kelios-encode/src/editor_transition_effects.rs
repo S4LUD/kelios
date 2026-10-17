@@ -26,18 +26,13 @@ pub(super) fn expression(kind:TransitionKind)->String {
         Blur|Gauss=>{
             let blur=|source:&str| {
                 let mut terms=Vec::new();
-                if kind==Blur {
-                    for i in -4..=4 {terms.push(sample(source,&format!("X+W*0.04*(1-abs(2*P-1))*{i}/4"),"Y"));}
-                    format!("({})/9",terms.join("+"))
-                }else{
-                    let weights=[1,4,6,4,1];
+                    let weights=if kind==Gauss {[1,4,6,4,1]}else{[1,1,1,1,1]};
                     for (y,wy) in weights.iter().enumerate(){for (x,wx) in weights.iter().enumerate(){
-                        terms.push(format!("{}*({})",wx*wy,sample(source,&format!("X+W*0.008*(1-abs(2*P-1))*({x}-2)"),&format!("Y+H*0.008*(1-abs(2*P-1))*({y}-2)"))));
+                        terms.push(format!("{}*({})",wx*wy,sample(source,&format!("X+min(W,H)*0.008*(16*P*P*(1-P)*(1-P))*({x}-2)"),&format!("Y+min(W,H)*0.008*(16*P*P*(1-P)*(1-P))*({y}-2)"))));
                     }}
-                    format!("({})/256",terms.join("+"))
-                }
+                    format!("({})/{}",terms.join("+"),if kind==Gauss {256}else{25})
             };
-            blend(blur("a"),blur("b"))
+            format!("({})*(P*P*(3-2*P))+({})*(1-P*P*(3-2*P))",blur("a"),blur("b"))
         },
         ZoomIn|ZoomOut|SwirlIn|SwirlOut=>{
             let inward=matches!(kind,ZoomIn|SwirlIn);
@@ -57,4 +52,26 @@ pub(super) fn expression(kind:TransitionKind)->String {
         }
     };
     format!("if(gte(P,1),A,if(lte(P,0),B,({effect})))")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blur_styles_use_centered_two_axis_diffusion_and_eased_dissolve() {
+        for kind in [TransitionKind::Blur, TransitionKind::Gauss] {
+            let expr = expression(kind);
+            assert!(expr.contains("P*P*(3-2*P)"));
+            assert!(expr.contains("16*P*P*(1-P)*(1-P)"));
+            assert!(!expr.contains("W*0.04"));
+            for axis in ["X", "Y"] {
+                for offset in 0..5 {
+                    assert!(expr.contains(&format!("{axis}+min(W,H)*0.008*(16*P*P*(1-P)*(1-P))*({offset}-2)")));
+                }
+            }
+            assert!(expr.contains(if kind == TransitionKind::Gauss { "/256" } else { "/25" }));
+            assert!(expr.starts_with("if(gte(P,1),A,if(lte(P,0),B,"));
+        }
+    }
 }

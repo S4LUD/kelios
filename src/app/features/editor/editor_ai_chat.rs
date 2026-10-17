@@ -2,153 +2,20 @@ use super::setup::{Status, call};
 use super::*;
 use lucide_dioxus::ShieldAlert;
 
-fn append_chat_message(
-    mut messages: Signal<Vec<(String, String, String)>>,
-    mut history_start: Signal<usize>,
-    role: &str,
-    content: String,
-) {
-    let mut values = messages.write();
-    values.push((role.into(), content, String::new()));
-    let excess = values.len().saturating_sub(128);
-    if excess > 0 {
-        values.drain(..excess);
-    }
-    drop(values);
-    if excess > 0 {
-        let start = history_start.peek().saturating_sub(excess);
-        history_start.set(start);
-    }
-}
+#[path = "ai_chat/lifecycle.rs"]
+mod lifecycle;
+#[path = "ai_chat/models.rs"]
+mod models;
+#[path = "ai_chat/state.rs"]
+mod state;
+#[path = "ai_chat/submission.rs"]
+mod submission;
 
-fn prune_unanswered_turns(messages: &mut Vec<(String, String, String)>) {
-    while messages.last().is_some_and(|(role, _, _)| role == "user") {messages.pop();}
-}
-fn distinct_thinking(content: &str, thinking: &str) -> bool {
-    let thinking=thinking.trim();
-    !thinking.is_empty() && !content.contains(thinking)
-}
-fn newer_stream_update(expected:&str,last:u64,received:&str,sequence:u64) -> bool {
-    !expected.is_empty() && expected==received && sequence>last
-}
+use self::models::*;
+use lifecycle::{use_chat_connection, use_chat_stream};
+use state::ChatSignals;
+use submission::use_chat_submission;
 
-#[derive(Clone, Deserialize)]
-struct Proposal {
-    proposal_id: String,
-    approval_token: String,
-    revision: EditorRevisionInfo,
-}
-#[derive(Clone, Deserialize)]
-struct Plan {
-    #[serde(default)]
-    auto_apply: bool,
-    request_id: String,
-    message: String,
-    #[serde(default)]
-    thinking: String,
-    proposal: Option<Proposal>,
-}
-#[derive(Clone, Deserialize)]
-struct Change {
-    target: String,
-    field: String,
-    before: serde_json::Value,
-    after: serde_json::Value,
-}
-#[derive(Clone, Deserialize)]
-struct Review {
-    changes: Vec<Change>,
-    total: usize,
-    before_duration: String,
-    after_duration: String,
-    generated_assets: usize,
-    before_canvas: Option<(u32, u32)>,
-    after_canvas: Option<(u32, u32)>,
-    affected_tracks: Vec<(String, usize)>,
-}
-#[derive(Deserialize)]
-struct Applied {
-    session: EditorSessionInfo,
-    can_undo: bool,
-    can_redo: bool,
-    durable_receipt: bool,
-}
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct StreamPush {
-    ready: bool,
-    error: String,
-    request_id: String,
-    sequence: String,
-    text: String,
-    thinking: String,
-}
-fn revision(session: Signal<Option<EditorSessionInfo>>) -> Option<EditorRevisionInfo> {
-    session.peek().as_ref()?.edit_revision.clone()
-}
-async fn refresh_snapshot(
-    mut session: Signal<Option<EditorSessionInfo>>,
-) -> Result<EditorSessionInfo, String> {
-    let raw = invoke("get_editor_session", JsValue::UNDEFINED).await;
-    let next = serde_wasm_bindgen::from_value::<Option<EditorSessionInfo>>(raw)
-        .map_err(|_| "Could not refresh editor snapshot.".to_owned())?
-        .ok_or("Editor project closed.")?;
-    if session.peek().as_ref().is_none_or(|current| {
-        current.native_session_id() != next.native_session_id()
-            || current.output_path != next.output_path
-    }) {
-        return Err("Project changed; submit a new request.".into());
-    }
-    session.set(Some(next.clone()));
-    Ok(next)
-}
-fn ticks_seconds(value: &str, timebase: u32) -> String {
-    value
-        .parse::<u64>()
-        .ok()
-        .map(|v| format!("{:.1}s", v as f64 / f64::from(timebase.max(1))))
-        .unwrap_or_else(|| "Unknown".into())
-}
-fn review_summary(review: &Review, timebase: u32) -> Vec<String> {
-    let mut lines=Vec::new();
-    if review.before_duration!=review.after_duration {
-        lines.push(format!("Length: {} → {}",ticks_seconds(&review.before_duration,timebase),ticks_seconds(&review.after_duration,timebase)));
-    }
-    if let (Some((a,b)),Some((c,d)))=(review.before_canvas,review.after_canvas) {
-        if (a,b)!=(c,d){lines.push(format!("Video size: {a} × {b} → {c} × {d}"));}
-    }
-    for change in &review.changes {
-        let line=match change.field.as_str() {
-            "speed_milli" => match(change.before.as_u64(),change.after.as_u64()) {
-                (Some(a),Some(b))=>Some(format!("Speed: {}× → {}×",speed_label(a),speed_label(b))),_=>None,
-            },
-            "gain_milli"=>match(change.before.as_u64(),change.after.as_u64()){
-                (Some(a),Some(b))=>Some(format!("Volume: {}% → {}%",a/10,b/10)),_=>None,
-            },
-            "captions_enabled"=>Some(if change.after==true{"Turn captions on"}else{"Turn captions off"}.into()),
-            "caption_style"=>Some("Update caption style".into()),
-            "muted"=>Some(if change.after==true{"Mute audio"}else{"Unmute audio"}.into()),
-            "timeline_start_ticks"=>Some("Move clips on the timeline".into()),
-            "source_start_ticks"=>Some("Trim the video".into()),
-            "duration_ticks"|"source_duration_ticks"|"schema_version"=>None,
-            "text"=>Some("Update text or captions".into()),
-            "aspect"|"padding_percent"|"background_rgb"=>Some("Update video layout or background".into()),
-            _=>if change.target.contains("/video_adjustments/"){
-                Some(format!("Adjust {}",change.field.replace('_'," ")))
-            }else if change.target.contains("/transcripts/"){Some("Update captions".into())}
-            else if change.target.contains("/visual/"){Some("Update framing or appearance".into())}
-            else if change.target.contains("/audio/"){Some("Adjust audio".into())}
-            else{None},
-        };
-        if let Some(line)=line {if !lines.contains(&line){lines.push(line);}}
-    }
-    if review.generated_assets>0{lines.push("Add new text or graphics".into());}
-    if lines.is_empty(){lines.push("Update your video".into());}
-    lines
-}
-fn speed_label(value: u64) -> String {
-    format!("{:.2}",value as f64/1000.0).trim_end_matches('0').trim_end_matches('.').to_owned()
-}
 #[cfg(test)]
 fn compact(value: &serde_json::Value) -> String {
     let text = value.to_string();
@@ -158,55 +25,6 @@ fn compact(value: &serde_json::Value) -> String {
         text
     }
 }
-fn remap_time(before: &ProjectManifest, after: &ProjectManifest, seconds: f64) -> f64 {
-    let ticks = (seconds.max(0.0) * f64::from(before.timebase.ticks_per_second)).round() as u64;
-    let original = before
-        .tracks
-        .iter()
-        .filter(|t| t.kind == TrackKind::Screen)
-        .flat_map(|t| &t.clips)
-        .find(|c| {
-            ticks >= c.timeline_start_ticks
-                && ticks < c.timeline_start_ticks.saturating_add(c.duration_ticks)
-        });
-    let Some(original) = original else {
-        return seconds.clamp(0.0, after.duration_seconds());
-    };
-    let source = original.source_start_ticks
-        + original.source_offset_at(ticks - original.timeline_start_ticks);
-    let candidate = after
-        .tracks
-        .iter()
-        .filter(|t| t.kind == TrackKind::Screen)
-        .flat_map(|t| &t.clips)
-        .filter(|c| c.asset_id == original.asset_id)
-        .min_by_key(|c| {
-            let end = c
-                .source_start_ticks
-                .saturating_add(c.source_duration_ticks())
-                .saturating_sub(1);
-            (
-                source.abs_diff(source.clamp(c.source_start_ticks, end.max(c.source_start_ticks))),
-                c.id != original.id,
-                c.timeline_start_ticks,
-            )
-        });
-    candidate
-        .map(|c| {
-            let at = source.clamp(
-                c.source_start_ticks,
-                c.source_start_ticks
-                    .saturating_add(c.source_duration_ticks())
-                    .saturating_sub(1)
-                    .max(c.source_start_ticks),
-            );
-            (c.timeline_start_ticks + c.timeline_offset_at(at - c.source_start_ticks)) as f64
-                / f64::from(after.timebase.ticks_per_second.max(1))
-        })
-        .unwrap_or(seconds)
-        .clamp(0.0, after.duration_seconds())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,15 +81,6 @@ mod tests {
         );
     }
 }
-async fn discard(id: String) {
-    if !id.is_empty() {
-        let _ = call::<()>(
-            "cancel_ai_editor_request",
-            serde_json::json!({"requestId":id}),
-        )
-        .await;
-    }
-}
 #[component]
 pub(super) fn AiEditorChat(
     active: bool,
@@ -285,13 +94,13 @@ pub(super) fn AiEditorChat(
     selected_clip: Signal<String>,
 ) -> Element {
     let mut connection = use_signal(|| None::<Status>);
-    let mut messages = use_signal(|| Vec::<(String, String, String)>::new());
+    let messages = use_signal(|| Vec::<(String, String, String)>::new());
     let mut pending_message = use_signal(String::new);
-    let mut history_start = use_signal(|| 0usize);
-    let mut model_profile = use_signal(String::new);
+    let history_start = use_signal(|| 0usize);
+    let model_profile = use_signal(String::new);
     let mut switching_model = use_signal(|| false);
-    let mut connection_epoch = use_signal(|| 0u64);
-    let mut history_project = use_signal(|| {
+    let connection_epoch = use_signal(|| 0u64);
+    let history_project = use_signal(|| {
         session
             .peek()
             .as_ref()
@@ -319,11 +128,11 @@ pub(super) fn AiEditorChat(
     let mut streaming_text = use_signal(String::new);
     let mut streaming_thinking = use_signal(String::new);
     let mut show_thinking = use_signal(|| false);
-    let mut stream_ready = use_signal(|| false);
-    let mut stream_error = use_signal(String::new);
-    let mut stream_evaluator = use_signal(|| None::<document::Eval>);
-    let mut stream_sequence = use_signal(|| 0u64);
-    let mut stream_owner = use_signal(|| None::<EditorRevisionInfo>);
+    let stream_ready = use_signal(|| false);
+    let stream_error = use_signal(String::new);
+    let stream_evaluator = use_signal(|| None::<document::Eval>);
+    let stream_sequence = use_signal(|| 0u64);
+    let stream_owner = use_signal(|| None::<EditorRevisionInfo>);
     let mut applying = use_signal(|| false);
     let mut phase = use_signal(|| "Ready".to_owned());
     let mut error = use_signal(String::new);
@@ -331,11 +140,11 @@ pub(super) fn AiEditorChat(
     let mut result = use_signal(|| None::<Plan>);
     let mut review = use_signal(|| None::<Review>);
     let mut applied_revision = use_signal(|| None::<EditorRevisionInfo>);
-    let mut approval_mode=use_signal(||"review_first".to_owned());
-    let mut confirmed_approval_mode=use_signal(||"review_first".to_owned());
-    let mut approval_saving=use_signal(||false);
-    let mut failed_response=use_signal(||None::<(String,String)>);
-    let mut active_signal = use_signal(|| active);
+    let mut approval_mode = use_signal(|| "review_first".to_owned());
+    let mut confirmed_approval_mode = use_signal(|| "review_first".to_owned());
+    let mut approval_saving = use_signal(|| false);
+    let failed_response = use_signal(|| None::<(String, String)>);
+    let active_signal = use_signal(|| active);
     use_effect(move || {
         let _count = messages.read().len();
         let _pending = pending_message.read().clone();
@@ -348,6 +157,41 @@ pub(super) fn AiEditorChat(
         }
     });
     let mut owner_epoch = use_signal(|| 0u64);
+    let state = ChatSignals {
+        session,
+        comparison,
+        selected_clip,
+        connection,
+        messages,
+        pending_message,
+        history_start,
+        model_profile,
+        switching_model,
+        connection_epoch,
+        history_project,
+        instruction,
+        running,
+        streaming_text,
+        streaming_thinking,
+        stream_ready,
+        stream_error,
+        stream_evaluator,
+        stream_sequence,
+        stream_owner,
+        applying,
+        phase,
+        error,
+        request_id,
+        result,
+        review,
+        applied_revision,
+        approval_mode,
+        confirmed_approval_mode,
+        approval_saving,
+        failed_response,
+        active_signal,
+        owner_epoch,
+    };
     let invalidate_request = use_callback(move |()| {
         pending_message.set(String::new());
         streaming_text.set(String::new());
@@ -374,105 +218,23 @@ pub(super) fn AiEditorChat(
             wasm_bindgen_futures::spawn_local(discard(id));
         }
     });
-    use_effect(use_reactive!(|(active,)| {
-        active_signal.set(active);
-        let epoch = connection_epoch.peek().wrapping_add(1);
-        connection_epoch.set(epoch);
-        if active {
-            switching_model.set(true);
-            spawn(async move {
-                match call::<String>("get_ai_edit_approval",serde_json::json!({})).await {
-                    Ok(mode) if *active_signal.peek() && *connection_epoch.peek()==epoch=>{approval_mode.set(mode.clone());confirmed_approval_mode.set(mode);},
-                    Err(e) if *active_signal.peek() && *connection_epoch.peek()==epoch=>{approval_mode.set("review_first".into());confirmed_approval_mode.set("review_first".into());error.set(e);},
-                    _=>{},
-                }
-                let response = call::<Status>("get_ai_connection", serde_json::json!({})).await;
-                if *active_signal.peek() && *connection_epoch.peek() == epoch {
-                    match response {
-                        Ok(s) => {
-                            model_profile.set(s.active_profile.clone().unwrap_or_default());
-                            connection.set(Some(s));
-                        }
-                        Err(e) => {
-                            connection.set(None);
-                            error.set(e);
-                        }
-                    }
-                    switching_model.set(false);
-                }
-            });
+    use_chat_connection(active, state, invalidate_request);
+    use_chat_stream(state);
+    let apply_changes = use_callback(move |automatic: bool| {
+        if applying() || (!automatic && running()) {
+            return;
         }
-        if !active {
-            invalidate_request.call(());
-            switching_model.set(false);
-        }
-    }));
-    use_effect(move || {
-        let project = session
-            .read()
-            .as_ref()
-            .map(|s| s.output_path.clone())
-            .unwrap_or_default();
-        if project != *history_project.peek() {
-            failed_response.set(None);
-            history_project.set(project);
-            messages.set(Vec::new());
-            history_start.set(0);
-            instruction.set(String::new());
-            invalidate_request.call(());
-        }
-    });
-    use_effect(move || {
-        let current = session
-            .read()
-            .as_ref()
-            .and_then(|s| s.edit_revision.clone());
-        let expected = result
-            .read()
-            .as_ref()
-            .and_then(|r| r.proposal.as_ref().map(|p| p.revision.clone()));
-        if expected.is_some()
-            && current != expected
-            && !applying()
-            && applied_revision.peek().is_none()
-        {
-            comparison.set(None);
-            phase.set("Stale proposal — regenerate for the current project".into());
-        }
-    });
-    use_future(move || async move {
-        let mut listener=document::eval(include_str!("../../../../assets/editor-ai-stream.js"));
-        stream_evaluator.set(Some(listener));
-        while let Ok(update)=listener.recv::<StreamPush>().await {
-            if update.ready {stream_ready.set(true);continue;}
-            if !update.error.is_empty() {stream_error.set(update.error);continue;}
-            let Ok(sequence)=update.sequence.parse::<u64>() else {continue;};
-            if !*running.peek() || !*active_signal.peek() || !newer_stream_update(&request_id.peek(),*stream_sequence.peek(),&update.request_id,sequence)
-                || revision(session)!=*stream_owner.peek()
-                || update.text.len()>16384 || update.thinking.len()>16384 {continue;}
-            stream_sequence.set(sequence);
-            phase.set(if update.text.is_empty() && !update.thinking.is_empty() {"Thinking…"}else{"Responding…"}.into());
-            // An empty delta at a new tool/reasoning round is not a request
-            // to erase prose the user has already received.
-            if !update.text.is_empty() && *streaming_text.peek()!=update.text {streaming_text.set(update.text);}
-            if *streaming_thinking.peek()!=update.thinking {streaming_thinking.set(update.thinking);}
-        }
-    });
-    use_drop(move || {
-        if let Some(listener)=*stream_evaluator.peek() {let _=listener.send(serde_json::json!({"stop":true}));}
-        comparison.set(None);
-        let id = request_id.peek().clone();
-        wasm_bindgen_futures::spawn_local(discard(id));
-    });
-    let apply_changes=use_callback(move |automatic:bool| {
-        if applying()||(!automatic&&running()){return;}
-        let Some(p)=result.peek().as_ref().and_then(|r|r.proposal.clone()) else{return;};
+        let Some(p) = result.peek().as_ref().and_then(|r| r.proposal.clone()) else {
+            return;
+        };
         applying.set(true);
-        spawn(async move{
-            let _queue=editor_commands::wait_for_editor_edits().await;
+        spawn(async move {
+            let _queue = editor_commands::wait_for_editor_edits().await;
             comparison.set(None);
-            if revision(session)!=Some(p.revision.clone())||!*active_signal.peek(){
-                applying.set(false);error.set("Your video changed. Review an updated edit first.".into());return;
+            if revision(session) != Some(p.revision.clone()) || !*active_signal.peek() {
+                applying.set(false);
+                error.set("Your video changed. Review an updated edit first.".into());
+                return;
             }
             playing.set(false);
             match call::<Applied>("apply_editor_proposal",serde_json::json!({"proposalId":p.proposal_id,"approvalToken":p.approval_token,"automatic":automatic})).await {
@@ -488,189 +250,7 @@ pub(super) fn AiEditorChat(
             applying.set(false);
         });
     });
-    let send = use_callback(move |()| {
-        if !pro_ui().access().ai_editing { request_pro("AI-assisted editing requires Pro and your own provider key. Basic editing remains Free."); return; }
-        if running()
-            || applying()
-            || switching_model()
-            || approval_saving()
-            || instruction.peek().trim().is_empty()
-            || !connection.peek().as_ref().is_some_and(|s| {
-                s.has_key && !s.model.trim().is_empty() && s.active_profile.is_some()
-            })
-        {
-            return;
-        }
-        // Transfer ownership at Send, not after a successful provider reply.
-        // A failed attempt remains one retryable bubble, never composer text
-        // or an extra turn in the successful conversation history.
-        let sent_instruction = {
-            let mut draft = instruction.write();
-            std::mem::take(&mut *draft)
-        };
-        running.set(true);
-        failed_response.set(None);
-        pending_message.set(sent_instruction.clone());
-        error.set(String::new());
-        streaming_text.set(String::new());
-        streaming_thinking.set(String::new());
-        stream_sequence.set(0);
-        let epoch = owner_epoch.peek().wrapping_add(1);
-        owner_epoch.set(epoch);
-        phase.set("Preparing context…".into());
-        spawn(async move {
-            // Subscribe before inference begins: never miss the first chunk.
-            let listener_deadline=js_sys::Date::now()+5000.0;
-            while !*stream_ready.peek() {
-                if *owner_epoch.peek()!=epoch || !*active_signal.peek() {return;}
-                if !stream_error.peek().is_empty() {error.set(stream_error.peek().clone());running.set(false);return;}
-                if js_sys::Date::now()>listener_deadline {error.set("Chat stream listener did not start. Reopen the assistant panel.".into());running.set(false);return;}
-                next_animation_frame().await;
-            }
-            let _queue = editor_commands::wait_for_editor_edits().await;
-            if *owner_epoch.peek() != epoch || !*active_signal.peek() {
-                return;
-            }
-            if let Err(e) = refresh_snapshot(session).await {
-                if *owner_epoch.peek() == epoch {
-                    error.set(e);
-                    running.set(false);
-                }
-                return;
-            }
-            if *owner_epoch.peek() != epoch || !*active_signal.peek() {
-                return;
-            }
-            let Some(owner) = revision(session) else {
-                running.set(false);
-                return;
-            };
-            stream_owner.set(Some(owner.clone()));
-            // Sending authorizes this request's bounded conversation and
-            // structural metadata, not transcript text or media upload.
-            let grant: Option<serde_json::Value> = None;
-            let old = request_id.peek().clone();
-            comparison.set(None);
-            discard(old).await;
-            if *owner_epoch.peek() != epoch || !*active_signal.peek() {
-                return;
-            }
-            error.set(String::new());
-            result.set(None);
-            review.set(None);
-            applied_revision.set(None);
-            phase.set("Preparing context…".into());
-            {
-                let mut saved = messages.write();
-                prune_unanswered_turns(&mut saved);
-                let start = (*history_start.peek()).min(saved.len());
-                history_start.set(start);
-            }
-            let prior = messages
-                .peek()
-                .iter()
-                .skip(history_start())
-                .rev()
-                .take(8)
-                .cloned()
-                .collect::<Vec<_>>();
-            let mut conversation = Vec::new();
-            let mut history_bytes = 0usize;
-            for (role, content, _thinking) in prior.into_iter().rev() {
-                if content.len() > 16384 || history_bytes + content.len() > 16000 {
-                    continue;
-                }
-                history_bytes += content.len();
-                conversation.push(serde_json::json!({"role":role,"content":content}));
-            }
-            let selected = selected_clip.peek().clone();
-            let begin=call::<String>("begin_ai_editor_request",serde_json::json!({"instruction":sent_instruction,"conversation":conversation,"expectedRevision":owner,"sendProjectStructure":true,"transcriptGrant":grant,"analysisGrant":null,"selectedClip":if selected.is_empty(){None}else{Some(selected)}})).await;
-            drop(_queue); // Never hold the ordinary edit queue while networking.
-            match begin {
-                Ok(id) => {
-                    if *owner_epoch.peek() != epoch || !*active_signal.peek() {
-                        discard(id).await;
-                        return;
-                    }
-                    request_id.set(id.clone());
-                    if !*active_signal.peek() {
-                        discard(id).await;
-                        running.set(false);
-                        return;
-                    }
-                    let response =
-                        call::<Plan>("run_ai_editor_request", serde_json::json!({"requestId":id}))
-                            .await;
-                    if *owner_epoch.peek() != epoch {
-                        return;
-                    }
-                    match response {
-                        Ok(plan)
-                            if plan.request_id == *request_id.peek()
-                                && revision(session).as_ref() == Some(&owner)
-                                && *active_signal.peek() =>
-                        {
-                            if let Some(p) = &plan.proposal {
-                                let reviewed=call::<Review>("get_ai_proposal_review",serde_json::json!({"proposalId":p.proposal_id,"offset":0,"limit":20})).await;
-                                if *owner_epoch.peek() != epoch || !*active_signal.peek() {
-                                    return;
-                                }
-                                match reviewed {
-                                    Ok(r) => review.set(Some(r)),
-                                    Err(e) => error.set(e),
-                                }
-                                phase.set("Proposal ready — not applied".into());
-                            } else {
-                                phase.set("Ready".into());
-                            }
-                            streaming_text.set(String::new());
-                            pending_message.set(String::new());
-                            append_chat_message(messages, history_start, "user", sent_instruction.clone());
-                            append_chat_message(
-                                messages,
-                                history_start,
-                                "assistant",
-                                plan.message.clone(),
-                            );
-                            if let Some((_,_,thinking))=messages.write().last_mut() {*thinking=plan.thinking.clone();}
-                            let auto_apply=plan.auto_apply&&plan.proposal.is_some()&&error.peek().is_empty()
-                                &&confirmed_approval_mode.peek().as_str()=="auto_apply"&&!approval_saving();
-                            result.set(Some(plan));
-                            if auto_apply {apply_changes.call(true);}
-                        }
-                        Ok(_) => {
-                            pending_message.set(String::new());
-                            discard(request_id.peek().clone()).await;
-                            phase.set("Canceled or stale response ignored".into());
-                        }
-                        Err(e) => {
-                            let text=streaming_text.peek().clone();let thinking=streaming_thinking.peek().clone();
-                            if !text.is_empty()||!thinking.is_empty(){failed_response.set(Some((text,thinking)));}
-                            streaming_text.set(String::new());
-                            error.set(e);
-                            phase.set("Failed — nothing applied".into());
-                        }
-                    }
-                }
-                Err(e) => {
-                    error.set(e);
-                    phase.set("Could not start request".into());
-                }
-            }
-            if *owner_epoch.peek() == epoch {
-                streaming_text.set(String::new());
-                streaming_thinking.set(String::new());
-                running.set(false);
-            }
-        });
-    });
-    let retry = use_callback(move |()| {
-        if running() || applying() || switching_model() || !instruction.peek().is_empty() { return; }
-        let text = pending_message.peek().clone();
-        if text.trim().is_empty() { return; }
-        instruction.set(text);
-        send.call(());
-    });
+    let (send, retry) = use_chat_submission(state, apply_changes);
     let cancel = move |_| async move {
         pending_message.set(String::new());
         streaming_text.set(String::new());
@@ -802,13 +382,27 @@ pub(super) fn AiEditorChat(
         .read()
         .as_ref()
         .map_or(1_000_000, |s| s.project.timebase.ticks_per_second);
-    let choose_approval=use_callback(move|mode:String|{
-        if approval_saving(){return;}
-        let old=confirmed_approval_mode.peek().clone();approval_saving.set(true);
-        spawn(async move{
-            match call::<String>("set_ai_edit_approval",serde_json::json!({"mode":mode})).await{
-                Ok(saved)=>{approval_mode.set(saved.clone());confirmed_approval_mode.set(saved);},
-                Err(e)=>{if mode=="review_first"{approval_mode.set(mode.clone());confirmed_approval_mode.set(mode);}else{approval_mode.set(old);}error.set(e);},
+    let choose_approval = use_callback(move |mode: String| {
+        if approval_saving() {
+            return;
+        }
+        let old = confirmed_approval_mode.peek().clone();
+        approval_saving.set(true);
+        spawn(async move {
+            match call::<String>("set_ai_edit_approval", serde_json::json!({"mode":mode})).await {
+                Ok(saved) => {
+                    approval_mode.set(saved.clone());
+                    confirmed_approval_mode.set(saved);
+                }
+                Err(e) => {
+                    if mode == "review_first" {
+                        approval_mode.set(mode.clone());
+                        confirmed_approval_mode.set(mode);
+                    } else {
+                        approval_mode.set(old);
+                    }
+                    error.set(e);
+                }
             }
             approval_saving.set(false);
         });

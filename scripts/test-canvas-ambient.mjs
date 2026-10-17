@@ -1,3 +1,5 @@
+import {readEditorCssSources} from './read-editor-css-sources.mjs';
+import {readEditorPanelSources, readExportGraphSources} from './read-editor-panel-sources.mjs';
 // Synthetic presentation/lifecycle checks. No user files or live decoder.
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -63,10 +65,10 @@ await send({settings:{mode:'color',blur_percent:40,dim_percent:25},pending:false
 assert.equal(ambient.style.opacity,'0');assert.match(ambient.style.transition,/visibility 0s linear 180ms/,'Leave the previous backdrop composited during fade-out');
 await send({stop:true});await task;
 assert.equal(callbacks.size,0);assert.equal(ambient.keliosAmbientUpdate,undefined);assert.equal(errors.length,0);
-const graph=read('crates/kelios-encode/src/editor_export_graph.rs');
+const graph=readExportGraphSources();
 assert.match(graph,/\[canvasambientinput\]scale=\{canvas_width\}:\{canvas_height\}[^\n]*crop=\{canvas_width\}:\{canvas_height\}\{blur\}/,'Export must keep framing independent of blur too');
 assert.doesNotMatch(graph,/let overscan=/);
-assert(graph.indexOf('split=2[canvasforeground][canvasambientinput]')<graph.indexOf('TrackKind::Media | TrackKind::Stickers'),'Do not repeat captions/elements/camera in ambient');
+assert(graph.indexOf('split=2[canvasforeground][canvasambientinput]')<graph.search(/append_media_overlays\(\s*project/),'Do not repeat captions/elements/camera in ambient');
 assert.doesNotMatch(read('src/app/components/color_wheel.rs'),/canvas-color-presets|Black background|White background/,'Black and white remain available through the picker, not duplicate buttons');
 const controls=read('src/app/features/editor/canvas_background.rs');
 assert.doesNotMatch(controls,/\(CanvasBackgroundMode::VideoFill,"Video Fill"\)/);
@@ -75,16 +77,16 @@ assert.match(controls,/\(CanvasBackgroundMode::BlurredVideo,"Glass Video"\)/,'Vi
 const colorPage=controls.split('class:"canvas-background-page canvas-color-slot"')[1].split('class:"canvas-background-page canvas-ambient-options"')[0];
 const videoPage=controls.split('class:"canvas-background-page canvas-ambient-options"')[1].split('fn CanvasPaddingControl')[0];
 for(const page of [colorPage,videoPage])assert.match(page,/CanvasPaddingControl \{value:padding_percent/,'Padding belongs inside both horizontally sliding pages and shares its value');
-assert.doesNotMatch(read('src/app/features/editor/editor_tools_panel.rs'),/Padding: \{shown_padding\}/,'Do not leave a stationary Padding control outside the sliding view');
-assert.match(read('src/app/features/editor/editor_tools_panel.rs'),/color_controls:rsx!/,'Keep the picker mounted in the shared sliding view');
+assert.doesNotMatch(readEditorPanelSources(),/Padding: \{shown_padding\}/,'Do not leave a stationary Padding control outside the sliding view');
+assert.match(readEditorPanelSources(),/color_controls:rsx!/,'Keep the picker mounted in the shared sliding view');
 assert.match(read('assets/canvas-ambient.js'),/opacity 180ms ease/,'Crossfade backgrounds without hiding the foreground components');
-const css=read('assets/editor.css');
+const css=readEditorCssSources();
 const sections=css.match(/\.canvas-background-pages \{[^}]+\}/)?.[0];
 assert.match(sections,/grid-template-columns:100% 100%/);
 assert.match(sections,/transition:transform 220ms/,'Switch modes using horizontal page sliding');
 assert.match(css,/\.canvas-background-pages\.show-video \{ transform:translateX\(-100%\)/);
 assert.doesNotMatch(sections,/opacity|grid-template-rows/,'Do not fade or vertically collapse settings views');
 assert.match(css,/\.canvas-background-page\[inert\] \{ height:0; min-height:0;/,'The inactive page must not reserve empty space above Padding');
-assert.match(read('assets/editor.css'),/\.editor-tools-body \.canvas-background-modes > button \{[^}]*background:transparent;[^}]*box-shadow:none;/,'Background modes must not inherit primary-action button styling');
+assert.match(readEditorCssSources(),/\.editor-tools-body \.canvas-background-modes > button \{[^}]*background:transparent;[^}]*box-shadow:none;/,'Background modes must not inherit primary-action button styling');
 assert.match(read('assets/native-editor-preview.js'),/canvasAmbient==='video'/,'Reject late native surface acknowledgements during ambient handoff');
 console.log('PASS: shared decoded frames, filtered/transition priority, seek/replay retention, paused-frame reuse, bounded resolution, solid-color fallback and cleanup.');

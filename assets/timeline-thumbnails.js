@@ -70,8 +70,22 @@ function createTimelineThumbnails() {
     if(!current(job))return;
     const canvas=document.getElementById(job.config.id),context=canvas?.getContext('2d');
     if(!context)return;
-    // Copy only completed strips; retain the previous image while work is pending.
-    context.drawImage(strip,0,0);canvas.style.visibility='visible';
+    // Keep thumbnail tiles at their natural aspect ratio. A short clip shows
+    // fewer tiles instead of squeezing all six source samples into its width.
+    const rect=canvas.getBoundingClientRect(),ratio=Math.min(globalThis.devicePixelRatio||1,2);
+    const width=Math.max(1,Math.min(8192,Math.round(rect.width*ratio)));
+    const height=Math.max(1,Math.min(512,Math.round(rect.height*ratio)));
+    const surface=document.createElement('canvas');surface.width=width;surface.height=height;
+    const target=surface.getContext('2d');if(!target)return;
+    const tile=height*96/54;
+    for(let x=0;x<width;x+=tile){
+      const index=Math.min(5,Math.floor(x/width*6));
+      target.drawImage(strip,index*96,0,96,54,x,0,tile,height);
+    }
+    if(!current(job))return;
+    canvas.width=width;canvas.height=height;
+    context.drawImage(surface,0,0);canvas.style.visibility='visible';
+    job.size=`${rect.width}:${rect.height}`;
   }
   async function render(job) {
     const config=job.config,key=JSON.stringify([config.source,config.image,config.times,config.stages]);
@@ -106,6 +120,12 @@ function createTimelineThumbnails() {
     for(const entry of entries){const job=requests.get(entry.target.id);if(job)job.intersecting=entry.isIntersecting;}
     schedule();
   }):null;
+  const resize=typeof ResizeObserver==='function'?new ResizeObserver(entries=>{
+    for(const entry of entries){const job=requests.get(entry.target.id);if(!job)continue;
+      const rect=entry.target.getBoundingClientRect();
+      if(job.size!==`${rect.width}:${rect.height}`){job.started=false;schedule();}
+    }
+  }):null;
   async function pump() {
     timer=0;if(running||disposed)return;running=true;
     try {
@@ -126,18 +146,18 @@ function createTimelineThumbnails() {
     submit(config,client) {
       const previous=requests.get(config.id);previous?.controller.abort();
       const job={config,client,controller:new AbortController(),started:false,intersecting:previous?.intersecting||false};requests.set(config.id,job);
-      const canvas=document.getElementById(config.id);if(canvas)observer?.observe(canvas);
+      const canvas=document.getElementById(config.id);if(canvas){observer?.observe(canvas);resize?.observe(canvas);}
       schedule();
     },
     remove(id,client) {
       const job=requests.get(id);if(!job||job.client!==client)return;
       job.controller.abort();requests.delete(id);
-      const canvas=document.getElementById(id);if(canvas)observer?.unobserve(canvas);
+      const canvas=document.getElementById(id);if(canvas){observer?.unobserve(canvas);resize?.unobserve(canvas);}
     },
     dispose() {
       disposed=true;clearTimeout(timer);active?.controller.abort();
       for(const job of requests.values())job.controller.abort();
-      requests.clear();rawCache.clear();colorCache.clear();observer?.disconnect();
+      requests.clear();rawCache.clear();colorCache.clear();observer?.disconnect();resize?.disconnect();
       video.pause();video.removeAttribute('src');video.load();
     }
   };

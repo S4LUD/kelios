@@ -1,0 +1,16 @@
+@media (max-width: 600px) {
+    .recorder-workspace.container { padding: 8px 8px 8px 88px; }
+    .recorder-workspace .hero,
+    .recorder-workspace .hero.live { align-items: stretch; grid-template-columns: 1fr; gap: 16px; }
+    .recorder-workspace .actions { width: 100%; }
+    .recorder-workspace .actions button { min-width: 0; }
+    .container { padding: 22px 18px 32px; }
+    .stats { grid-template-columns: repeat(2, 1fr); }
+    .format-row { align-items: flex-start; flex-direction: column; gap: 9px; }
+    .segmented, .picker-wrap, select.picker, .meter, .volume-control { width: 100%; max-width: none; }
+    .volume-slider { flex: 1; width: auto; }
+    .capture-target-controls { width: 100%; flex-basis: auto; }
+    .editor-library-list { grid-template-columns: 1fr; }
+    .segmented { justify-content: stretch; }
+    button.seg { flex: 1 1 auto; }
+}

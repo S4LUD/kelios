@@ -1,0 +1,73 @@
+.editor-window-header {
+    display: flex;
+    min-height: 64px;
+    padding: 0 20px 0 calc(76px - var(--editor-window-inset));
+    align-items: center;
+    gap: 16px;
+}
+.editor-project-navigation { position: relative; z-index: 40; display: flex; min-width: 0; align-items: center; gap: 10px; }
+.editor-project-name-form { position: relative; display: flex; width: min(180px, 18vw); min-width: 100px; align-items: center; }
+.editor-project-name-input { width: 100%; height: 40px; min-width: 0; padding: 0 34px 0 8px; color: var(--text); background: transparent; border: 1px solid transparent; border-radius: 9px; outline: 0; font: inherit; font-size: 14px; font-weight: 620; text-overflow: ellipsis; }
+.editor-project-name-input:hover { background: rgba(255, 255, 255, 0.03); }
+.editor-project-name-input:focus { background: #15171a; border-color: rgba(168, 229, 244, 0.45); text-overflow: clip; }
+.editor-project-name-input:disabled { cursor: progress; opacity: 0.55; }
+.editor-project-edit-icon { position: absolute; right: 9px; color: var(--text-faint); pointer-events: none; transition: color 120ms ease; }
+.editor-project-name-form:hover .editor-project-edit-icon { color: var(--text-soft); }
+.editor-project-name-form:focus-within .editor-project-edit-icon { color: var(--accent-light); }
+button.editor-project-switcher { display: grid; width: 36px; min-width: 36px; height: 40px; min-height: 40px; padding: 0; flex: 0 0 36px; place-items: center; color: var(--text-soft); background: transparent; border: 0; border-radius: 9px; box-shadow: none; }
+button.editor-project-switcher:hover { background: rgba(255, 255, 255, 0.04); filter: none; transform: none; }
+button.editor-project-switcher svg { flex: none; transition: transform 140ms ease; }
+button.editor-project-switcher[aria-expanded="true"] svg { transform: rotate(180deg); }
+.editor-project-menu-dismiss { position: fixed; z-index: 40; inset: 0; }
+.editor-project-dropdown { position:relative; display:flex; flex:0 0 auto; }
+.editor-project-menu { position:absolute; z-index:41; top:auto; bottom:calc(100% + 6px); left:0; width:min(300px, calc(100vw - 32px)); max-height:min(360px, calc(100vh - 100px)); }
+button.editor-project-menu-item { display: flex; width: 100%; min-height: 54px; padding: 9px 10px; flex: none; align-items: flex-start; flex-direction: column; justify-content: center; gap: 3px; color: var(--text); text-align: left; background: transparent; border: 0; border-radius: 7px; box-shadow: none; }
+button.editor-project-menu-item b { width: 100%; overflow: hidden; font-size: var(--type-title); font-weight: 560; text-overflow: ellipsis; white-space: nowrap; }
+button.editor-project-menu-item small { color: var(--text-faint); font-size: var(--type-metadata); }
+.editor-project-menu-empty { padding: 18px 12px; color: var(--text-faint); font-size: var(--type-supporting); text-align: center; }
+.editor-export-control { display: flex; min-width: 0; margin-left: auto; align-items: center; gap: 8px; }
+.editor-export-control button { flex: 0 0 auto; }
+.editor-export-progress { width: min(180px, 18vw); height: 5px; overflow: hidden; background: rgba(255, 255, 255, 0.09); border-radius: 999px; }
+.editor-export-progress span { display: block; width: var(--export-progress); height: 100%; background: var(--accent-light); transition: width 160ms linear; }
+.editor-export-control > small { min-width: 34px; color: var(--text-soft); font-family: var(--mono); font-size: var(--type-metadata); text-align: right; }
+.editor-export-modal-layer { position: fixed; z-index: 1600; inset: 0; display: grid; padding: 24px; place-items: center; }
+.editor-export-modal-backdrop { position: absolute; inset: 0; background: rgba(4, 5, 7, 0.76); backdrop-filter: blur(5px); }
+.editor-export-modal { position: relative; z-index: 1; display: flex; width: min(420px, 100%); padding: 24px; align-items: center; flex-direction: column; gap: 12px; color: var(--text); text-align: center; background: #191a1e; border: 1px solid var(--line-strong); border-radius: 14px; box-shadow: 0 24px 72px rgba(0, 0, 0, 0.48); }
+.editor-export-spinner { width: 28px; height: 28px; border: 3px solid rgba(168, 229, 244, 0.18); border-top-color: var(--accent-light); border-radius: 50%; animation: editor-export-spin 800ms linear infinite; }
+.editor-export-modal h2 { font-size: 17px; font-weight: 620; }
+.editor-export-modal p { max-width: 330px; color: var(--text-soft); line-height: 1.5; }
+.editor-export-modal-progress { width: 100%; height: 6px; margin-top: 4px; overflow: hidden; background: rgba(255, 255, 255, 0.09); border-radius: 999px; }
+.editor-export-modal-progress span { display: block; width: var(--export-progress); height: 100%; background: var(--accent-light); transition: width 160ms linear; }
+.editor-export-modal strong { color: var(--text-soft); font-family: var(--mono); font-size: var(--type-supporting); font-weight: 550; }
+.editor-export-modal button.editor-export-modal-cancel { width: auto; min-width: 120px; margin-top: 4px; flex: none; }
+.editor-export-modal-actions { display: flex; margin-top: 4px; justify-content: center; gap: 8px; }
+.editor-export-modal-actions button { width: auto; min-width: 100px; flex: none; }
+.editor-export-quality-modal { width: min(460px, 100%); padding: 26px; align-items: stretch; text-align: left; gap: 20px; }
+.editor-export-quality-heading { display: flex; flex-direction: column; gap: 6px; }
+.editor-export-quality-modal .editor-export-quality-heading p { max-width: none; }
+.editor-export-quality-options { display: flex; flex-direction: column; gap: 9px; }
+button.editor-export-quality-option { display: flex; width: 100%; min-height: 70px; padding: 13px 14px; align-items: center; justify-content: space-between; gap: 14px; color: var(--text); text-align: left; background: rgba(255, 255, 255, 0.035); border: 1px solid var(--line); border-radius: 11px; box-shadow: none; transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease; }
+button.editor-export-quality-option:hover { background: rgba(255, 255, 255, 0.065); border-color: rgba(168, 229, 244, 0.32); filter: none; transform: none; }
+button.editor-export-quality-option.selected { background: rgba(104, 132, 226, 0.16); border-color: rgba(135, 166, 255, 0.72); box-shadow: 0 0 0 1px rgba(135, 166, 255, 0.18); }
+.editor-export-quality-copy { display: flex; min-width: 0; flex-direction: column; gap: 5px; }
+.editor-export-quality-copy strong { color: var(--text); font-family: inherit; font-size: 14px; font-weight: 620; }
+.editor-export-quality-copy small { color: var(--text-soft); font-size: 12px; line-height: 1.35; }
+.editor-export-quality-title-row { display: flex; align-items: center; gap: 8px; }
+.editor-export-quality-title-row em { padding: 3px 6px; color: var(--accent-light); background: rgba(168, 229, 244, 0.1); border-radius: 5px; font-size: 9px; font-style: normal; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+.editor-export-quality-check { display: grid; width: 18px; min-width: 18px; height: 18px; place-items: center; border: 1px solid rgba(255, 255, 255, 0.28); border-radius: 50%; }
+.editor-export-quality-check::after { width: 8px; height: 8px; content: ""; background: transparent; border-radius: 50%; transition: background-color 150ms ease, transform 150ms ease; transform: scale(.5); }
+.editor-export-quality-option.selected .editor-export-quality-check { border-color: var(--accent-light); }
+.editor-export-quality-option.selected .editor-export-quality-check::after { background: var(--accent-light); transform: scale(1); }
+.editor-export-quality-actions { margin-top: 0; justify-content: flex-end; flex-wrap: wrap; }
+.editor-export-quality-actions button { min-height: 40px; }
+@keyframes editor-export-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+    .editor-export-spinner { animation: none; border-color: var(--accent-light); }
+    .editor-upper-workspace,
+    .editor-window .editor-timeline,
+    .editor-preview,
+    .editor-panel-slot > .editor-tools-panel,
+    .editor-panel-slot > .editor-ai-panel,
+    .editor-panel-float { transition: none !important; }
+}
+

@@ -42,12 +42,16 @@ const render=()=>{
   const root=document.getElementById('editor-video-preview'),content=document.getElementById('editor-preview-content');
   if(document.hidden||root?.closest?.('[inert]')){visible(false);if(pair)for(const media of pair.media)media.pause();return;}
   const time=Number(root?.dataset.effectTime||0),playing=root?.dataset.effectPlaying==='true';
-  const cut=config.cuts.find(cut=>time>=cut.at-cut.before-2&&time<cut.at+cut.after);
+  // Keep the finished incoming frame on top until the primary video slot has
+  // painted its handoff. Never expose the outgoing frame between the two.
+  const activeId=document.querySelector?.('[data-editor-video-active="true"]')?.dataset.clipId;
+  const handoff=config.cuts.find(cut=>cut.inserted&&time>=cut.at+cut.after&&time<cut.at+cut.after+.5&&activeId!==cut.to.id);
+  const cut=handoff||config.cuts.find(cut=>time>=cut.at-cut.before-2&&time<cut.at+cut.after);
   if(!cut){visible(false);release();return;}
   if(pair?.id!==cut.id){release();pair={id:cut.id,media:[create(cut.from),create(cut.to)],base:document.createElement('canvas'),from:document.createElement('canvas'),to:document.createElement('canvas')};}
-  const active=time>=cut.at-cut.before&&time<cut.at+cut.after;
+  const active=!!handoff||(time>=cut.at-cut.before&&time<cut.at+cut.after);
   try{
-    const a=align(pair.media[0],cut.from,time,playing&&active),b=align(pair.media[1],cut.to,time,playing&&active);
+    const a=align(pair.media[0],cut.from,cut.inserted?cut.at:time,playing&&active&&!cut.inserted),b=align(pair.media[1],cut.to,cut.inserted?cut.to.start:time,playing&&active&&!cut.inserted);
     if(!active){visible(false);return;}
     if(!a||!b||!context||!content){visible(false,true);return;}
     const rect=content.getBoundingClientRect();if(!rect.width||!rect.height){visible(false);return;}

@@ -1,0 +1,120 @@
+/* Docked rail and drawer share the window edges. Reserve their width for both
+   preview and timeline without carrying the outer window gutter into the dock. */
+body:has(.editor-window) { --editor-dock-width:clamp(240px,23vw,360px); --editor-titlebar-drawer:0px; --editor-panel-duration:240ms; --editor-panel-ease:cubic-bezier(.22,1,.36,1); }
+body:has(.editor-workspace:is(.tools-open,.ai-open)) { --editor-titlebar-drawer:var(--editor-dock-width); }
+.editor-workspace { position:relative; overflow:visible; --editor-tools-width:var(--editor-dock-width); --editor-ai-width:var(--editor-dock-width); --editor-left-drawer:0px; padding-left:calc(64px + var(--editor-left-drawer)); padding-right:0; }
+.editor-workspace.tools-open { --editor-left-drawer:var(--editor-tools-width); }
+.editor-workspace.ai-open { --editor-left-drawer:var(--editor-ai-width); }
+.editor-upper-workspace { --editor-tools-width:inherit; --editor-ai-width:inherit; padding-inline:0; }
+/* Keep preview breathing room without turning the timeline into an inset card. */
+.editor-workspace .editor-upper-workspace { min-height:0; flex:1; margin:12px 16px 0 12px; grid-template-areas:"preview"; grid-template-rows:minmax(0,1fr); grid-template-columns:minmax(0,1fr); }
+.editor-workspace .editor-preview:not(.fullscreen) { min-height:0; }
+/* Animate the real flex item: the preview receives the remaining height on
+   every frame, rather than jumping to a separately animated final rectangle. */
+.editor-window .editor-timeline:not(.expanded) { transition:height var(--editor-panel-duration) var(--editor-panel-ease); }
+.editor-window .editor-timeline:not(.expanded):not(.minimized) { min-height:64px; }
+.editor-workspace .editor-panel-slot { position:fixed; top:0; bottom:0; height:100dvh; max-height:100dvh; }
+.editor-workspace .editor-panel-slot-left { left:64px; right:auto; width:var(--editor-tools-width); grid-area:auto; }
+.editor-workspace .editor-panel-slot-assistant { left:64px; right:auto; width:var(--editor-ai-width); grid-area:auto; }
+.editor-workspace .editor-panel-slot { opacity:1; transform:translateX(0); visibility:visible; transition:transform var(--editor-panel-duration) var(--editor-panel-ease), opacity var(--editor-panel-duration) var(--editor-panel-ease), visibility 0s linear 0s; }
+.editor-workspace .editor-panel-slot.collapsed { opacity:0; transform:translateX(-100%); pointer-events:none; visibility:hidden; transition:transform var(--editor-panel-duration) var(--editor-panel-ease), opacity var(--editor-panel-duration) var(--editor-panel-ease), visibility 0s linear var(--editor-panel-duration); }
+/* Animate the slot, not both the slot and its old inner-card transform. */
+.editor-workspace .editor-panel-slot > :is(.editor-tools-panel,.editor-ai-panel) { opacity:1; transform:none; transition:none; pointer-events:inherit; }
+.editor-workspace { transition:padding-left var(--editor-panel-duration) var(--editor-panel-ease); }
+.editor-tool-rail { position:absolute; top:0; bottom:0; z-index:26; display:flex; width:64px; padding:6px 2px; gap:4px; flex-direction:column; overflow-x:hidden; overflow-y:auto; scrollbar-width:thin; background:rgba(24,26,34,.8); border-radius:14px; }
+.editor-tool-rail-left { position:fixed; top:0; bottom:0; left:0; background:#181a22; border:0; border-radius:0; box-shadow:none; }
+.editor-rail-brand { display:grid; min-height:46px; flex:0 0 46px; place-items:center; color:var(--text); }
+.editor-rail-brand .kelios-logo { width:32px; height:32px; }
+body:has(.editor-window) .app-titlebar { left:calc(64px + var(--editor-titlebar-drawer)); transition:left var(--editor-panel-duration) var(--editor-panel-ease); }
+:root[data-window-maximized="true"] body:has(.editor-window) .app-titlebar { left:calc(64px + var(--editor-titlebar-drawer)); }
+:root body:has(.editor-window.timeline-focused) .app-titlebar { left: 0; transition: none; }
+body:has(.editor-window) .app-titlebar-brand { display:none; }
+body:has(.editor-window) .app-window-actions { margin-left:auto; }
+.editor-rail-assistants { display:flex; flex-direction:column; gap:4px; margin-top:auto; padding-top:12px; flex:none; }
+.editor-tool-rail button.editor-rail-action { display:flex; width:100%; min-height:58px; padding:9px 2px; flex:none; flex-direction:column; align-items:center; justify-content:center; gap:6px; color:var(--text-soft); background:transparent; border:0; border-radius:10px; box-shadow:none; }
+.editor-rail-action span { font-size:10px; font-weight:550; line-height:1.2; }
+.editor-tool-rail button.editor-rail-action:hover { color:var(--text); background:rgba(255,255,255,.06); transform:none; filter:none; }
+.editor-tool-rail button.editor-rail-action.active { color:#b5c8ff; background:rgba(82,121,232,.2); }
+.editor-tool-rail button:focus-visible { box-shadow:inset 0 0 0 2px #7f9fff; }
+.editor-tool-rail .editor-creator-trigger { display:flex; width:100%; height:auto; min-height:58px; padding:9px 2px; flex:none; flex-direction:column; align-items:center; justify-content:center; gap:6px; font-size:10px; background:transparent; border:0; box-shadow:none; }
+.editor-panel-slot > :is(.editor-tools-panel,.editor-ai-panel) { border:0; border-right:1px solid var(--editor-surface-divider); background:var(--editor-surface); border-radius:0; box-shadow:none; backdrop-filter:none; -webkit-backdrop-filter:none; }
+@media (max-width:1100px) {
+    body:has(.editor-window) { --editor-dock-width:220px; }
+}
+@media (prefers-reduced-motion:reduce) {
+    body:has(.editor-window) { --editor-panel-duration:0s; }
+}
+.editor-text-element-edit { display:flex; flex-direction:column; gap:12px; }
+/* Keep navigation and export reachable; only the central tools list scrolls. */
+.editor-tool-rail { --editor-rail-item-height:58px; --editor-rail-gap:4px; overflow-y:hidden; gap:var(--editor-rail-gap); }
+.editor-rail-tools { display:flex; flex:1 1 auto; min-height:0; flex-direction:column; gap:var(--editor-rail-gap); overflow-x:hidden; overflow-y:auto; scrollbar-width:thin; }
+.editor-tool-rail button.editor-rail-action,
+.editor-tool-rail .editor-creator-trigger { min-height:var(--editor-rail-item-height); padding:6px 2px; gap:4px; }
+.editor-tool-rail .editor-rail-assistants { gap:var(--editor-rail-gap); padding-top:6px; }
+:root:not([data-window-maximized="true"]) .editor-tool-rail { --editor-rail-item-height:44px; --editor-rail-gap:2px; }
+:root:not([data-window-maximized="true"]) .editor-rail-brand { min-height:38px; flex-basis:38px; }
+:root:not([data-window-maximized="true"]) .editor-rail-action span { font-size:9px; }
+:root:not([data-window-maximized="true"]) body:has(.editor-window) { --editor-dock-width:clamp(220px,22vw,300px); }
+@media (max-height:720px) {
+    .editor-tool-rail { --editor-rail-item-height:40px !important; --editor-rail-gap:2px; }
+    .editor-rail-brand { min-height:32px !important; flex-basis:32px !important; }
+    .editor-rail-brand .kelios-logo { width:26px; height:26px; }
+    .editor-rail-action span { font-size:9px; }
+}
+/* Density only changes presentation. Normal tracks, editing gestures and all
+   tools remain available; minimizing/expanding is a separate control. */
+.editor-window .editor-timeline.compact:not(.expanded):not(.minimized) { height:208px; }
+.editor-window .editor-timeline.compact.minimized:not(.expanded) { height:52px; min-height:52px; }
+.editor-window .editor-timeline.compact .timeline-heading { min-height:52px; padding:5px 10px; gap:8px; grid-template-columns:auto auto minmax(0,1fr); }
+.editor-timeline.compact .timeline-toolbar-group { gap:4px; }
+.editor-timeline.compact button.timeline-tool-button { width:30px; min-width:30px; height:30px; min-height:30px; flex-basis:30px; }
+.editor-timeline.compact .timeline-toolbar-group svg { width:16px; height:16px; }
+.editor-timeline.compact .timeline-duration { font-size:10px; margin-right:2px; }
+.editor-timeline.compact .timeline-zoom-control { height:30px; }
+.editor-timeline.compact .timeline-zoom-control button { min-width:30px; height:30px; min-height:30px; }
+.editor-timeline.compact .editor-preview-transport { min-height:36px; gap:6px; }
+.editor-timeline.compact button.editor-transport-button { width:30px; min-width:30px; height:30px; min-height:30px; flex-basis:30px; }
+.editor-timeline.compact button.editor-transport-play { width:36px; min-width:36px; height:36px; min-height:36px; flex-basis:36px; }
+.editor-timeline.compact :is(.timeline-ruler,.timeline-ruler-label,.timeline-ruler-add-spacer) { min-height:28px; }
+.editor-timeline.compact .timeline-ruler-tick { top:6px; font-size:10px; }
+.editor-timeline.compact .timeline-track-row { height:36px; min-height:36px; }
+.editor-timeline.compact :is(.timeline-track-label,.timeline-lane,.timeline-add-spacer,button.timeline-add-button) { height:36px; min-height:36px; }
+.editor-timeline.compact .timeline-recorded-audio-row,
+.editor-timeline.compact .timeline-recorded-audio-row :is(.timeline-track-label,.timeline-lane,.timeline-add-spacer) { height:24px; min-height:24px; }
+.editor-timeline.compact .timeline-track-icon { width:26px; height:26px; flex-basis:26px; }
+.editor-timeline.compact .timeline-track-label svg { width:16px; height:16px; }
+.editor-timeline.compact .timeline-recorded-audio-row .timeline-track-icon { width:22px; height:22px; flex-basis:22px; }
+.editor-timeline.compact .timeline-clip { top:3px; bottom:3px; border-radius:5px; }
+.editor-timeline.compact :is(.timeline-caption-label,.timeline-element-label,.timeline-clip-name) { font-size:11px; padding-inline:6px; }
+.editor-timeline.compact .timeline-clip-resize-handle::after { height:16px; }
+.editor-timeline.compact .timeline-element-drop-preview { top:3px; height:30px; }
+button.timeline-density-toggle { display:inline-flex; width:auto; min-width:0; height:36px; min-height:36px; padding:0 8px; flex:0 0 auto; align-items:center; justify-content:center; gap:7px; border:1px solid rgba(255,255,255,.1); border-radius:8px; color:var(--text-soft); background:rgba(255,255,255,.045); box-shadow:none; font:inherit; font-size:11px; white-space:nowrap; }
+.editor-timeline.compact button.timeline-density-toggle { height:30px; min-height:30px; }
+.timeline-density-switch { position:relative; width:24px; height:14px; flex:0 0 24px; border-radius:8px; background:rgba(255,255,255,.2); }
+.timeline-density-switch::after { content:""; position:absolute; top:3px; left:3px; width:8px; height:8px; border-radius:50%; background:var(--text); }
+button.timeline-density-toggle[aria-pressed="true"] { color:var(--accent-light); background:rgba(82,121,232,.2); }
+button.timeline-density-toggle[aria-pressed="true"] .timeline-density-switch { background:var(--accent-light); }
+button.timeline-density-toggle[aria-pressed="true"] .timeline-density-switch::after { transform:translateX(10px); background:#141821; }
+@media (max-width:1100px) {
+    .editor-window .timeline-heading { grid-template-columns:1fr auto; gap:4px 8px; }
+    .editor-window .timeline-heading .editor-preview-transport { grid-column:2; grid-row:1; }
+    .editor-window .timeline-toolbar-end { grid-column:1 / -1; grid-row:2; justify-self:stretch; justify-content:flex-end; }
+    .editor-window .editor-timeline.minimized:not(.expanded) { height:108px; min-height:108px; }
+    .editor-window .editor-timeline.compact .timeline-heading { grid-template-columns:1fr auto; }
+    .editor-window .editor-timeline.compact.minimized:not(.expanded) { height:88px; min-height:88px; }
+}
+.editor-text-element-edit label { display:flex; flex-direction:column; gap:8px; color:var(--text-soft); font-size:12px; }
+.editor-text-element-edit textarea { width:100%; min-height:78px; resize:vertical; padding:10px 12px; color:var(--text); background:var(--control-surface); border:0; border-radius:8px; font:inherit; font-size:13px; line-height:1.5; }
+.text-settings-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.text-settings-grid :is(input,select) { width:100%; min-width:0; min-height:36px; padding:7px 10px; color:var(--text); background:var(--control-surface); border:0; border-radius:8px; font:inherit; }
+.text-settings-options { display:flex; gap:6px; }
+.text-settings-options button { flex:1; min-width:0; }
+.app-dialog .text-settings-options button.active { color:#fff; background:#5279e8; border-color:transparent; }
+.editor-text-panel { display:flex; flex-direction:column; gap:14px; min-width:0; }
+.editor-text-panel .editor-element-controls { margin:0; padding:0; border:0; background:transparent; }
+.editor-text-panel .text-settings-options button { min-height:32px; padding:6px; border:0; border-radius:7px; background:var(--control-surface); color:var(--text-soft); box-shadow:none; font-size:12px; }
+.editor-text-panel .text-settings-options button.active { color:#fff; background:#5279e8; }
+.editor-tools-body :is(button.app-primary-action, button.editor-caption-generate, button.editor-transcript-import, button.editor-caption-playhead):focus-visible { outline:2px solid var(--focus-ring); outline-offset:2px; }
+.creator-social-previews figure { display: grid; gap: 6px; margin: 0; min-width: 0; height: 100%; }
+.creator-social-previews img { max-width: 100%; height: 90px; object-fit: contain; border-radius: 8px; }
+.creator-social-previews figcaption { font-size: 11px; text-align: center; }

@@ -1,3 +1,4 @@
+import {readRecorderCssSources} from './read-recorder-css-sources.mjs';
 // Render the mic-test layout with the app's real styles, without starting
 // Kelios or accessing a microphone. Requires Playwright and installed Chromium.
 import assert from 'node:assert/strict';
@@ -12,7 +13,7 @@ assert(source.includes('class: "format-row mic-test"'), 'Mic test must inherit s
 const player = readFileSync(new URL('../src/app/components/microphone_sample_player.rs', import.meta.url), 'utf8');
 assert(!player.includes('controls:'), 'Sample player must not expose built-in browser controls');
 assert(player.includes('hidden: true') && player.includes('onended:') && player.includes('oninput:'));
-const css = ['styles.css', 'recorder.css'].map(name => readFileSync(new URL(`../assets/${name}`, import.meta.url), 'utf8')).join('\n');
+const css = ['styles.css', 'recorder.css'].map(name => name === 'recorder.css' ? readRecorderCssSources() : readFileSync(new URL(`../assets/${name}`, import.meta.url), 'utf8')).join('\n');
 const output = mkdtempSync(join(tmpdir(), 'kelios-mic-layout-'));
 const browser = await chromium.launch({ headless: true });
 try {

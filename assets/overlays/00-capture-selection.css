@@ -1,0 +1,194 @@
+.countdown-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    display: grid;
+    place-items: center;
+    background: rgba(8, 9, 11, 0.82);
+    backdrop-filter: blur(12px);
+    overscroll-behavior: contain;
+}
+body:has(.countdown-backdrop) { overflow: hidden; }
+
+/* Capture-excluded full-display selector. The transparent WebView keeps the
+   desktop visible while the box shadow dims everything outside the region. */
+.area-selection-root {
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+    color: #fff;
+    background: rgba(7, 10, 18, .46);
+    outline: 0;
+    cursor: crosshair;
+    user-select: none;
+    touch-action: none;
+}
+
+.area-selection-root:has(.area-selection-box) { background: transparent; }
+.area-selection-root.locked { background: transparent; cursor: default; pointer-events: none; }
+
+.area-selection-instructions {
+    position: fixed;
+    top: 28px;
+    left: 50%;
+    z-index: 4;
+    display: flex;
+    width: max-content;
+    max-width: calc(100vw - 32px);
+    min-height: 52px;
+    padding: 9px 16px;
+    align-items: center;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    color: #fff;
+    background: rgba(18, 22, 34, .88);
+    border: 1px solid rgba(255, 255, 255, .16);
+    border-radius: 14px;
+    box-shadow: 0 14px 38px rgba(0, 0, 0, .28);
+    transform: translateX(-50%);
+    backdrop-filter: blur(18px);
+    pointer-events: none;
+}
+
+.area-selection-instructions strong { font-size: 14px; font-weight: 650; }
+.area-selection-instructions span { color: rgba(255, 255, 255, .68); font-size: 12px; }
+
+.area-selection-box {
+    position: absolute;
+    z-index: 2;
+    min-width: 1px;
+    min-height: 1px;
+    border: 1px dashed rgba(248, 250, 255, .96);
+    border-radius: 2px;
+    box-shadow: 0 0 0 9999px rgba(7, 10, 18, .56), 0 0 0 1px rgba(0, 0, 0, .5), 0 0 18px rgba(255, 255, 255, .12);
+    cursor: move;
+}
+
+.area-selection-box.locked {
+    border-color: rgba(205, 209, 219, .82);
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, .46);
+    cursor: default;
+}
+
+.area-selection-size {
+    position: absolute;
+    left: 50%;
+    bottom: 8px;
+    display: block;
+    min-width: max-content;
+    padding: 5px 9px;
+    color: #fff;
+    background: rgba(18, 22, 34, .9);
+    border: 1px solid rgba(255, 255, 255, .14);
+    border-radius: 7px;
+    font-family: var(--mono);
+    font-size: 11px;
+    line-height: 1;
+    transform: translateX(-50%);
+    pointer-events: none;
+}
+
+button.area-selection-handle {
+    position: absolute;
+    z-index: 3;
+    width: 12px;
+    min-width: 12px;
+    height: 12px;
+    min-height: 12px;
+    padding: 0;
+    background: #fff;
+    border: 2px solid #555c6b;
+    border-radius: 50%;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, .28);
+}
+
+button.area-selection-handle:hover { background: #fff; filter: none; transform: translate(-50%, -50%) scale(1.08); }
+button.area-selection-handle.north-west { top: 0; left: 0; cursor: nwse-resize; transform: translate(-50%, -50%); }
+button.area-selection-handle.north { top: 0; left: 50%; cursor: ns-resize; transform: translate(-50%, -50%); }
+button.area-selection-handle.north-east { top: 0; right: 0; cursor: nesw-resize; transform: translate(50%, -50%); }
+button.area-selection-handle.east { top: 50%; right: 0; cursor: ew-resize; transform: translate(50%, -50%); }
+button.area-selection-handle.south-west { bottom: 0; left: 0; cursor: nesw-resize; transform: translate(-50%, 50%); }
+button.area-selection-handle.south { bottom: 0; left: 50%; cursor: ns-resize; transform: translate(-50%, 50%); }
+button.area-selection-handle.south-east { right: 0; bottom: 0; cursor: nwse-resize; transform: translate(50%, 50%); }
+button.area-selection-handle.west { top: 50%; left: 0; cursor: ew-resize; transform: translate(-50%, -50%); }
+button.area-selection-handle.north:hover,
+button.area-selection-handle.west:hover { transform: translate(-50%, -50%) scale(1.08); }
+button.area-selection-handle.north-east:hover { transform: translate(50%, -50%) scale(1.08); }
+button.area-selection-handle.east:hover { transform: translate(50%, -50%) scale(1.08); }
+button.area-selection-handle.south-west:hover { transform: translate(-50%, 50%) scale(1.08); }
+button.area-selection-handle.south:hover { transform: translate(-50%, 50%) scale(1.08); }
+button.area-selection-handle.south-east:hover { transform: translate(50%, 50%) scale(1.08); }
+
+.area-selection-actions {
+    position: fixed;
+    left: 50%;
+    bottom: 26px;
+    z-index: 4;
+    display: flex;
+    width: max-content;
+    padding: 6px;
+    align-items: center;
+    gap: 6px;
+    background: rgba(18, 22, 34, .9);
+    border: 1px solid rgba(255, 255, 255, .15);
+    border-radius: 14px;
+    box-shadow: 0 14px 38px rgba(0, 0, 0, .3);
+    transform: translateX(-50%);
+    backdrop-filter: blur(18px);
+    cursor: default;
+}
+
+.area-selection-actions.attached {
+    position: absolute;
+    bottom: auto;
+}
+
+.area-selection-actions.waiting { padding: 5px; }
+
+button.area-selection-cancel,
+button.area-selection-confirm {
+    width: auto;
+    min-width: 92px;
+    min-height: 38px;
+    padding: 0 16px;
+    border: 0;
+    border-radius: 9px;
+    box-shadow: none;
+    font-size: 13px;
+    font-weight: 650;
+}
+
+button.area-selection-cancel { color: rgba(255, 255, 255, .78); background: rgba(255, 255, 255, .08); }
+button.area-selection-cancel:hover { color: #fff; background: rgba(255, 255, 255, .14); filter: none; transform: none; }
+button.area-selection-confirm { color: #102231; background: #9ce8ff; }
+button.area-selection-confirm { display: flex; align-items: center; justify-content: center; gap: 8px; }
+button.area-selection-confirm:hover { background: #b5efff; filter: none; transform: none; }
+button.area-selection-confirm:disabled { color: rgba(255, 255, 255, .36); background: rgba(255, 255, 255, .07); opacity: 1; }
+
+.area-selection-record-dot {
+    width: 9px;
+    height: 9px;
+    flex: 0 0 9px;
+    background: #e84f67;
+    border-radius: 50%;
+    box-shadow: 0 0 0 3px rgba(232, 79, 103, .15);
+}
+
+.area-selection-error {
+    position: fixed;
+    left: 50%;
+    bottom: 84px;
+    z-index: 5;
+    width: max-content;
+    max-width: calc(100vw - 32px);
+    margin: 0;
+    padding: 8px 12px;
+    color: #ffd9de;
+    background: rgba(92, 27, 40, .94);
+    border: 1px solid rgba(255, 143, 158, .32);
+    border-radius: 9px;
+    font-size: 12px;
+    transform: translateX(-50%);
+}
+

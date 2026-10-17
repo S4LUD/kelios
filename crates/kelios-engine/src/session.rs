@@ -1,47 +1,12 @@
 use super::*;
 use crate::camera_timeline::CameraLayoutTimeline;
 
-pub(super) fn add_manifest_track(
-    manifest: &mut ProjectManifest,
-    kind: TrackKind,
-    path: &std::path::Path,
-    root: &std::path::Path,
-) -> Result<()> {
-    let relative = path.strip_prefix(root).with_context(|| {
-        format!(
-            "track asset {} is outside project directory {}",
-            path.display(),
-            root.display()
-        )
-    })?;
-    manifest.add_recording_track(kind, relative.to_string_lossy().replace('\\', "/"));
-    if matches!(kind, TrackKind::Microphone | TrackKind::SystemAudio) {
-        match std::fs::File::open(path).and_then(|file| {
-            let mut reader = std::io::BufReader::new(file);
-            summarize_float_wav(&mut reader, DEFAULT_WAVEFORM_POINTS_PER_SECOND)
-                .map_err(std::io::Error::other)
-        }) {
-            Ok(waveform) => manifest.set_track_waveform(kind, waveform),
-            Err(error) => tracing::warn!(
-                "could not generate {} waveform for {}: {error}",
-                kind.display_name(),
-                path.display()
-            ),
-        }
-    }
-    Ok(())
-}
+#[path = "session/manifest.rs"]
+mod manifest;
+#[path = "session/zoom_control.rs"]
+mod zoom_control;
 
-pub(super) fn write_recording_manifest(root: &std::path::Path, manifest: &ProjectManifest) -> Result<()> {
-    manifest.validate().context("generated project is invalid")?;
-    let temporary = root.join(format!("project.json.{}.tmp", std::process::id()));
-    let mut file = std::fs::File::create(&temporary)?;
-    std::io::Write::write_all(&mut file, &kelios_project::encode_manifest(manifest)?)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&temporary, root.join("project.json"))?;
-    Ok(())
-}
+pub(super) use manifest::{add_manifest_track, write_recording_manifest};
 
 /// Starts a recording pipeline for the selected display, window, or region.
 ///
@@ -133,46 +98,8 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
     };
 
     // Control thread: preset toggles → zoom state.
-    let control_stop = stop.clone();
-    let control_zoom = zoom_state.clone();
-    let control_status = zoom_status.clone();
-    let control_clock = clock.clone();
-    let control_join = std::thread::Builder::new()
-        .name("kelios-zoom-ctl".into())
-        .spawn(move || {
-            while !control_stop.load(Ordering::Relaxed) {
-                match toggle_rx.recv_timeout(Duration::from_millis(100)) {
-                    Ok(event) => {
-                        let preset = &kelios_hotkeys::M0_PRESETS[event.preset_index];
-                        let now = control_clock.elapsed().as_millis() as u64;
-                        let mut zoom = control_zoom.lock().unwrap();
-                        // Pressing the active preset's combo zooms out;
-                        // pressing a different preset retargets to it.
-                        let target =
-                            if zoom.target_scale() > 1.0 && zoom.target_scale() == preset.scale {
-                                1.0
-                            } else {
-                                preset.scale
-                            };
-                        zoom.set_target(target, now as f64);
-                        control_status.active.store(target > 1.0, Ordering::Relaxed);
-                        *control_status.preset_id.lock().unwrap() = if target > 1.0 {
-                            preset.id.to_string()
-                        } else {
-                            String::from("-")
-                        };
-                        info!(
-                            "zoom toggle: preset={} scale={:.2} on={} (t={now}ms)",
-                            preset.id,
-                            preset.scale,
-                            target > 1.0
-                        );
-                    }
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => break,
-                }
-            }
-        })?;
+    let control_join =
+        zoom_control::spawn_zoom_control(&stop, &zoom_state, &zoom_status, &clock, toggle_rx)?;
 
     // Transform thread. Encoder spawned first so the channel's consumer
     // exists before the transform starts producing.

@@ -1,5 +1,7 @@
 // A single shared GPU context for the entire gallery, not one per card.
-const gallery=document.querySelector('.editor-transition-gallery');
+const gallery=document.querySelector(typeof keliosTransitionGalleryRoot==='string'?keliosTransitionGalleryRoot:'.editor-transition-gallery');
+const cardSelector='.editor-transition-card, .timeline-transition-marker';
+const renderedKinds=new WeakMap();
 let renderer=null,frame=0,hovered=null,started=0,stopped=false;
 const first=document.createElement('canvas'),second=document.createElement('canvas');
 for(const [canvas,incoming] of [[first,false],[second,true]]){
@@ -16,18 +18,21 @@ function draw(canvas,progress){
   try {renderer ||= createTransitionRenderer();ctx.drawImage(renderer.render(first,second,canvas.dataset.transitionKind,progress,192,116),0,0);}
   catch {ctx.drawImage(first,0,0);ctx.fillStyle='#fff';ctx.font='12px sans-serif';ctx.fillText('Preview unavailable',8,106);canvas.title='Animated preview unavailable on this graphics device.';}
 }
-function scan(){for(const canvas of gallery?.querySelectorAll('canvas[data-transition-kind]')||[])draw(canvas,0.35);}
+function scan(){for(const canvas of gallery?.querySelectorAll('canvas[data-transition-kind]')||[]){
+  if(renderedKinds.get(canvas)===canvas.dataset.transitionKind)continue;
+  draw(canvas,0.35);renderedKinds.set(canvas,canvas.dataset.transitionKind);
+}}
 function animate(now){frame=0;if(stopped||!hovered?.isConnected||document.hidden||gallery?.closest('[inert]'))return;
   // Hold both endpoints briefly; disable animation for reduced-motion users.
   const progress=Math.max(0,Math.min(1,((now-started)%2100-300)/1500));draw(hovered,progress);frame=requestAnimationFrame(animate);
 }
-function enter(event){const card=event.target.closest('.editor-transition-card');const canvas=card?.querySelector('canvas');if(!canvas||canvas===hovered)return;leave();hovered=canvas;started=performance.now();
+function enter(event){const card=event.target.closest(cardSelector);const canvas=card?.querySelector('canvas');if(!canvas||canvas===hovered)return;leave();hovered=canvas;started=performance.now();
   if(!matchMedia('(prefers-reduced-motion: reduce)').matches)frame=requestAnimationFrame(animate);
 }
 function leave(){if(frame)cancelAnimationFrame(frame);frame=0;if(hovered?.isConnected)draw(hovered,0.35);hovered=null;}
-function out(event){if(!gallery?.contains(event.relatedTarget)||event.target.closest('.editor-transition-card')!==event.relatedTarget?.closest?.('.editor-transition-card'))leave();}
+function out(event){if(!gallery?.contains(event.relatedTarget)||event.target.closest(cardSelector)!==event.relatedTarget?.closest?.(cardSelector))leave();}
 const observer=new MutationObserver(()=>{if(!hovered?.isConnected)leave();scan();});
-if(gallery){observer.observe(gallery,{childList:true,subtree:true});gallery.addEventListener('pointerover',enter);gallery.addEventListener('pointerout',out);gallery.addEventListener('focusin',enter);gallery.addEventListener('focusout',out);}
+if(gallery){observer.observe(gallery,{childList:true,subtree:true,attributes:true,attributeFilter:['data-transition-kind']});gallery.addEventListener('pointerover',enter);gallery.addEventListener('pointerout',out);gallery.addEventListener('focusin',enter);gallery.addEventListener('focusout',out);}
 document.addEventListener('visibilitychange',leave);
 scan();
 try{while(!(await dioxus.recv()).stop){}}

@@ -1,3 +1,4 @@
+import {readEditorTrackSources} from './read-editor-panel-sources.mjs';
 // Behavioral decoder/queue/cache tests with synthetic pixels. No user media.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -16,10 +17,10 @@ class Video extends EventTarget {
   removeAttribute(){this.source='';this.readyState=0;}
 }
 class Canvas {
-  constructor(){this.style={};this.patches=[];this.presentations=0;}
+  constructor(){this.style={};this.patches=[];this.presentations=0;this.copies=[];}
   getBoundingClientRect(){return {width:576,height:54,top:200,bottom:254,left:0,right:576};}
   getContext(){return {
-    drawImage:media=>{if(media instanceof Canvas){this.patches=media.patches.slice();this.presentations++;}else this.value=media instanceof Video?Math.round(media.currentTime*10):77;},
+    drawImage:(media,...args)=>{this.copies.push({media,args});if(media instanceof Canvas){this.patches=media.patches.slice();this.presentations++;}else this.value=media instanceof Video?Math.round(media.currentTime*10):77;},
     getImageData:()=>({data:new Uint8ClampedArray(Array.from({length:96*54*4},(_,i)=>i%4===3?255:this.value)),width:96,height:54}),
     putImageData:(pixels,x)=>{this.patches[x/96]=pixels.data[0];}
   };}
@@ -55,6 +56,14 @@ assert.equal(videos[0].seeks.length,seeks,'Filter changes reuse cached source fr
 assert.deepEqual(canvas.patches,[255,255,255,255,255,255]);
 runtime.submit(base);await until(()=>canvas.presentations===3);
 assert.equal(videos[0].seeks.length,seeks,'Completed filtered strips are cached');
+const heldOut=new Canvas(),heldIn=new Canvas();nodes.set('held-out',heldOut);nodes.set('held-in',heldIn);
+runtime.submit({...base,id:'held-out',times:Array(6).fill(3.9)});
+runtime.submit({...base,id:'held-in',times:Array(6).fill(4),stages:[invert]});
+await until(()=>heldOut.presentations===1&&heldIn.presentations===1);
+assert.deepEqual(heldOut.patches,[39,39,39,39,39,39],'Outgoing transition thumbnail repeats only its retained endpoint');
+assert.deepEqual(heldIn.patches,[215,215,215,215,215,215],'Incoming held endpoint retains its clip filter');
+assert.equal(videos.length,1,'Transition intervals must reuse the shared decoder');
+runtime.remove('held-out');runtime.remove('held-in');
 seekDelay=30;
 runtime.submit({...base,times:[10,11,12,13,14,15]});
 await until(()=>videos[0].seeks.includes(10));
@@ -98,9 +107,30 @@ assert.equal(videos.at(-1).source,undefined,'Clipped rows must wait for intersec
 seekDelay=0;
 intersect([{target:{id:'intersect'},isIntersecting:true}]);
 await until(()=>clippedCanvas.presentations===1);clipped.dispose();
+// Short cards show fewer normal-aspect tiles; resizing uses cached pixels.
+context.IntersectionObserver=undefined;
+let resizeNotify,resizeDisconnected=false;
+context.ResizeObserver=class {constructor(callback){resizeNotify=callback;}observe(){}unobserve(){}disconnect(){resizeDisconnected=true;}};
+const narrow=context.make(),narrowCanvas=new Canvas();narrowCanvas.id='narrow';nodes.set('narrow',narrowCanvas);
+let narrowWidth=40;
+narrowCanvas.getBoundingClientRect=()=>({width:narrowWidth,height:24,top:200,bottom:224,left:0,right:narrowWidth});
+narrow.submit({...base,id:'narrow'});await until(()=>narrowCanvas.presentations===1);
+const firstSurface=narrowCanvas.copies.at(-1).media;
+assert.equal(firstSurface.copies.length,1,'A narrow card must not squeeze six tiles into its width');
+const dimensions=firstSurface.copies[0].args;
+assert(Math.abs(dimensions[6]/dimensions[7]-16/9)<1e-9,'Keep natural video thumbnail aspect');
+assert.equal(narrowCanvas.width,40);assert.equal(narrowCanvas.height,24);
+const beforeResize=videos.at(-1).seeks.length;
+narrowWidth=160;resizeNotify([{target:narrowCanvas}]);await until(()=>narrowCanvas.presentations===2);
+assert.equal(narrowCanvas.copies.at(-1).media.copies.length,4);
+assert.equal(videos.at(-1).seeks.length,beforeResize,'Resize must reuse cached source pixels');
+narrow.dispose();assert(resizeDisconnected);
 assert.match(script,/touch\(rawCache,rawKey,frames,24\)/);
 assert.match(script,/touch\(colorCache,key,strip,64\)/);
 const rust=read('src/app/features/editor/timeline_thumbnails.rs');
 assert.match(rust,/adjustment_config\(clip_filter\)[\s\S]*adjustment_config\(track_filter\)/);
-assert.match(read('src/app/features/editor/editor_timeline_tracks.rs'),/span:clip.source_duration_ticks\(\)/,'Speed-aware source span, not timeline duration');
+assert.match(readEditorTrackSources(),/span:clip.source_duration_ticks\(\)/,'Speed-aware source span, not timeline duration');
+const trackSources=readEditorTrackSources();
+assert.match(trackSources,/transition_interval::clip_visual_bounds/,'Display inserted time inside the two adjoining clip cards');
+assert(!trackSources.includes('class:"timeline-transition-interval"'),'Do not render an extra transition spacer or card');
 console.log('PASS: clip-specific frames, ordered LUT/spatial filters, source/filtered caches, single decoder, stale-work rejection, retained pixels, fallback and teardown. Hardware codec QA remains manual.');

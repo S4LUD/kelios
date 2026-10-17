@@ -96,62 +96,6 @@ struct EditorHistoryEntry {
     label: String,
 }
 
-impl EditorHistory {
-    fn reset(&mut self, output_path: &str) {
-        self.output_path.clear();
-        self.output_path.push_str(output_path);
-        self.undo.clear();
-        self.redo.clear();
-    }
-
-    fn ensure_project(&mut self, output_path: &str) {
-        if self.output_path != output_path {
-            self.reset(output_path);
-        }
-    }
-
-    fn push_undo(&mut self, entry: EditorHistoryEntry) {
-        push_bounded_history(&mut self.undo, entry);
-    }
-
-    fn push_redo(&mut self, entry: EditorHistoryEntry) {
-        push_bounded_history(&mut self.redo, entry);
-    }
-
-    fn restore_steps(
-        &mut self,
-        mut current: ProjectManifest,
-        undo: bool,
-        steps: usize,
-    ) -> Option<ProjectManifest> {
-        for _ in 0..steps {
-            let target = if undo {
-                self.undo.pop()
-            } else {
-                self.redo.pop()
-            }?;
-            let reverse = EditorHistoryEntry {
-                project: current,
-                label: target.label,
-            };
-            current = target.project;
-            if undo {
-                self.push_redo(reverse);
-            } else {
-                self.push_undo(reverse);
-            }
-        }
-        Some(current)
-    }
-}
-
-fn push_bounded_history(history: &mut Vec<EditorHistoryEntry>, entry: EditorHistoryEntry) {
-    if history.len() == MAX_EDITOR_HISTORY {
-        history.remove(0);
-    }
-    history.push(entry);
-}
-
 #[derive(Serialize)]
 struct EditorHistoryState {
     can_undo: bool,
@@ -262,125 +206,11 @@ struct MicMeterState {
     handle: Option<kelios_engine::MicMeterHandle>,
 }
 
-impl Default for MicMeterState {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            device: None,
-            gain: 1.0,
-            handle: None,
-        }
-    }
-}
-
-impl MicMeterState {
-    fn configure(
-        &mut self,
-        enabled: bool,
-        device: Option<String>,
-        gain: f32,
-        can_run: bool,
-    ) -> Result<(), String> {
-        if self.enabled == enabled && self.device == device {
-            self.gain = gain;
-            if enabled && can_run && self.handle.is_none() {
-                self.resume()?;
-            }
-            return Ok(());
-        }
-        self.pause();
-        self.enabled = enabled;
-        self.device = device;
-        self.gain = gain;
-        if enabled && can_run {
-            self.resume()?;
-        }
-        Ok(())
-    }
-
-    fn pause(&mut self) {
-        if let Some(handle) = self.handle.take() {
-            handle.stop();
-        }
-    }
-
-    fn resume(&mut self) -> Result<(), String> {
-        if self.enabled && self.handle.is_none() {
-            self.handle = Some(
-                kelios_engine::spawn_mic_meter(self.device.clone())
-                    .map_err(|err| format!("could not start microphone meter: {err:#}"))?,
-            );
-        }
-        Ok(())
-    }
-
-    fn level(&self) -> f32 {
-        (self.handle.as_ref().map_or(0.0, |handle| handle.level()) * self.gain).clamp(0.0, 1.0)
-    }
-}
-
 struct SystemMeterState {
     enabled: bool,
     device: Option<String>,
     gain: f32,
     handle: Option<kelios_engine::MicMeterHandle>,
-}
-
-impl Default for SystemMeterState {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            device: None,
-            gain: 1.0,
-            handle: None,
-        }
-    }
-}
-
-impl SystemMeterState {
-    fn configure(
-        &mut self,
-        enabled: bool,
-        device: Option<String>,
-        gain: f32,
-        can_run: bool,
-    ) -> Result<(), String> {
-        if self.enabled == enabled && self.device == device {
-            self.gain = gain;
-            if enabled && can_run && self.handle.is_none() {
-                self.resume()?;
-            }
-            return Ok(());
-        }
-        self.pause();
-        self.enabled = enabled;
-        self.device = device;
-        self.gain = gain;
-        if enabled && can_run {
-            self.resume()?;
-        }
-        Ok(())
-    }
-
-    fn pause(&mut self) {
-        if let Some(handle) = self.handle.take() {
-            handle.stop();
-        }
-    }
-
-    fn resume(&mut self) -> Result<(), String> {
-        if self.enabled && self.handle.is_none() {
-            self.handle = Some(
-                kelios_engine::spawn_system_meter(self.device.clone())
-                    .map_err(|err| format!("could not start system audio meter: {err:#}"))?,
-            );
-        }
-        Ok(())
-    }
-
-    fn level(&self) -> f32 {
-        (self.handle.as_ref().map_or(0.0, |handle| handle.level()) * self.gain).clamp(0.0, 1.0)
-    }
 }
 
 /// A live camera preview owned by the settings UI (not the recorder).

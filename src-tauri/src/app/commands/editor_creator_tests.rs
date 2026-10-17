@@ -190,7 +190,7 @@ mod creator_qualification_tests {
         assert!(!canceled.exists());
     }
     #[test]
-    fn automation_boundaries_require_native_pro_consent_and_owned_revision() {
+    fn automation_boundaries_require_native_pro_local_captions_and_owned_revision() {
         for source in [
             include_str!("editor_captions.rs"),
             include_str!("editor_voice.rs"),
@@ -203,14 +203,25 @@ mod creator_qualification_tests {
         }
         let compact=|source:&str|source.chars().filter(|c|!c.is_whitespace()).collect::<String>();
         let captions = compact(include_str!("editor_captions.rs"));
-        assert!(captions.contains("!approve_cloud_audio"));
+        // Captions are local-only. Do not require obsolete cloud consent or
+        // generation counters: EditorRevision now owns the complete job.
+        assert!(captions.contains("local_speech::Recognizer::open_cancellable"));
+        for cloud_dependency in ["approve_cloud_audio", "credential_target", "ai_connection::", "reqwest::"] {
+            assert!(!captions.contains(cloud_dependency), "Captions must stay local: {cloud_dependency}");
+        }
         assert!(captions.contains("expected_revision.require_current"));
-        assert!(captions.contains("generation!=generation"));
+        assert!(captions.contains("job.revision.require_current"));
+        assert!(captions.contains("current.output_path!=job.output_path"));
+        assert!(captions.contains("job.cancel.load"));
+        assert!(captions.contains("persist_editor_candidate"));
         let voice = compact(include_str!("editor_voice.rs"));
         assert!(voice.contains("job.revision.require_current"));
         assert!(voice.contains("persist_editor_candidate"));
         assert!(voice.contains("cancel.load"));
-        let batch = compact(include_str!("editor_batch_export.rs"));
+        let batch = compact(concat!(
+            include_str!("editor_batch_export.rs"),
+            include_str!("editor_batch_export/worker.rs")
+        ));
         assert!(batch.contains("approve_reframing"));
         assert!(batch.contains("state.14.lock()"));
         assert!(

@@ -1,9 +1,10 @@
+import {readEditorCssSources} from './read-editor-css-sources.mjs';
 // Presentation/wiring regression checks; no app launch or audio processing.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 const source = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const ui = source('src/app/features/editor/voice_enhancement.rs');
-const css = source('assets/editor.css');
+const css = readEditorCssSources();
 assert(ui.includes('Audio to enhance'));
 assert(ui.includes('Clean up + balance volume'));
 assert(ui.includes('voice-enhancement-options'));

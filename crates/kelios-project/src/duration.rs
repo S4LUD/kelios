@@ -8,6 +8,8 @@ impl EditOperation {
         matches!(
             self,
             Self::TrimStart { .. }
+                | Self::SetTransition { .. }
+                | Self::SetTransitions { .. }
                 | Self::TransformSelection { .. }
                 | Self::TrimEnd { .. }
                 | Self::TrimAudioToVideoEnd { .. }

@@ -248,14 +248,19 @@ impl ProjectManifest {
                                     == clip
                                         .timeline_start_ticks
                                         .saturating_add(clip.duration_ticks)
+                                        .saturating_add(if transition.inserted {transition.duration_ticks} else {0})
                             })
                         })
                         .flatten();
                     if next_clip.is_none()
+                        || transition.speed_base_duration_ticks == Some(0)
                         || transition.duration_ticks < self.minimum_transition_ticks()
-                        || transition.duration_ticks > clip.duration_ticks / 2
-                        || transition.duration_ticks
-                            > next_clip.map(|next| next.duration_ticks / 2).unwrap_or(0)
+                        || if transition.inserted {
+                            transition.duration_ticks > u64::from(self.timebase.ticks_per_second) * 10
+                        } else {
+                            transition.duration_ticks > clip.duration_ticks / 2
+                                || transition.duration_ticks > next_clip.map(|next| next.duration_ticks / 2).unwrap_or(0)
+                        }
                     {
                         return Err(ProjectValidationError::InvalidTransition(clip.id.clone()));
                     }

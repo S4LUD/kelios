@@ -23,7 +23,7 @@ mod tests {
             assert_eq!(serde_json::from_str::<TransitionKind>(&format!("\"{}\"",kind.key())).unwrap(),kind);
             let mut project=fixture();
             let before=project.clone();
-            project.apply_edit(EditOperation::SetTransitions {scope:all(),transition:Some(ClipTransition {kind,duration_ticks:400_000})}).unwrap();
+            project.apply_edit(EditOperation::SetTransitions {scope:all(),transition:Some(ClipTransition { speed_base_duration_ticks: None, inserted: false,kind,duration_ticks:400_000})}).unwrap();
             assert_eq!(project.duration_ticks,before.duration_ticks);assert_eq!(project.assets,before.assets);
             assert_eq!(decode_manifest(&encode_manifest(&project).unwrap(),"effects").unwrap(),project);
         }
@@ -118,7 +118,7 @@ mod tests {
         }
     }
     fn fade(duration_ticks: u64) -> Option<ClipTransition> {
-        Some(ClipTransition {
+        Some(ClipTransition { speed_base_duration_ticks: None, inserted: false,
             kind: TransitionKind::Fade,
             duration_ticks,
         })
@@ -254,7 +254,7 @@ mod tests {
             scope: all(),
             transition: fade(8_000_000),
         };
-        assert!(!operation.changes_timeline_extent());
+        assert!(operation.changes_timeline_extent());
         assert!(operation.is_video_transition_edit());
         let plan = project
             .plan_transition_edit(&all(), fade(8_000_000))
@@ -598,7 +598,7 @@ impl ProjectManifest {
             .windows(2)
             .filter_map(|pair| {
                 let [from, to] = [pair[0], pair[1]];
-                if from.timeline_start_ticks.checked_add(from.duration_ticks)
+                if from.timeline_start_ticks.checked_add(from.duration_ticks).and_then(|end|end.checked_add(from.transition_out.filter(|effect|effect.inserted).map_or(0,|effect|effect.duration_ticks)))
                     != Some(to.timeline_start_ticks)
                     || !videos.contains(from.asset_id.as_str())
                     || !videos.contains(to.asset_id.as_str())
@@ -609,7 +609,7 @@ impl ProjectManifest {
                     track_id: track_id.into(),
                     from_clip_id: from.id.clone(),
                     to_clip_id: to.id.clone(),
-                    at_ticks: to.timeline_start_ticks,
+                    at_ticks: from.timeline_start_ticks + from.duration_ticks,
                     maximum_duration_ticks: from.duration_ticks.min(to.duration_ticks) / 2,
                 })
             })
@@ -674,7 +674,7 @@ impl ProjectManifest {
                 Some(mut transition) => {
                     let Some(duration) = self.bounded_transition_duration(
                         transition.duration_ticks,
-                        cut.maximum_duration_ticks,
+                        if transition.inserted {u64::from(self.timebase.ticks_per_second) * 10} else {cut.maximum_duration_ticks},
                     ) else {
                         if matches!(scope, TransitionEditScope::Cut { .. }) {
                             return Err(ProjectEditError::TransitionNotSupported);

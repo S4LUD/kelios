@@ -1,4 +1,6 @@
 use super::*;
+#[path = "inserted_transition_export_tests.rs"]
+mod inserted_transitions;
 use kelios_project::*;
 use std::{
     collections::HashMap,
@@ -20,7 +22,7 @@ fn ambient_canvas_exports_follow_cuts_filters_and_audio_without_changing_foregro
     project.assets.push(ProjectAsset {id:"blue".into(),kind:AssetKind::Video,display_name:None,is_element:false,generated:false,relative_path:"ambient-blue.mp4".into(),duration_ticks:1_000_000,waveform:None});
     project.apply_edit(EditOperation::AppendAssetToVideoTrack {asset_id:"blue".into()}).unwrap();
     project.add_recording_track(TrackKind::Camera,"ambient-camera.mp4");
-    project.apply_edit(EditOperation::SetTransition {clip_id:"clip-screen".into(),transition:Some(ClipTransition {kind:TransitionKind::Fade,duration_ticks:400_000})}).unwrap();
+    project.apply_edit(EditOperation::SetTransition {clip_id:"clip-screen".into(),transition:Some(ClipTransition { speed_base_duration_ticks: None, inserted: false,kind:TransitionKind::Fade,duration_ticks:400_000})}).unwrap();
     project.output_canvas.aspect=OutputAspect::Portrait;
     let dims=project.output_canvas.dimensions(160,90);
     let assets=vec![("asset-screen".into(),red.clone()),("asset-system_audio".into(),red.clone()),("blue".into(),blue),("asset-camera".into(),camera)];
@@ -97,7 +99,7 @@ fn every_transition_exports_distinct_pixels_without_retiming_or_source_mutation(
     let mut samples=Vec::<(TransitionKind,Vec<u8>)>::new();
     for kind in TransitionKind::ALL {
         let mut project=baseline.clone();
-        project.apply_edit(EditOperation::SetTransitions {scope:TransitionEditScope::AllCuts {track_id:"track-screen".into()},transition:Some(ClipTransition {kind,duration_ticks:400_000})}).unwrap();
+        project.apply_edit(EditOperation::SetTransitions {scope:TransitionEditScope::AllCuts {track_id:"track-screen".into()},transition:Some(ClipTransition { speed_base_duration_ticks: None, inserted: false,kind,duration_ticks:400_000})}).unwrap();
         let output=root.export(project,assets.clone(),&format!("{}.mp4",kind.key()));
         assert!((probe_media(&output).unwrap().duration_s-2.0).abs()<0.12,"{} changed duration",kind.label());
         let middle=frame(&output,1.0);
@@ -155,7 +157,7 @@ fn scoped_all_cuts_export_preserves_timing_audio_and_both_boundaries() {
     project.add_recording_track(TrackKind::SystemAudio,"scoped-audio.mp4");
     project.apply_edit(EditOperation::SetTransitions {
         scope:TransitionEditScope::AllCuts {track_id:"track-screen".into()},
-        transition:Some(ClipTransition {kind:TransitionKind::Fade,duration_ticks:400_000}),
+        transition:Some(ClipTransition { speed_base_duration_ticks: None, inserted: false,kind:TransitionKind::Fade,duration_ticks:400_000}),
     }).unwrap();
     let output=root.export(project,vec![("asset-screen".into(),red.clone()),("blue".into(),blue),("asset-system_audio".into(),audio)],"scoped.mp4");
     let probe=probe_media(&output).unwrap();
@@ -273,7 +275,7 @@ fn chained_transitions_preserve_timeline_duration_and_audio() {
     }
     for (index,kind) in [kelios_project::TransitionKind::Fade,kelios_project::TransitionKind::DipToBlack,kelios_project::TransitionKind::SlideLeft].into_iter().enumerate() {
         let id=project.tracks[0].clips[index].id.clone();
-        project.apply_edit(EditOperation::SetTransition {clip_id:id,transition:Some(kelios_project::ClipTransition {kind,duration_ticks:400_000})}).unwrap();
+        project.apply_edit(EditOperation::SetTransition {clip_id:id,transition:Some(kelios_project::ClipTransition { speed_base_duration_ticks: None, inserted: false,kind,duration_ticks:400_000})}).unwrap();
     }
     let audio=root.video("tone.mp4","black","320x180",4.0,true);
     project.add_recording_track(TrackKind::Microphone,"tone.mp4");
@@ -304,7 +306,7 @@ fn odd_frame_transitions_and_hard_cuts_do_not_accumulate_timing_drift() {
         if index%3==0 {continue;}
         let id=project.tracks[0].clips[index].id.clone();
         let duration_ticks=if index%2==0 {300_000}else{50_000};
-        project.apply_edit(EditOperation::SetTransition {clip_id:id,transition:Some(kelios_project::ClipTransition {kind:kelios_project::TransitionKind::Fade,duration_ticks})}).unwrap();
+        project.apply_edit(EditOperation::SetTransition {clip_id:id,transition:Some(kelios_project::ClipTransition { speed_base_duration_ticks: None, inserted: false,kind:kelios_project::TransitionKind::Fade,duration_ticks})}).unwrap();
     }
     let output=root.export(project,vec![("asset-screen".into(),red),("blue".into(),blue)],"odd-transitions.mp4");
     assert!((probe_media(&output).unwrap().duration_s-20.0).abs()<0.12,"Transitions changed timeline length");
