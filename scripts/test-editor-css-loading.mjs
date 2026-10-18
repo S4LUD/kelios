@@ -17,6 +17,34 @@ files.forEach((name, index) => {
 });
 assert.doesNotMatch(readEditorCssSources(), /@import\b/, 'Do not add delayed import loading chains');
 assert.match(readEditorCssSources(), /--editor-surface: #1e2029;/);
+const bubbleCss=read('assets/editor/09-creator.css');
+assert.match(bubbleCss,/@keyframes editor-bubble-in[^\n]*opacity:0;scale:\.95;/);
+assert.match(bubbleCss,/@keyframes editor-bubble-out[^\n]*opacity:0;scale:\.96;/);
+assert.match(bubbleCss,/prefers-reduced-motion:reduce[^}]*animation:none !important;/s,'Reduced motion must override entry and exit selectors');
+const presence=read('src/app/components/bubble_presence.rs');
+assert(presence.includes('BUBBLE_EXIT_MS:i32=140'),'Retained menu lifetime matches CSS exit duration');
+assert(presence.includes('exit_is_current(ticket,*revision.peek(),source.peek().is_some())'),'A stale exit must not remove a reopened menu');
+const dialog=read('src/app/components/app_dialog.rs');
+assert(dialog.includes('inert:closing().then_some("")'));
+assert(dialog.includes('sleep_ms(bubble_presence::BUBBLE_EXIT_MS).await;'));
+assert(dialog.includes('if !floating || prefers_reduced_motion()'),'Modal close and reduced-motion close stay immediate');
+for(const file of ['src/app/features/editor/element_editor.rs','src/app/features/editor/timeline_tracks/clip_menu.rs']) {
+  assert(read(file).includes('inert:closing.then_some("")'),'Exiting context menus must not accept actions');
+}
+assert(read('src/app/features/editor/editor_timeline_tracks.rs').includes('bubble_presence::use_bubble_presence(clip_speed_menu)'));
+assert(read('src/app/features/editor/element_editor.rs').includes('bubble_presence::use_bubble_presence(actions.menu)'));
+const contextMenus=[read('src/app/features/editor/element_editor.rs'),read('src/app/features/editor/timeline_tracks/clip_menu.rs')];
+for(const menu of contextMenus) {
+  assert(!/class:\s*"element-context-dismiss"/.test(menu),'Outside taps must not dismiss element settings');
+  assert(menu.includes('class:"editor-context-close"'),'Persistent popups need a visible explicit close button');
+}
+assert(read('src/app/features/editor/timeline/toolbar.rs').includes('class:"timeline-menu-dismiss"'),'Whole-track speed closes on outside clicks');
+assert.match(read('src/app/features/editor/timeline_tracks/clip_menu.rs'),/if menu.show_speed && !closing\s*\{\s*button \{class:"clip-speed-menu-dismiss"/,'Only the per-clip speed popup gets an outside-dismiss layer');
+const pin=read('src/app/features/editor/element_inspector_target.rs');
+assert(pin.includes('actions.settings_open.set(false);') && pin.includes('current_owner!=*owner.peek()'),'Project changes still invalidate inspector ownership');
+assert(pin.includes('if open {settings} else {menu.unwrap_or(selection)}'),'A changed selection must not retarget open settings');
+assert(!read('src/app/features/editor/selection/gestures.rs').includes('actions.settings_open.set(false)'),'Pressing outside the inspector must not dismiss it before a drag');
+assert(!read('src/app/features/editor/caption_timeline.rs').includes('actions.settings_open.set(false)'),'Caption presses must not dismiss a pinned inspector');
 
 // Optional generated index validates the packager, not merely Rust source order.
 if (process.argv[2]) {

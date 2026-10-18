@@ -3,10 +3,14 @@ use super::*;
 #[derive(Deserialize, Clone, PartialEq, Default)]
 pub(in crate::app) struct StatusInfo {
     #[serde(default)]
+    pub(in crate::app) starting: bool,
+    #[serde(default)]
     pub(in crate::app) saving: bool,
     pub(in crate::app) recording: bool,
     #[serde(default)]
     pub(in crate::app) paused: bool,
+    #[serde(default)]
+    pub(in crate::app) smart_zoom_enabled: bool,
     #[serde(default)]
     pub(in crate::app) mic_enabled: bool,
     #[serde(default)]
@@ -49,6 +53,33 @@ pub(in crate::app) struct StatusInfo {
 #[derive(Serialize)]
 pub(in crate::app) struct RecordingMicMuteArgs {
     pub(in crate::app) muted: bool,
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    #[test]
+    fn startup_status_is_decoded_and_older_status_payloads_remain_compatible() {
+        let mut payload = serde_json::json!({
+            "recording": false, "camera_available": false, "fps": 0,
+            "elapsed_ms": 0, "frames_captured": 0, "frames_encoded": 0,
+            "frames_dropped": 0, "zoom_active": false, "zoom_scale": 1.0,
+            "zoom_preset": "-"
+        });
+        let previous: StatusInfo = serde_json::from_value(payload.clone()).unwrap();
+        assert!(!previous.starting);
+        assert!(!previous.saving);
+        assert!(!previous.smart_zoom_enabled);
+        payload["starting"] = true.into();
+        payload["saving"] = false.into();
+        payload["smart_zoom_enabled"] = true.into();
+        let startup: StatusInfo = serde_json::from_value(payload).unwrap();
+        assert!(startup.starting);
+        assert!(!startup.saving);
+        assert!(startup.smart_zoom_enabled);
+        assert!(!startup.recording);
+    }
 }
 
 #[derive(Serialize)]

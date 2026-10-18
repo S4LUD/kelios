@@ -307,6 +307,7 @@ pub fn run() {
             delete_recording,
             pause_recording,
             resume_recording,
+            set_recording_smart_zoom_enabled,
             set_recording_microphone_muted,
             set_recording_microphone_enabled,
             set_recording_system_audio_muted,

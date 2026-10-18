@@ -1,29 +1,148 @@
-// Source thumbnails only; use the same quantized trilinear LUT as preview/export.
-let generation=0, pending=null;
-function sample(lut,r,g,b,channel) {
-  const coords=[r,g,b].map(value=>value*16/255), low=coords.map(Math.floor), f=coords.map((value,i)=>value-low[i]);
-  let value=0;
-  for(let z=0;z<2;z++) for(let y=0;y<2;y++) for(let x=0;x<2;x++) {
-    const index=(Math.min(16,low[2]+z)*289+Math.min(16,low[1]+y)*17+Math.min(16,low[0]+x))*4+channel;
-    value+=lut[index]*(x?f[0]:1-f[0])*(y?f[1]:1-f[1])*(z?f[2]:1-f[2]);
+// One service per WebView. Panels subscribe once, not once per card.
+const sampleService=globalThis.__keliosFilterSamples ??= (()=>{
+  const clients=new Map(),queue=new Set(),sources=new Map(),samples=new Map();
+  const sourceBudget=4*1024*1024,sampleBudget=16*1024*1024;
+  let running=false;
+  const stats={decodes:0,cacheHits:0,completed:0,slices:0,maxSliceMs:0,errors:0};
+  const now=()=>globalThis.performance?.now()??Date.now();
+  const pause=()=>globalThis.scheduler?.yield?.()??new Promise(resolve=>setTimeout(resolve,0));
+  function touch(map,key,value){map.delete(key);map.set(key,value);return value;}
+  function trim(map,budget){
+    let bytes=0;for(const value of map.values())bytes+=value.pixels?.byteLength??0;
+    for(const [key,value] of map){if(bytes<=budget)break;if(!value.pixels)continue;bytes-=value.pixels.byteLength;map.delete(key);}
   }
-  return Math.round(value);
-}
-function release(){if(pending){pending.onload=null;pending.onerror=null;pending.removeAttribute('src');pending=null;}}
-try {while(true){
-  const config=await dioxus.recv();generation++;release();if(config.stop)break;
-  const token=generation;
-  const canvas=document.getElementById(config.id),context=canvas?.getContext('2d');if(!context)continue;
-  const fallback=()=>{context.fillStyle='#283046';context.fillRect(0,0,192,108);context.fillStyle='#b5bed1';context.font='12px sans-serif';context.textAlign='center';context.fillText('No thumbnail',96,58);};
-  fallback();if(!config.source)continue;
-  const img=new Image();pending=img;img.crossOrigin='anonymous';
-  img.onload=()=>{if(token!==generation)return;
-    try {const scale=Math.max(192/img.naturalWidth,108/img.naturalHeight),w=img.naturalWidth*scale,h=img.naturalHeight*scale;
-      context.drawImage(img,(192-w)/2,(108-h)/2,w,h);
-      const pixels=context.getImageData(0,0,192,108),data=pixels.data;
-      for(let i=0;i<data.length;i+=4){const r=data[i],g=data[i+1],b=data[i+2];for(let c=0;c<3;c++)data[i+c]=sample(config.lut,r,g,b,c);}
-      context.putImageData(pixels,0,0);
-    }catch{fallback();}
+  const current=entry=>clients.get(entry.owner)?.entries.get(entry.id)===entry;
+  const usable=entry=>current(entry)&&entry.visible;
+  function paint(entry,pixels){
+    if(!usable(entry))return;
+    const ctx=entry.canvas.getContext('2d');if(!ctx)return;
+    const image=ctx.createImageData(entry.width,entry.height);image.data.set(pixels);
+    ctx.putImageData(image,0,0);entry.done=true;
+  }
+  function fallback(entry){
+    if(!usable(entry))return;
+    const ctx=entry.canvas.getContext('2d');if(!ctx)return;
+    ctx.fillStyle='#283046';ctx.fillRect(0,0,entry.width,entry.height);
+    ctx.fillStyle='#b5bed1';ctx.font='12px sans-serif';ctx.textAlign='center';
+    ctx.fillText('No thumbnail',entry.width/2,entry.height/2+4);entry.done=true;
+  }
+  function pruneLoads(){
+    for(const [key,record] of sources){
+      if(record.finished)continue;
+      if(![...clients.values()].some(client=>[...client.entries.values()].some(entry=>entry.sourceKey===key))){
+        record.cancel();sources.delete(key);
+      }
+    }
+  }
+  function load(entry){
+    const existing=sources.get(entry.sourceKey);
+    if(existing && (existing.failedAt===undefined || now()-existing.failedAt<5000)){
+      touch(sources,entry.sourceKey,existing);return existing.promise;
+    }
+    const img=new Image();let resolve;
+    const record={promise:new Promise(done=>resolve=done),pixels:null,cancel:null};
+    let deadline;
+    const release=()=>{clearTimeout(deadline);img.onload=null;img.onerror=null;img.removeAttribute('src');};
+    const failed=()=>{
+      release();record.finished=true;record.failedAt=now();resolve(null);
+    };
+    record.cancel=()=>{release();resolve(null);};
+    sources.set(entry.sourceKey,record);stats.decodes++;img.crossOrigin='anonymous';
+    img.onload=()=>{
+      let pixels=null;
+      try{
+        if(!img.naturalWidth||!img.naturalHeight)throw new Error('Empty thumbnail');
+        const surface=document.createElement('canvas');surface.width=entry.width;surface.height=entry.height;
+        const ctx=surface.getContext('2d');
+        const scale=Math.max(entry.width/img.naturalWidth,entry.height/img.naturalHeight);
+        const w=img.naturalWidth*scale,h=img.naturalHeight*scale;
+        ctx.drawImage(img,(entry.width-w)/2,(entry.height-h)/2,w,h);
+        pixels=ctx.getImageData(0,0,entry.width,entry.height).data;
+      }catch{/* Failed sources are not cached: reopening can retry. */}
+      release();
+      if(sources.get(entry.sourceKey)!==record){resolve(null);return;}
+      record.finished=true;
+      if(pixels){record.pixels=pixels;trim(sources,sourceBudget);}else record.failedAt=now();
+      resolve(pixels);
+    };
+    img.onerror=failed;deadline=setTimeout(failed,15000);
+    // Bound failed-source records too; they have no pixel byte cost.
+    if(sources.size>128)sources.delete(sources.keys().next().value);
+    img.src=entry.source;return record.promise;
+  }
+  async function pump(){
+    if(running)return;running=true;
+    try{while(queue.size){
+      const entry=queue.values().next().value;queue.delete(entry);
+      if(!usable(entry)||entry.done)continue;
+      try{
+      const cached=samples.get(entry.key);
+      if(cached){stats.cacheHits++;touch(samples,entry.key,cached);paint(entry,cached.pixels);await pause();continue;}
+      if(!entry.source){fallback(entry);continue;}
+      const pixels=await load(entry);if(!usable(entry))continue;
+      if(!pixels){fallback(entry);continue;}
+      const output=entry.config.enabled?new Uint8ClampedArray(pixels.length):pixels;
+      if(entry.config.enabled){
+        for(let row=0;row<entry.height && usable(entry);){
+          const start=now();
+          do{
+            thumbnailStageRows(pixels,entry.width,entry.height,entry.config,output,row,Math.min(row+2,entry.height));
+            row+=2;
+          }while(row<entry.height && now()-start<4);
+          stats.maxSliceMs=Math.max(stats.maxSliceMs,now()-start);stats.slices++;
+          await pause(); // Yield between tiny batches for scrolling/input/paint.
+        }
+      }
+      if(usable(entry)){
+        touch(samples,entry.key,{pixels:output});trim(samples,sampleBudget);
+        paint(entry,output);stats.completed++;
+      }
+      await pause();
+      }catch{stats.errors++;try{fallback(entry);}catch{/* A detached canvas must not stall other galleries. */}}
+    }}finally{running=false;}
+  }
+  function schedule(entry){if(usable(entry)&&!entry.done){queue.add(entry);void pump();}}
+  const observer=typeof IntersectionObserver==='function'?new IntersectionObserver(entries=>{
+    for(const change of entries)for(const client of clients.values()){
+      const entry=client.byCanvas.get(change.target);if(!entry)continue;
+      entry.visible=change.isIntersecting;schedule(entry);
+    }
+  },{rootMargin:'80px'}):null;
+  function detach(owner){
+    const client=clients.get(owner);if(!client)return;
+    clients.delete(owner);
+    for(const entry of client.entries.values()){observer?.unobserve(entry.canvas);queue.delete(entry);}
+    pruneLoads();
+  }
+  return {
+    update(owner,config){
+      // Replace atomically: obsolete jobs are invalid before new work runs.
+      const old=clients.get(owner),entries=new Map(),byCanvas=new Map();
+      for(const card of config.cards){
+        const canvas=document.getElementById(card.id);if(!canvas)continue;
+        const width=canvas.width||192,height=canvas.height||108;
+        const sourceKey=JSON.stringify([config.source,width,height]);
+        const key=JSON.stringify([sourceKey,card.cache_key]);
+        const previous=old?.entries.get(card.id);
+        const entry=previous?.canvas===canvas&&previous.key===key?previous:
+          {owner,id:card.id,canvas,width,height,source:config.source,sourceKey,key,config:card,visible:!observer,done:false};
+        entries.set(card.id,entry);byCanvas.set(canvas,entry);
+      }
+      clients.set(owner,{entries,byCanvas});
+      if(old)for(const entry of old.entries.values())if(entries.get(entry.id)!==entry){observer?.unobserve(entry.canvas);queue.delete(entry);}
+      for(const entry of entries.values()){if(old?.entries.get(entry.id)!==entry)observer?.observe(entry.canvas);schedule(entry);}
+      pruneLoads();
+    },detach,
+    diagnostics(){return {...stats,clients:clients.size,queued:queue.size,samples:samples.size,
+      sourceBytes:[...sources.values()].reduce((sum,value)=>sum+(value.pixels?.byteLength??0),0),
+      sampleBytes:[...samples.values()].reduce((sum,value)=>sum+value.pixels.byteLength,0)};}
   };
-  img.onerror=fallback;img.src=config.source;
-}}finally{generation++;release();}
+})();
+const sampleOwner=Symbol('filter-gallery');
+let sampleCatalog=new Map();
+try{while(true){
+  const config=await dioxus.recv();if(config.stop)break;
+  if(config.catalog){sampleCatalog=new Map(config.catalog.map(card=>[card.id,card]));continue;}
+  sampleService.update(sampleOwner,{...config,cards:config.cards.map(id=>sampleCatalog.get(id)).filter(Boolean)});
+}}
+finally{sampleService.detach(sampleOwner);}

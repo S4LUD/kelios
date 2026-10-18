@@ -38,6 +38,7 @@ pub(super) fn PreviewFullscreenControls(
         }
         input {
             class: "editor-preview-fullscreen-scrubber",
+            style: format!("--settings-slider-fill: {}%;", (timeline_seconds / project_duration.max(0.001) * 100.0).clamp(0.0, 100.0)),
             r#type: "range",
             min: "0",
             max: "{project_duration.max(0.001)}",

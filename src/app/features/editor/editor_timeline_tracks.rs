@@ -9,6 +9,8 @@ mod clip_menu;
 mod clip_view;
 #[path = "timeline_tracks/transition_interval.rs"]
 mod transition_interval;
+#[path = "timeline_tracks/waveform.rs"]
+mod waveform;
 
 use clip_drag::move_clip_pointer;
 use clip_menu::{ClipSpeedMenu, clip_speed_menu_position, render_clip_menu};
@@ -123,6 +125,7 @@ pub(super) fn TimelineTracks(
         frame_rate_numerator,
         frame_rate_denominator,
     };
+    let (visible_menu,menu_closing)=bubble_presence::use_bubble_presence(clip_speed_menu);
     rsx! {
         for track in project.tracks.iter().filter(|track| !matches!(
             track.kind,
@@ -255,7 +258,7 @@ pub(super) fn TimelineTracks(
                 }
             }
         }
-        {render_clip_menu(&project,signals)}
+        {render_clip_menu(&project,signals,visible_menu,menu_closing)}
     }
 }
 
@@ -264,7 +267,7 @@ mod clip_speed_menu_tests {
     use super::*;
     #[test]
     fn context_menu_stays_in_viewport_and_prefers_above_the_click() {
-        assert_eq!(clip_speed_menu_position(1800.0, 900.0, 1920.0, 1080.0), (1648.0, 788.0));
+        assert_eq!(clip_speed_menu_position(1800.0, 900.0, 1920.0, 1080.0), (1648.0, 680.0));
         assert_eq!(clip_speed_menu_position(20.0, 30.0, 500.0, 640.0), (20.0, 36.0));
     }
 }

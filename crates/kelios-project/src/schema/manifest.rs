@@ -6,6 +6,10 @@ pub struct ProjectManifest {
     pub project_id: String,
     pub timebase: Timebase,
     pub duration_ticks: u64,
+    /// Last whole-track speed, independent of later per-clip speed edits.
+    /// Missing in older manifests; infer their uniform main-track speed.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub timeline_speed_milli: Option<u16>,
     pub frame_rate: FrameRate,
     pub assets: Vec<ProjectAsset>,
     /// Owned voice files retired from the library, pending Undo/recovery-safe cleanup.
@@ -42,6 +46,10 @@ pub struct ProjectManifest {
     pub caption_style: CaptionStyle,
     #[serde(default)]
     pub output_canvas: OutputCanvas,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canvas_pattern: Option<CanvasPattern>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub canvas_follow: Option<CanvasFollowPlan>,
     #[serde(default)]
     pub video_adjustments: VideoAdjustments,
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
@@ -80,6 +88,7 @@ impl ProjectManifest {
             project_id: project_id.into(),
             timebase: Timebase::default(),
             duration_ticks: seconds_to_ticks(duration_seconds),
+            timeline_speed_milli: Some(1000),
             frame_rate: FrameRate {
                 numerator: fps,
                 denominator: 1,
@@ -96,6 +105,8 @@ impl ProjectManifest {
             captions_enabled: false,
             caption_style: CaptionStyle::default(),
             output_canvas: OutputCanvas::default(),
+            canvas_pattern: None,
+            canvas_follow: None,
             video_adjustments: VideoAdjustments::default(),
             clip_video_adjustments: Default::default(),
             interactions: Vec::new(),

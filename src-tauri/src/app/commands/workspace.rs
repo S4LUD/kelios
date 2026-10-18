@@ -381,7 +381,7 @@ fn show_recording_controls(app: &tauri::AppHandle) -> bool {
     let Some(window) = app.get_webview_window("recording-controls") else {
         return false;
     };
-    let _ = window.set_size(tauri::LogicalSize::new(410.0, 64.0));
+    let _ = window.set_size(tauri::LogicalSize::new(456.0, 64.0));
     let monitor = app
         .get_webview_window("main")
         .and_then(|main| main.current_monitor().ok().flatten())

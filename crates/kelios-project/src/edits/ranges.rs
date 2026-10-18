@@ -6,6 +6,24 @@ impl ProjectManifest {
         start_ticks: u64,
         end_ticks: u64,
     ) -> Result<(), ProjectEditError> {
+        self.delete_timeline_range_impl(start_ticks, end_ticks, false)
+    }
+
+    /// Removing a video hold is not a user-requested deletion across all lanes.
+    pub(super) fn delete_transition_interval(
+        &mut self,
+        start_ticks: u64,
+        end_ticks: u64,
+    ) -> Result<(), ProjectEditError> {
+        self.delete_timeline_range_impl(start_ticks, end_ticks, true)
+    }
+
+    fn delete_timeline_range_impl(
+        &mut self,
+        start_ticks: u64,
+        end_ticks: u64,
+        transition_only: bool,
+    ) -> Result<(), ProjectEditError> {
         let removed_ticks = end_ticks.saturating_sub(start_ticks);
         if start_ticks >= end_ticks
             || end_ticks > self.duration_ticks
@@ -19,6 +37,9 @@ impl ProjectManifest {
             .flat_map(|track| track.clips.iter().map(|clip| clip.id.clone()))
             .collect::<HashSet<_>>();
         for track in &mut self.tracks {
+            if transition_only && !transitions::follows_video_transition(track.kind) {
+                continue;
+            }
             let mut next = Vec::with_capacity(track.clips.len() + 1);
             for clip in track.clips.drain(..) {
                 let clip_end = clip
@@ -84,6 +105,24 @@ impl ProjectManifest {
         }
         for transcript in &mut self.transcripts {
             for segment in &mut transcript.segments {
+                if transition_only {
+                    // Closing an old video hold is not deletion of caption
+                    // content. Independent/manual cues retain their own clock.
+                    if segment.linked_media {
+                        let map = |tick: u64| {
+                            tick.saturating_sub(tick.min(end_ticks).saturating_sub(start_ticks))
+                        };
+                        segment.start_ticks = map(segment.start_ticks);
+                        segment.end_ticks =
+                            map(segment.end_ticks).max(segment.start_ticks.saturating_add(1));
+                        for word in &mut segment.words {
+                            word.start_ticks = map(word.start_ticks);
+                            word.end_ticks =
+                                map(word.end_ticks).max(word.start_ticks.saturating_add(1));
+                        }
+                    }
+                    continue;
+                }
                 segment.words.retain_mut(|word| {
                     if word.end_ticks <= start_ticks {
                         true
@@ -100,9 +139,11 @@ impl ProjectManifest {
                     segment.end_ticks = last.end_ticks;
                 }
             }
-            transcript
-                .segments
-                .retain(|segment| !segment.words.is_empty());
+            if !transition_only {
+                transcript
+                    .segments
+                    .retain(|segment| !segment.words.is_empty());
+            }
         }
         // Recorded pointer/zoom metadata is source-clock data. The surviving
         // screen clips project it into the new timeline; changing the source

@@ -14,6 +14,7 @@ async fn import_editor_assets(
         "recording_track" => "recording",
         "audio" => "audio",
         "elements" => "elements",
+        "canvas_pattern" => "canvas_pattern",
         _ => return Ok(OpResult::err("unsupported import type")),
     };
     let current = {
@@ -48,7 +49,7 @@ async fn import_editor_assets(
         } else {
             dialog.add_filter("Images", &["png", "jpg", "jpeg", "webp", "bmp"])
         };
-        dialog.pick_files()
+        if expected == "canvas_pattern" { dialog.pick_file().map(|file|vec![file]) } else { dialog.pick_files() }
     })
     .await
     .map_err(|error| format!("could not open import dialog: {error}"))?;
@@ -89,6 +90,7 @@ async fn import_editor_assets(
             label: match import_kind.as_str() {
                 "audio" => "Imported audio",
                 "elements" => "Imported element",
+                "canvas_pattern" => "Changed canvas image pattern",
                 "recording_track" => "Imported Kelios recording",
                 "video_track" => "Added media to video track",
                 _ => "Imported media",

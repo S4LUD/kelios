@@ -54,6 +54,9 @@ pub struct CursorSample {
     pub updated_ms: u64,
     pub kind: CursorKind,
     pub primary_down: bool,
+    /// Native caret center in capture-relative pixels, when exposed by the
+    /// foreground app during typing. Never contains text or key identities.
+    pub typing_focus: Option<(f32, f32)>,
 }
 
 impl Default for CursorSample {
@@ -65,6 +68,7 @@ impl Default for CursorSample {
             updated_ms: 0,
             kind: CursorKind::default(),
             primary_down: false,
+            typing_focus: None,
         }
     }
 }

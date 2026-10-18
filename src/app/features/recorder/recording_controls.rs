@@ -1,9 +1,11 @@
 use super::*;
+use lucide_dioxus::ScanSearch;
 
 pub(super) fn RecordingControls() -> Element {
     let mut status = use_signal(StatusInfo::default);
     let mut busy = use_signal(|| false);
     let mut menu_open = use_signal(String::new);
+    let mut zoom_error = use_signal(String::new);
     use_effect(move || {
         let listener = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
             menu_open.set(String::new());
@@ -25,6 +27,7 @@ pub(super) fn RecordingControls() -> Element {
                 if info.recording && !status.read().recording {
                     busy.set(false);
                     menu_open.set(String::new());
+                    zoom_error.set(String::new());
                 }
                 status.set(info);
             }
@@ -50,10 +53,12 @@ pub(super) fn RecordingControls() -> Element {
                     MenuChevron { label: "Camera background", active: menu_open.read().as_str() == "camera", disabled: busy() || !current.recording, onclick: move |event: MouseEvent| toggle_menu(menu_open, "camera", event.data().client_coordinates().x) }
                 }
                 IconControl { label: if current.annotation_active { "Finish drawing" } else { "Draw on screen" }, class: if current.annotation_active { "annotate active" } else if current.annotations_visible { "annotate visible" } else { "annotate" }, disabled: busy() || !current.recording, onclick: move |_| run_simple("toggle_annotation_mode", busy), Pencil { size: 17, stroke_width: 2 } }
+                IconControl { label: if current.smart_zoom_enabled { "Smart Zoom on — turn off for this part" } else { "Smart Zoom off — turn on for this part" }, class: if current.smart_zoom_enabled { "smart-zoom active" } else { "smart-zoom" }, pressed: Some(current.smart_zoom_enabled), disabled: busy() || !current.recording, onclick: move |_| toggle_smart_zoom(status,busy,zoom_error), ScanSearch { size:17,stroke_width:2 } }
                 IconControl { label: if current.paused { "Resume recording" } else { "Pause recording" }, class: "pause", disabled: busy() || !current.recording, onclick: move |_| toggle_pause(status, busy), if current.paused { Play { size: 17, stroke_width: 2 } } else { Pause { size: 17, stroke_width: 2 } } }
                 IconControl { label: "Stop and save recording", class: "stop", disabled: busy() || !current.recording, onclick: move |_| run_simple("stop_recording", busy), Square { size: 16, stroke_width: 2 } }
                 IconControl { label: "Delete recording", class: "delete", disabled: busy() || !current.recording, onclick: move |_| show_delete_confirmation(), Trash { size: 17, stroke_width: 2 } }
             }
+            if !zoom_error.read().is_empty() { div {class:"floating-control-error",role:"alert","{zoom_error}"} }
         }
     }
 }
@@ -229,10 +234,11 @@ fn IconControl(
     label: String,
     class: String,
     disabled: bool,
+    #[props(default)] pressed: Option<bool>,
     onclick: EventHandler<MouseEvent>,
     children: Element,
 ) -> Element {
-    rsx! { button { class: "floating-control-button icon {class}", title: "{label}", aria_label: "{label}", disabled, onclick: move |event| onclick.call(event), {children} } }
+    rsx! { button { class: "floating-control-button icon {class}", title: "{label}", aria_label: "{label}", aria_pressed:pressed.map(|value|value.to_string()), disabled, onclick: move |event| onclick.call(event), {children} } }
 }
 
 #[component]
@@ -282,6 +288,20 @@ async fn toggle_pause(status: Signal<StatusInfo>, busy: Signal<bool>) {
         busy,
     )
     .await;
+}
+
+async fn toggle_smart_zoom(mut status: Signal<StatusInfo>,mut busy: Signal<bool>,mut error:Signal<String>) {
+    if busy() {return;}
+    busy.set(true);
+    error.set(String::new());
+    let enabled=!status.peek().smart_zoom_enabled;
+    let args=serde_wasm_bindgen::to_value(&RecordingToggleArgs {enabled}).unwrap();
+    let response=invoke("set_recording_smart_zoom_enabled",args).await;
+    if let Ok(result)=serde_wasm_bindgen::from_value::<Ack>(response) {
+        if result.ok {status.write().smart_zoom_enabled=enabled;}
+        else {error.set(result.error.unwrap_or_else(||"Could not change Smart Zoom. Try again.".into()));}
+    } else {error.set("Could not change Smart Zoom. Try again.".into());}
+    busy.set(false);
 }
 
 fn show_delete_confirmation() {

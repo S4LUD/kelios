@@ -72,8 +72,11 @@ fn get_recording_preview_frame(after: Option<u64>, state: State<AppState>) -> ta
             payload.extend_from_slice(&frame.width.to_le_bytes());
             payload.extend_from_slice(&frame.height.to_le_bytes());
             payload.extend_from_slice(&frame.sequence.to_le_bytes());
-            if frame.bgra {extend_rgba_from_bgra(&mut payload,&frame.data);}
-            else {payload.extend_from_slice(&frame.data);}
+            if frame.bgra {
+                extend_rgba_from_bgra(&mut payload, &frame.data);
+            } else {
+                payload.extend_from_slice(&frame.data);
+            }
             tauri::ipc::Response::new(payload)
         }
         _ => tauri::ipc::Response::new(Vec::<u8>::new()),
@@ -84,7 +87,7 @@ fn get_recording_preview_frame(after: Option<u64>, state: State<AppState>) -> ta
 async fn get_status(app: tauri::AppHandle) -> StatusInfo {
     // Tauri dispatches async commands away from the native event-loop thread.
     // Status reads must never block the UI while an engine/device lock is busy.
-    let state=app.state::<AppState>();
+    let state = app.state::<AppState>();
     // Clone both values under one preference lock. Lock guards created inside
     // a struct literal live until the literal is complete, so locking the same
     // mutex once per field would deadlock the idle startup status request.
@@ -123,9 +126,11 @@ async fn get_status(app: tauri::AppHandle) -> StatusInfo {
                 0.0
             };
             StatusInfo {
+                starting: false,
                 saving: false,
                 recording: true,
                 paused: handle.is_paused(),
+                smart_zoom_enabled: handle.smart_zoom_enabled(),
                 mic_enabled: handle.microphone_enabled(),
                 mic_muted,
                 mic_level,
@@ -164,36 +169,71 @@ async fn get_status(app: tauri::AppHandle) -> StatusInfo {
                 warning: handle.warning(),
             }
         }
-        None => StatusInfo {
-            saving: RECORDING_STORAGE.lock().unwrap().is_some(),
-            recording: false,
-            paused: false,
-            mic_enabled: saved_mic_enabled,
-            mic_muted: false,
-            mic_level: 0.0,
-            mic_device: String::new(),
-            system_audio_enabled: false,
-            system_audio_muted: false,
-            system_audio_level: 0.0,
-            camera_available: false,
-            camera_enabled: false,
-            camera_device: saved_camera_device,
-            camera_background: saved_camera_background,
-            camera_background_color: saved_camera_color,
-            camera_mirror: saved_camera_mirror,
-            live_preview: false,
-            annotation_active: false,
-            annotations_visible: false,
-            fps: 0,
-            elapsed_ms: 0,
-            frames_captured: 0,
-            frames_encoded: 0,
-            frames_dropped: 0,
-            zoom_active: false,
-            zoom_scale: 1.0,
-            zoom_preset: String::from("-"),
-            error: None,
-            warning: None,
-        },
+        None => {
+            // Storage is reserved before device/encoder startup as well as
+            // while finalizing. A reservation alone does not mean "saving".
+            // Keep the engine guard until this snapshot is complete so a
+            // newly published recording cannot be mistaken for finalization.
+            let storage = RECORDING_STORAGE.lock().unwrap();
+            let (starting, saving) = idle_recording_activity(
+                RECORDING_START_IN_PROGRESS.load(Ordering::Acquire),
+                storage.is_some(),
+            );
+            drop(storage);
+            StatusInfo {
+                starting,
+                saving,
+                recording: false,
+                paused: false,
+                smart_zoom_enabled: false,
+                mic_enabled: saved_mic_enabled,
+                mic_muted: false,
+                mic_level: 0.0,
+                mic_device: String::new(),
+                system_audio_enabled: false,
+                system_audio_muted: false,
+                system_audio_level: 0.0,
+                camera_available: false,
+                camera_enabled: false,
+                camera_device: saved_camera_device,
+                camera_background: saved_camera_background,
+                camera_background_color: saved_camera_color,
+                camera_mirror: saved_camera_mirror,
+                live_preview: false,
+                annotation_active: false,
+                annotations_visible: false,
+                fps: 0,
+                elapsed_ms: 0,
+                frames_captured: 0,
+                frames_encoded: 0,
+                frames_dropped: 0,
+                zoom_active: false,
+                zoom_scale: 1.0,
+                zoom_preset: String::from("-"),
+                error: None,
+                warning: None,
+            }
+        }
+    }
+}
+
+fn idle_recording_activity(starting: bool, storage_reserved: bool) -> (bool, bool) {
+    (starting, storage_reserved && !starting)
+}
+
+#[cfg(test)]
+mod recording_activity_tests {
+    use super::*;
+
+    #[test]
+    fn startup_never_reports_saving_before_or_after_storage_reservation() {
+        assert_eq!(idle_recording_activity(true, false), (true, false));
+        assert_eq!(idle_recording_activity(true, true), (true, false));
+    }
+
+    #[test]
+    fn finalization_and_idle_remain_distinct() {
+        assert_eq!(idle_recording_activity(false, true), (false, true));
+        assert_eq!(idle_recording_activity(false, false), (false, false));
     }
 }

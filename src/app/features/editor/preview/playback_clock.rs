@@ -156,14 +156,12 @@ pub(super) fn use_preview_clock(
                             clip.transition_out.is_some_and(|effect|effect.inserted&&ticks>=end&&ticks<end.saturating_add(effect.duration_ticks))
                         })
                     });
-                    let timeline = (!inserted_transition).then(sync_editor_playhead_position).flatten().unwrap_or_else(|| {
-                        let timeline = (clock_timeline + elapsed).min(playback_duration);
+                    let media_timeline = (!inserted_transition).then(sync_editor_playhead_position).flatten();
+                    let timeline = advance_playback_clock(media_timeline, clock_timeline, elapsed)
+                        .min(playback_duration);
+                    if media_timeline.is_none() {
                         playback_playhead.set(timeline);
-                        if timeline >= playback_duration {
-                            playback_clock.set(false);
-                        }
-                        timeline
-                    });
+                    }
                     clock_timeline = timeline;
                     if timeline >= playback_duration {
                         playback_playhead.set(playback_duration);

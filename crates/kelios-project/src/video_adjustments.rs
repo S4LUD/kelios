@@ -19,6 +19,36 @@ pub enum VideoAdjustmentProperty {
 }
 
 #[cfg(test)]
+mod grain_tests {
+    use super::*;
+
+    #[test]
+    fn grain_is_stable_balanced_fine_and_bounded() {
+        let settings = VideoAdjustments { grain: 100, ..Default::default() };
+        let mut sum = 0_i64;
+        let mut changed_neighbors = 0;
+        let mut bins = [0_u32; 103];
+        for y in 0..128 {
+            for x in 0..128 {
+                let (_, noise) = settings.spatial_factors(x,y,128,128);
+                assert_eq!(noise,settings.spatial_factors(x,y,128,128).1);
+                // Noise is per source pixel, not block-sized in a fixed grid.
+                assert_eq!(noise,settings.spatial_factors(x,y,3840,2160).1);
+                let delta = i16::from(noise)-128;
+                assert!(delta.abs()<=51);
+                bins[(delta+51) as usize]+=1;
+                sum+=i64::from(delta);
+                if x>0 && noise!=settings.spatial_factors(x-1,y,128,128).1 {changed_neighbors+=1;}
+                assert_eq!(VideoAdjustments::default().spatial_factors(x,y,128,128).1,128);
+            }
+        }
+        assert!((sum as f64 / 16384.0).abs()<0.5,"Grain must not bias brightness");
+        assert!(changed_neighbors>13000,"Adjacent pixels must not form noise blocks");
+        assert!(bins[51]>bins[6]*3,"Triangular noise favors subtle values over harsh speckles");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -181,11 +211,14 @@ impl VideoAdjustments {
         let radius = ((u - 0.5).powi(2) * 4.0 + (v - 0.5).powi(2) * 4.0) / 2.0;
         let falloff = ((radius - 0.2) / 0.8).clamp(0.0, 1.0);
         let mask = 1.0 - f64::from(self.vignette) / 100.0 * 0.85 * falloff.powi(2);
-        let sx = (u64::from(x) * 2 + 1) * 1920 / (u64::from(width.max(1)) * 2);
-        let sy = (u64::from(y) * 2 + 1) * 1080 / (u64::from(height.max(1)) * 2);
-        let seed = (sx * 1973 + sy * 9277) % 65521;
-        let noise = (((seed * (seed % 17) + 19) % 101) as f64 / 100.0 - 0.5)
-            * f64::from(self.grain) / 100.0 * 0.10 * 255.0;
+        // Pixel-sized, deterministic triangular noise: no repeating reference
+        // grid, time seed, colored speckles, or resize-dependent noise blocks.
+        let mut seed = x.wrapping_mul(1973) ^ y.wrapping_mul(9277) ^ 0x68bc21eb;
+        seed = (seed ^ (seed >> 16)).wrapping_mul(0x7feb352d);
+        seed = (seed ^ (seed >> 15)).wrapping_mul(0x846ca68b);
+        seed ^= seed >> 16;
+        let noise = (f64::from((seed & 65535) + (seed >> 16)) / 65535.0 - 1.0)
+            * f64::from(self.grain) / 100.0 * 0.20 * 255.0;
         ((mask * 255.0).round().clamp(0.0,255.0) as u8, (noise + 128.0).round().clamp(0.0,255.0) as u8)
     }
 

@@ -54,10 +54,6 @@ pub(crate) fn arm(id: &str, element: &str, event: &PointerEvent, mode: Selection
         let _ = media.pause();
     }
     sync_editor_preview_audio((context.playhead)(), false, false);
-    if let Some(mut actions) = try_consume_context::<element_editor::ElementActionContext>() {
-        actions.menu.set(None);
-        actions.settings_open.set(false);
-    }
     let native = active.native_session_id();
     context.drag.set(Some(GroupDrag {
         project: active.project,

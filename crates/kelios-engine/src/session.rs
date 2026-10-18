@@ -73,7 +73,7 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
     };
     let recording_preview: RecordingPreviewSlot = Arc::new(Mutex::new(None));
     let annotations = AnnotationRuntime::new();
-    let interactions = Arc::new(Mutex::new(Vec::new()));
+    let interactions = Arc::new(Mutex::new(vec![control::smart_zoom::gate_event(config.auto_zoom.enabled,0)]));
 
     // Toggle source: global hotkeys or a scripted demo schedule.
     let (toggle_tx, toggle_rx) = bounded::<kelios_hotkeys::HotkeyEvent>(16);
@@ -444,6 +444,7 @@ pub fn start(config: EngineConfig) -> Result<EngineHandle> {
         annotations,
         interactions,
         auto_zoom: config.auto_zoom,
+        smart_zoom_enabled: config.auto_zoom.enabled,
         cursor_size_percent,
         epoch,
         clock,

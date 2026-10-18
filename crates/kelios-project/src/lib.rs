@@ -18,7 +18,7 @@ pub use video_effect_scopes::{
     ResolvedVideoFilterScope, TransitionEditScope, VideoCut, VideoFilterScope,
 };
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 22;
+pub const CURRENT_SCHEMA_VERSION: u32 = 27;
 pub const MIN_CURSOR_SIZE_PERCENT: u16 = 50;
 pub const MAX_CURSOR_SIZE_PERCENT: u16 = 200;
 pub const fn default_cursor_size_percent() -> u16 {
@@ -39,7 +39,7 @@ pub use manifest_schema::ProjectManifest;
 
 #[path = "schema/canvas.rs"]
 mod canvas_schema;
-pub use canvas_schema::{CanvasAmbient, CanvasBackgroundMode, OutputAspect, OutputCanvas};
+pub use canvas_schema::{CanvasAmbient, CanvasBackgroundMode, CanvasPattern, CanvasFit, CanvasFraming, CanvasPlacement, OutputAspect, OutputCanvas};
 
 #[path = "schema/assets.rs"]
 mod assets_schema;
@@ -80,6 +80,8 @@ mod annotations;
 mod editing_overlays;
 pub use editing_overlays::*;
 mod auto_zoom;
+mod canvas_follow;
+pub use canvas_follow::{CanvasFollowMode,CanvasFollowSettings,CanvasFollowPoint,CanvasFollowPlan};
 mod video_adjustments;
 pub use video_adjustments::*;
 
@@ -113,3 +115,9 @@ mod tests;
 mod inserted_transition_tests;
 #[cfg(test)]
 mod editing_overlays_tests;
+#[cfg(test)]
+mod canvas_pattern_tests;
+#[cfg(test)]
+mod canvas_framing_tests;
+#[cfg(test)]
+mod canvas_follow_tests;

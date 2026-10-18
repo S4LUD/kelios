@@ -40,7 +40,7 @@ assert.equal((previewClock.match(/let bounds\s*=\s*stage.get_bounding_client_rec
 assert.match(timeline,/inert:timeline_minimized\(\).then_some\(""\)/,'Collapsed tracks must not retain keyboard focus during fade-out');
 assert.doesNotMatch(css,/\.editor-timeline\.minimized[^}]*\.timeline-scroll \{ display:none/,
   'Keep track content in layout while fading and clipping it during collapse');
-assert.match(preview,/id: "editor-preview-freeze-frame"[\s\S]*?aria_hidden: "true"\s*\}\s*\}\s*if !license.access\(\).high_export/,
+assert.match(preview,/id: "editor-preview-freeze-frame"[\s\S]*?aria_hidden: "true"\s*\}\s*\}\s*\}\s*if !license.access\(\).high_export/,
   'Branding and fullscreen controls belong inside the fitted canvas, outside the media content');
 assert.match(window,/class:"editor-background",inert:editor_panel_inert\(!timeline_expanded\(\)\),aria_hidden:timeline_expanded\(\)/);
 assert(window.indexOf('class:"editor-background"') < window.indexOf('editor_tools_panel::EditorToolRail'));

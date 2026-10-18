@@ -1,5 +1,7 @@
 use super::*;
 use lucide_dioxus::{Copy, Pencil, Trash};
+#[path="element_inspector_target.rs"]
+mod inspector_target;
 
 #[derive(Clone,PartialEq)]
 pub(super) struct ElementVisualDraft {pub clip_id:String,pub visual:VisualAdjustment,pub committing:bool}
@@ -24,7 +26,17 @@ pub(super) fn clear_visual_preview(clip_id:&str) {
 pub(super) struct ElementActionContext {
     pub menu: Signal<Option<(String, f64, f64)>>,
     pub settings_open: Signal<bool>,
+    pub settings_clip: Signal<String>,
     pub text_busy: Signal<bool>,
+}
+
+pub(super) fn request_element_settings(clip_id:String) {
+    if let Some(mut actions)=try_consume_context::<ElementActionContext>() {
+        if (actions.text_busy)() {return;}
+        actions.settings_clip.set(clip_id);
+        actions.menu.set(None);
+        actions.settings_open.set(true);
+    }
 }
 
 pub(super) fn request_element_menu(clip_id: String, x: f64, y: f64) {
@@ -49,6 +61,7 @@ pub(super) fn SelectedElementEditor(
     can_redo: Signal<bool>,
 ) -> Element {
     let mut actions = consume_context::<ElementActionContext>();
+    let selected_clip=inspector_target::use_target(session,selected_clip,actions);
     let mut fonts = use_signal(Vec::<String>::new);
     let mut fonts_loading = use_signal(|| false);
     use_effect(move || {
@@ -303,19 +316,19 @@ fn ClipSettings(
         });
     };
     let voice_segment=selected_id.clone();
+    let (visible_menu,menu_closing)=bubble_presence::use_bubble_presence(actions.menu);
     rsx! {
-        if !open() {
-            if let Some((id,x,y))=(actions.menu)().filter(|(id,..)|id==&selected_id) {
-                ElementContextMenu {key:"{id}",x,y,busy,audio,caption,can_trim,
+            if let Some((id,x,y))=visible_menu.filter(|(id,..)|id==&selected_id) {
+                ElementContextMenu {key:"{id}",x,y,busy,audio,caption,can_trim,closing:menu_closing,
                     on_close:move |_|actions.menu.set(None),
-                    on_edit:move |_|{actions.menu.set(None);open.set(true);},
+                    on_edit:{let id=id.clone();move |_|request_element_settings(id.clone())},
                     on_duplicate,
                     on_delete:move |_|{actions.menu.set(None);on_delete.call(());},
                     on_trim:move |_|{actions.menu.set(None);on_trim.call(());},
                     on_create_voice:move |_|{actions.menu.set(None);narration_creator::request_voiceover(Some(voice_segment.clone()));},
                 }
             }
-        } else {
+        if open() {
             AppDialog {
                 id:"editor-element-settings-dialog",title,floating:true,close_disabled,on_close:close,
                 {children}
@@ -336,16 +349,15 @@ fn ElementContextMenu(
     audio: bool,
     caption: bool,
     can_trim: bool,
+    #[props(default)] closing:bool,
     on_trim: EventHandler<()>,
     #[props(default)] on_create_voice:Option<EventHandler<()>>,
 ) -> Element {
     rsx! {
-        button { class:"element-context-dismiss", aria_label:"Dismiss clip menu", tabindex:"-1",
-            onclick:move |event|{event.stop_propagation();on_close.call(());},
-            oncontextmenu:move |event|{event.prevent_default();event.stop_propagation();on_close.call(());},
-        }
         div { id:"editor-element-context-menu", class:"dropdown-menu element-context-menu", role:"menu", aria_label:if caption {"Caption actions"}else if audio {"Audio clip actions"}else{"Element actions"},
-            style:format!("left:clamp(8px,{x}px,calc(100vw - 198px));top:clamp(8px,{y}px,calc(100dvh - {}px));",if audio && can_trim {180}else{140}),
+            "data-bubble-closing":closing.to_string(),
+            inert:closing.then_some(""),
+            style:format!("left:clamp(8px,{x}px,calc(100vw - 198px));top:clamp(8px,{y}px,calc(100dvh - {}px));",if audio && can_trim {216}else{176}),
             onmounted:move |_| {
                 spawn(async move { next_animation_frame().await; focus_element_menu_item(0); });
             },
@@ -356,7 +368,6 @@ fn ElementContextMenu(
                 event.stop_propagation();
                 match event.key() {
                     Key::Escape => {event.prevent_default();on_close.call(());},
-                    Key::Tab => on_close.call(()),
                     Key::ArrowDown | Key::ArrowUp | Key::Home | Key::End => {
                         event.prevent_default();
                         let active = web_sys::window().and_then(|w|w.document()).and_then(|d|d.active_element())
@@ -368,6 +379,10 @@ fn ElementContextMenu(
                     _=>{}
                 }
             },
+            div {class:"editor-context-heading",span {"Clip actions"}
+                button {r#type:"button",class:"editor-context-close",aria_label:"Close clip actions",disabled:closing,
+                    onclick:move |_|on_close.call(()),X {size:14}}
+            }
             button { class:"dropdown-option", role:"menuitem", "data-menu-index":"0", disabled:busy(), onclick:move |event|{event.stop_propagation();on_edit.call(());}, Pencil {size:15} if caption {"Edit caption"}else if audio {"Edit audio"}else{"Edit element"} }
             if let Some(on_duplicate)=on_duplicate {
                 button { class:"dropdown-option", role:"menuitem", "data-menu-index":"1", disabled:busy(), onclick:move |_|on_duplicate.call(()), Copy {size:15} "Duplicate" }

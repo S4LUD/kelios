@@ -161,7 +161,7 @@ pub(super) fn drag_aware_activity(
                 event.at_ticks < duration
                     && matches!(
                         event.kind,
-                        InteractionKind::Click | InteractionKind::TypingActivity
+                        InteractionKind::Click | InteractionKind::TypingActivity | InteractionKind::CaretActivity
                     )
                     && ranges
                         .get(ranges.partition_point(|(_, end)| *end < event.at_ticks))

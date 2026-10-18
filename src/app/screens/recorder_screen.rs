@@ -54,6 +54,7 @@ pub(super) fn RecorderScreen(
         main { class: "recorder-home",
             RecorderOverview {
                 recording: current.recording,
+                starting: current.starting,
                 saving: current.saving,
                 paused: current.paused,
                 recording_fps: current.fps,

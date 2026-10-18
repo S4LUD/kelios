@@ -44,10 +44,6 @@ pub(super) fn video_presentation(
                 .map(|plan| plan.transform_at(timeline_ticks))
         })
         .unwrap_or_default();
-    let auto_zoom_transition = mapped.as_ref().and_then(|value| value.1.as_ref()).map_or(
-        "",
-        |_| "transition: clip-path 120ms ease, opacity 120ms ease, transform 0ms;",
-    );
     let annotation_style = format!(
         "clip-path: inset({:.2}% {:.2}% {:.2}% {:.2}%); opacity: {:.3}; transform-origin: 50% 50%; transform: translate({:.2}%, {:.2}%) scale({:.5});",
         visual.crop_top as f64 / 100.0,
@@ -60,7 +56,7 @@ pub(super) fn video_presentation(
         visual.scale_milli as f64 / 1_000.0,
     );
     let media_style = format!(
-        "{auto_zoom_transition} clip-path: inset({:.2}% {:.2}% {:.2}% {:.2}%); opacity: {:.3}; transform-origin: {:.3}% {:.3}%; transform: translate({:.2}%, {:.2}%) scale({:.5});",
+        "clip-path: inset({:.2}% {:.2}% {:.2}% {:.2}%); opacity: {:.3}; transform-origin: {:.3}% {:.3}%; transform: translate({:.2}%, {:.2}%) scale({:.5});",
         visual.crop_top as f64 / 100.0,
         visual.crop_right as f64 / 100.0,
         visual.crop_bottom as f64 / 100.0,

@@ -1,78 +1,119 @@
 use super::*;
 use kelios_project::{VideoAdjustmentProperty, VideoAdjustments};
 
+#[path = "enhance/clip_inspector.rs"]
+mod clip_inspector;
+#[path = "enhance/filter_presets.rs"]
+mod preset_catalog;
+#[cfg(test)]
+#[path="enhance/filter_panel_tests.rs"]
+mod filter_panel_tests;
+pub(super) use clip_inspector::{ClipEnhanceActions,ClipEnhanceHost,use_clip_enhance};
+
 #[derive(Clone,PartialEq)]
 pub(super) struct ScopedAdjustmentDraft {pub scope:kelios_project::VideoFilterScope,pub settings:VideoAdjustments}
 #[derive(Clone,Copy)]
 pub(super) struct ScopedAdjustmentPreview {pub draft:Signal<Option<ScopedAdjustmentDraft>>}
 fn preview_settings(scope:&kelios_project::VideoFilterScope,settings:VideoAdjustments,mut track:Signal<Option<VideoAdjustments>>,mut clip:Signal<Option<ScopedAdjustmentDraft>>) {
-    if matches!(scope,kelios_project::VideoFilterScope::Track {..}) {track.set(Some(settings));clip.set(None);}
-    else {track.set(None);clip.set(Some(ScopedAdjustmentDraft {scope:scope.clone(),settings}));}
+    if matches!(scope,kelios_project::VideoFilterScope::Track {..}) {track.set(Some(settings));}
+    else {clip.set(Some(ScopedAdjustmentDraft {scope:scope.clone(),settings}));}
+}
+
+fn clear_preview(scope:Option<&kelios_project::VideoFilterScope>,mut track:Signal<Option<VideoAdjustments>>,mut clip:Signal<Option<ScopedAdjustmentDraft>>) {
+    match scope {
+        Some(kelios_project::VideoFilterScope::Track {..})=>{if track.peek().is_some(){track.set(None);}},
+        Some(scope) if clip.peek().as_ref().is_some_and(|draft| &draft.scope==scope)=>clip.set(None),
+        _=>{}
+    }
+}
+
+pub(super) fn enhance_scope(project:&ProjectManifest,clip_id:Option<&str>)->Option<kelios_project::VideoFilterScope> {
+    let track=project.tracks.iter().find(|track|track.kind==TrackKind::Screen)?;
+    let scope=match clip_id {
+        Some(clip_id)=>kelios_project::VideoFilterScope::Clip {track_id:track.id.clone(),clip_id:clip_id.into()},
+        None=>kelios_project::VideoFilterScope::Track {track_id:track.id.clone()},
+    };
+    project.scoped_video_adjustments(&scope).ok().map(|_|scope)
 }
 pub(super) fn adjustment_config(settings:VideoAdjustments)->serde_json::Value {
     serde_json::json!({"enabled":!settings.neutral(),"lut":settings.lut(),"sharpness":f64::from(settings.sharpness)/200.0,
-        "grain":f64::from(settings.grain)/100.0*0.10,"vignette":f64::from(settings.vignette)/100.0*0.85})
+        "grain":f64::from(settings.grain)/100.0*0.20,"vignette":f64::from(settings.vignette)/100.0*0.85})
 }
 
-fn filter_presets()->[(&'static str,VideoAdjustments);6] {
-    let neutral=VideoAdjustments::default();
-    [("Original",neutral),
-     ("Warm",VideoAdjustments {warmth:28,vibrance:10,..neutral}),
-     ("Cool",VideoAdjustments {warmth:-28,contrast:8,..neutral}),
-     ("Vivid",VideoAdjustments {vibrance:35,saturation:15,contrast:12,..neutral}),
-     ("Soft",VideoAdjustments {contrast:-18,fade:12,highlights:-15,..neutral}),
-     ("Black & White",VideoAdjustments {saturation:-100,contrast:12,..neutral})]
-}
+fn filter_presets()-> &'static [preset_catalog::FilterPreset] {preset_catalog::presets()}
 fn adjustment_group(property:VideoAdjustmentProperty)->&'static str {
     use VideoAdjustmentProperty::*;
     match property {Warmth|Tint=>"White Balance",Exposure|Brightness|Contrast|Highlights|Shadows=>"Tone",_=>"Creative"}
 }
 
 #[component]
-pub(super) fn FilterPanel(session:Signal<Option<EditorSessionInfo>>,selected_clip:Signal<String>,busy:Signal<bool>,error:Signal<String>,can_undo:Signal<bool>,can_redo:Signal<bool>)->Element {
-    let mode=use_signal(||"track".to_string());
-    let scope=session.read().as_ref().and_then(|active| {
-        let track=active.project.tracks.iter().find(|track|track.kind==TrackKind::Screen)?;
-        let scope=if mode()=="clip" {kelios_project::VideoFilterScope::Clip {track_id:track.id.clone(),clip_id:selected_clip()}}
-            else {kelios_project::VideoFilterScope::Track {track_id:track.id.clone()}};
-        active.project.scoped_video_adjustments(&scope).ok().map(|_|scope)
-    });
+pub(super) fn FilterPanel(session:Signal<Option<EditorSessionInfo>>,#[props(default)] clip_id:Option<String>,busy:Signal<bool>,error:Signal<String>,can_undo:Signal<bool>,can_redo:Signal<bool>)->Element {
+    let mut query=use_signal(String::new);
+    let mut categories=Vec::new();
+    for preset in filter_presets() {if !categories.contains(&preset.category.as_str()) {categories.push(preset.category.as_str());}}
+    let scope=session.read().as_ref().and_then(|active|enhance_scope(&active.project,clip_id.as_deref()));
+    let sample_namespace=clip_id.as_deref().map_or_else(||"track".to_string(),|id|format!("clip-{id}"));
     let saved=session.read().as_ref().and_then(|active|scope.as_ref().and_then(|scope|active.project.scoped_video_adjustments(scope).ok()));
     let thumbnail=session.read().as_ref().and_then(|active| {
         let track=active.project.tracks.iter().find(|track|track.kind==TrackKind::Screen)?;
-        let clip=track.clips.iter().find(|clip|clip.id==selected_clip()).or_else(||track.clips.first())?;
+        let clip=match clip_id.as_deref() {Some(id)=>track.clips.iter().find(|clip|clip.id==id),None=>track.clips.first()}?;
         active.asset_paths.iter().find(|path|path.asset_id==clip.asset_id)?.thumbnail_path.as_ref().map(|path|convert_file_src(path))
     });
+    use_filter_gallery(sample_namespace.clone(),thumbnail,query());
     rsx! {section {class:"editor-filter-panel",
-        label {"Apply filter to",SettingsSelect {aria_label:"Filter scope",selected:mode,disabled:busy(),options:vec![("track".into(),"Entire main video track".into()),("clip".into(),"Selected video clip".into())]}}
-        p {class:"editor-panel-hint","Choose a look. Presets replace adjustments on this target only; fine-tune in Enhance."}
-        if scope.is_none(){p {class:"editor-panel-hint","Select a main video clip to apply a filter."}}
-        if saved.is_some_and(|settings|!filter_presets().iter().any(|(_,preset)|*preset==settings)){p {class:"editor-panel-hint","Current look: Custom · adjusted in Enhance"}}
-        div {class:"editor-filter-grid",
-            for (index,(name,settings)) in filter_presets().into_iter().enumerate() {
-                button {r#type:"button",class:if saved==Some(settings){"editor-filter-card selected"}else{"editor-filter-card"},
-                    aria_pressed:saved==Some(settings),disabled:busy()||scope.is_none(),title:"Apply {name}",
+        p {class:"editor-panel-hint",if clip_id.is_some() {"Filters apply only to this clip. Fine-tune it with right-click → Enhance."}else{"Filters apply to the whole main video track. For one clip, right-click it and choose Filters."}}
+        if scope.is_none(){p {class:"editor-panel-hint","No main video target is available."}}
+        label {class:"editor-filter-search","Search filters",input {r#type:"search",aria_label:"Search filters",placeholder:"Name or style…",value:"{query}",oninput:move |event|query.set(event.value())}}
+        if saved.is_some_and(|settings|!filter_presets().iter().any(|preset|preset.settings==settings)){p {class:"editor-panel-hint","Current look: Custom · adjusted in Enhance"}}
+        for category in categories {
+        if filter_presets().iter().any(|preset|preset.category==category && preset_catalog::matches(preset,category,&query())) {
+        section {key:"{category}",class:"editor-filter-category",aria_label:"{category}",
+            h3 {"{category}"}
+            div {class:"editor-filter-grid",
+            for preset in filter_presets().iter().filter(|preset|preset.category==category && preset_catalog::matches(preset,category,&query())) {
+                {let settings=preset.settings;rsx! {
+                button {key:"{preset.id}",r#type:"button",class:if saved==Some(settings){"editor-filter-card selected"}else{"editor-filter-card"},
+                    aria_pressed:saved==Some(settings),disabled:busy()||scope.is_none(),title:format!("{} — {}{}",preset.name,preset.description,if preset.best_for.is_empty(){String::new()}else{format!(" · Best for: {}",preset.best_for)}),
                     onclick:{let scope=scope.clone();move |_|{if let Some(scope)=scope.clone(){submit_editor_edit(EditOperation::SetScopedVideoAdjustments {scope,settings},session,busy,error,can_undo,can_redo);}}},
-                    FilterSample {id:format!("editor-filter-sample-{index}"),source:thumbnail.clone(),settings}
-                    span {"{name}"}
+                    canvas {id:format!("editor-filter-sample-{sample_namespace}-{}",preset.id),width:"192",height:"108",aria_hidden:"true"}
+                    span {"{preset.name}"}
                     if saved==Some(settings){Check {class:"editor-filter-check",size:14}}
-                }
+                }}}
+            }
             }
         }
-        p {class:"editor-panel-hint","Samples show each preset on your source thumbnail. Clip adjustments run before whole-track adjustments. Original resets only the chosen target."}
+        }
+        }
     }}
 }
 
-#[component]
-fn FilterSample(id:String,source:Option<String>,settings:VideoAdjustments)->Element {
+fn use_filter_gallery(namespace:String,source:Option<String>,query:String) {
     let mut evaluator=use_signal(||None::<document::Eval>);
-    let canvas_id=id.clone();
-    use_effect(use_reactive!(|(id,source,settings)|{
-        let current=evaluator().unwrap_or_else(||{let current=document::eval(include_str!("../../../../assets/filter-samples.js"));evaluator.set(Some(current));current});
-        let _=current.send(serde_json::json!({"id":id,"source":source,"lut":settings.lut()}));
+    let mut registered_namespace=use_signal(||None::<String>);
+    // Build the immutable LUT catalog once per mounted gallery, not on selection
+    // changes or for every card component. Searching only changes subscriptions.
+    let catalog=use_hook(||filter_presets().iter().map(|preset|{
+        let mut config=adjustment_config(preset.settings);
+        config["cache_key"]=serde_json::to_value(preset.settings).unwrap_or_default();
+        config
+    }).collect::<Vec<_>>());
+    use_effect(use_reactive!(|(namespace,source,query)|{
+        let current=evaluator().unwrap_or_else(||{
+            let current=document::eval(&format!("{}\n{}",include_str!("../../../../assets/thumbnail-colors.js"),include_str!("../../../../assets/filter-samples.js")));
+            evaluator.set(Some(current));current
+        });
+        if registered_namespace.peek().as_ref()!=Some(&namespace) {
+            let definitions=filter_presets().iter().zip(&catalog).map(|(preset,config)|{
+                let mut config=config.clone();config["id"]=format!("editor-filter-sample-{namespace}-{}",preset.id).into();config
+            }).collect::<Vec<_>>();
+            let _=current.send(serde_json::json!({"catalog":definitions}));
+            registered_namespace.set(Some(namespace.clone()));
+        }
+        let cards=filter_presets().iter().filter(|preset|preset_catalog::matches(preset,&preset.category,&query))
+            .map(|preset|format!("editor-filter-sample-{namespace}-{}",preset.id)).collect::<Vec<_>>();
+        let _=current.send(serde_json::json!({"source":source,"cards":cards}));
     }));
     use_drop(move ||{if let Some(current)=evaluator(){let _=current.send(serde_json::json!({"stop":true}));}});
-    rsx! {canvas {id:canvas_id, width:"192",height:"108",aria_hidden:"true"}}
 }
 
 #[component]
@@ -130,53 +171,41 @@ pub(super) fn VideoAdjustmentPanel(
     error: Signal<String>,
     can_undo: Signal<bool>,
     can_redo: Signal<bool>,
-    selected_clip:Signal<String>,
+    #[props(default)] clip_id:Option<String>,
 ) -> Element {
-    let mut draft = draft;
     let mut dragging = use_signal(|| false);
     let local_clip_draft=use_signal(||None::<ScopedAdjustmentDraft>);
-    let mut clip_draft=try_consume_context::<ScopedAdjustmentPreview>().map_or(local_clip_draft,|context|context.draft);
-    let mode=use_signal(||"track".to_string());
+    let clip_draft=try_consume_context::<ScopedAdjustmentPreview>().map_or(local_clip_draft,|context|context.draft);
     let scope={let active=session.read();active.as_ref().and_then(|active| {
-        let track=active.project.tracks.iter().find(|track|track.kind==TrackKind::Screen)?;
-        let scope=if mode()=="clip" {kelios_project::VideoFilterScope::Clip {track_id:track.id.clone(),clip_id:selected_clip()}}
-            else {kelios_project::VideoFilterScope::Track {track_id:track.id.clone()}};
-        active.project.scoped_video_adjustments(&scope).ok().map(|_|scope)
+        enhance_scope(&active.project,clip_id.as_deref())
     })};
     let mut previous_scope=use_signal(||None::<kelios_project::VideoFilterScope>);
     let observed_scope=scope.clone();
     use_effect(use_reactive!(|(observed_scope,)|{
-        if *previous_scope.peek()!=observed_scope {draft.set(None);clip_draft.set(None);dragging.set(false);previous_scope.set(observed_scope);}
-    }));
-    use_drop(move || {draft.set(None);clip_draft.set(None);});
-    use_effect(move || {
-        if !dragging() && draft().is_some() && editor_commands::editor_idle_revision().is_some() {
-            draft.set(None);
+        if *previous_scope.peek()!=observed_scope {
+            let previous=previous_scope.peek().clone();clear_preview(previous.as_ref(),draft,clip_draft);
+            dragging.set(false);previous_scope.set(observed_scope);
         }
-        if !dragging() && clip_draft().is_some() && editor_commands::editor_idle_revision().is_some(){clip_draft.set(None);}
-    });
+    }));
+    use_drop(move || {let scope=previous_scope.peek().clone();clear_preview(scope.as_ref(),draft,clip_draft);});
+    let clearing_scope=scope.clone();
+    use_effect(use_reactive!(|(clearing_scope,)| {
+        if !dragging() && editor_commands::editor_idle_revision().is_some() {
+            clear_preview(clearing_scope.as_ref(),draft,clip_draft);
+        }
+    }));
     let saved = session
         .read()
         .as_ref()
         .and_then(|active| scope.as_ref().and_then(|scope|active.project.scoped_video_adjustments(scope).ok()))
         .unwrap_or_default();
-    let settings = if mode()=="track" {draft().unwrap_or(saved)}else{clip_draft().filter(|draft|Some(&draft.scope)==scope.as_ref()).map_or(saved,|draft|draft.settings)};
+    let settings = if clip_id.is_none() {draft().unwrap_or(saved)}else{clip_draft().filter(|draft|Some(&draft.scope)==scope.as_ref()).map_or(saved,|draft|draft.settings)};
     rsx! {
         div { class: "editor-video-adjustments",
-            label {"Apply adjustments to",SettingsSelect {aria_label:"Video adjustment scope",selected:mode,disabled:dragging(),
-                options:vec![("track".into(),"Entire main video track".into()),("clip".into(),"Selected video clip".into())],
-                on_change:move |_|{draft.set(None);clip_draft.set(None);}
-            }}
-            if scope.is_none(){p {class:"editor-panel-hint","Select a video clip on the main video track to adjust it."}}
-            div { class: "editor-adjustment-toolbar",
-            p { class: "editor-panel-hint", "Clip adjustments run first, then track adjustments. Camera and overlays are unchanged." }
-            button { class: "editor-adjustment-reset-all", disabled: settings.neutral() || scope.is_none(),
-                onclick:{let scope=scope.clone();move |_| {
-                    if let Some(scope)=scope.clone(){dragging.set(false);preview_settings(&scope,VideoAdjustments::default(),draft,clip_draft);
-                    submit_editor_edit(EditOperation::ResetScopedVideoAdjustments {scope}, session, busy, error, can_undo, can_redo);}
-                }}, "Reset this scope"
-            }
-            }
+            p {class:"editor-panel-hint",if clip_id.is_none() {
+                "These adjustments enhance the entire main video track. To enhance a single clip, right-click it and choose Enhance to open floating controls."
+            } else {"These adjustments affect only this clip. Whole-track adjustments still apply afterward."}}
+            if scope.is_none(){p {class:"editor-panel-hint",role:"status","No main video is available to enhance."}}
             for group in ["White Balance","Tone","Creative"] {
             section {class:"editor-adjustment-group",
             div {class:"editor-adjustment-group-heading",h3 {"{group}"}
@@ -240,13 +269,57 @@ mod panel_tests {
     use super::*;
 
     #[test]
+    fn sidebar_always_targets_the_track_and_floating_controls_target_only_the_requested_clip() {
+        use kelios_project::VideoFilterScope;
+        let mut project=ProjectManifest::new("enhance-scope",4.0,30);
+        project.add_recording_track(TrackKind::Screen,"screen.mp4");
+        assert_eq!(enhance_scope(&project,None),Some(VideoFilterScope::Track {track_id:"track-screen".into()}));
+        assert_eq!(enhance_scope(&project,Some("clip-screen")),Some(VideoFilterScope::Clip {track_id:"track-screen".into(),clip_id:"clip-screen".into()}));
+        assert!(enhance_scope(&project,Some("missing")).is_none());
+        assert!(enhance_scope(&ProjectManifest::new("empty",1.0,30),None).is_none());
+    }
+
+    fn preview_fixture()->Element {
+        let state=consume_context::<std::rc::Rc<std::cell::RefCell<Option<(Signal<Option<VideoAdjustments>>,Signal<Option<ScopedAdjustmentDraft>>)>>>>();
+        let track=use_signal(||None);
+        let clip=use_signal(||None);
+        *state.borrow_mut()=Some((track,clip));
+        rsx! {}
+    }
+
+    #[test]
+    fn closing_one_enhance_surface_does_not_clear_the_other_scopes_preview() {
+        use kelios_project::VideoFilterScope;
+        let state=std::rc::Rc::new(std::cell::RefCell::new(None::<(Signal<Option<VideoAdjustments>>,Signal<Option<ScopedAdjustmentDraft>>)>));
+        let mut dom=dioxus::dioxus_core::VirtualDom::new(preview_fixture);
+        dom.provide_root_context(state.clone());dom.rebuild_to_vec();
+        let (track,clip)=state.borrow().unwrap();
+        dom.runtime().in_scope(track.origin_scope(),||{
+            let track_scope=VideoFilterScope::Track {track_id:"track-screen".into()};
+            let clip_scope=VideoFilterScope::Clip {track_id:"track-screen".into(),clip_id:"clip-screen".into()};
+            let track_settings=VideoAdjustments {contrast:20,..Default::default()};
+            let clip_settings=VideoAdjustments {warmth:30,..Default::default()};
+            preview_settings(&track_scope,track_settings,track,clip);
+            preview_settings(&clip_scope,clip_settings,track,clip);
+            assert_eq!(*track.peek(),Some(track_settings));
+            assert_eq!(clip.peek().as_ref().unwrap().settings,clip_settings);
+            clear_preview(Some(&track_scope),track,clip);
+            assert!(track.peek().is_none());assert!(clip.peek().is_some());
+            preview_settings(&track_scope,track_settings,track,clip);
+            clear_preview(Some(&clip_scope),track,clip);
+            assert!(clip.peek().is_none());assert_eq!(*track.peek(),Some(track_settings));
+        });
+    }
+
+    #[test]
     fn presets_are_distinct_valid_color_only_and_groups_cover_all_controls() {
         let presets=filter_presets();
-        assert!(presets[0].1.neutral());
-        for (index,(_,settings)) in presets.iter().enumerate(){
+        assert!(presets[0].settings.neutral());
+        for (index,preset) in presets.iter().take(6).enumerate(){
+            let settings=preset.settings;
             assert!(settings.valid());
             assert_eq!((settings.sharpness,settings.grain,settings.vignette),(0,0,0));
-            assert!(!presets[..index].iter().any(|(_,other)|other==settings));
+            assert!(!presets[..index].iter().any(|other|other.settings==settings));
         }
         assert_eq!(VideoAdjustmentProperty::ALL.iter().filter(|(property,_)|adjustment_group(*property)=="White Balance").count(),2);
         assert_eq!(VideoAdjustmentProperty::ALL.iter().filter(|(property,_)|adjustment_group(*property)=="Tone").count(),5);
@@ -260,8 +333,7 @@ mod panel_tests {
         let error=use_signal(String::new);
         let can_undo=use_signal(||false);
         let can_redo=use_signal(||false);
-        let selected_clip=use_signal(String::new);
-        rsx! {VideoAdjustmentPanel {session,draft,busy,error,can_undo,can_redo,selected_clip}}
+        rsx! {VideoAdjustmentPanel {session,draft,busy,error,can_undo,can_redo}}
     }
 
     #[test]

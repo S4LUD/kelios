@@ -222,13 +222,12 @@ pub(crate) fn submit_editor_track_mute(
                 can_undo.set(result.can_undo);
                 can_redo.set(result.can_redo);
 
-                // Let Dioxus apply the new data-muted attributes, then align
-                // every audio element with the uninterrupted video clock.
+                // Let Dioxus apply the new data-muted attributes. A mix-only
+                // edit must not seek or change the transport clock.
                 next_animation_frame().await;
-                let timeline = editor_preview_media()
-                    .map(|media| editor_media_timeline_seconds(&media))
+                let timeline = editor_playback_timeline_seconds()
                     .unwrap_or_else(&*playhead_seconds);
-                sync_editor_preview_audio(timeline, playing(), true);
+                refresh_editor_preview_audio_mix(timeline, playing());
             }
             Ok(response) => error.set(
                 response

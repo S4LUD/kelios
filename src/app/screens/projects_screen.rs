@@ -13,11 +13,12 @@ pub(super) fn ProjectsScreen(
     let recording_active = recording;
     let recordings = use_signal(Vec::<EditorRecordingEntry>::new);
     let loading = use_signal(|| true);
+    let initialized = use_signal(|| false);
     let busy = use_signal(|| false);
     let mut pending_delete = use_signal(|| None::<PendingRecordingDeletion>);
     let mut selecting = use_signal(|| false);
     let mut selected = use_signal(std::collections::BTreeSet::<String>::new);
-    use_future(move || refresh_projects(recordings, loading, error));
+    use_future(move || refresh_projects(recordings, loading, initialized, error));
 
     rsx! {
         main { class: "project-picker-window projects-workspace", onkeydown: move |event| {
@@ -27,6 +28,7 @@ pub(super) fn ProjectsScreen(
             }
         },
             header { class: if selecting(){"projects-workspace-header has-selection"}else{"projects-workspace-header"},
+                div { class: "projects-workspace-titlebar",
                 if recording {
                     button { r#type: "button", class: "app-back-button", title: "Back to developer controls", aria_label: "Back to developer controls",
                         onclick: move |_| workspace.set("dev-controls".into()),
@@ -35,20 +37,35 @@ pub(super) fn ProjectsScreen(
                 }
                 h1 { "Projects" }
                 div {class:"projects-workspace-actions",
-                    ProjectSelectionControls { recordings, selected, selecting, busy, loading, error, disabled: recording_active }
+                    if !recordings.read().is_empty() || selecting() {
+                        button {
+                            r#type: "button", class: "project-selection-toggle",
+                            disabled: recording_active || busy() || loading(),
+                            aria_label: if selecting() {"Finish selecting projects"} else {"Select projects"},
+                            aria_pressed: selecting(),
+                            onclick: move |_| {
+                                selected.set(Default::default());
+                                selecting.set(!selecting());
+                            },
+                            if selecting() { "Done" } else { Check {size:15,stroke_width:2} "Select" }
+                        }
+                    }
                     batch_export::BatchExport {paths:selected.read().iter().cloned().collect::<Vec<_>>(),disabled:recording_active}
                 }
                 button {
+                    class: "projects-refresh", "data-refreshing": loading().to_string(),
                     aria_label: "Refresh projects", title: "Refresh projects",
                     disabled: busy() || loading(),
                     onclick: move |_| {
-                        spawn(refresh_projects(recordings, loading, error));
+                        spawn(refresh_projects(recordings, loading, initialized, error));
                     },
                     RefreshCw { size: 18, stroke_width: 2 }
                 }
+                }
+                ProjectSelectionControls { recordings, selected, selecting, busy, loading, error, disabled: recording_active, toolbar_only: true }
             }
-            section { class: "project-picker-content",
-                if loading() {
+            section { class: "project-picker-content", aria_busy: loading(),
+                if loading() && !initialized() {
                     div { class: "project-picker-empty", "Loading projects…" }
                 } else if recordings.read().is_empty() {
                     div { class: "project-picker-empty",
@@ -60,9 +77,7 @@ pub(super) fn ProjectsScreen(
                     div { class: "project-picker-grid",
                         for recording in recordings.read().iter() {
                             article { class: if selected.read().contains(&recording.path) { "project-picker-card selected" } else { "project-picker-card" }, key: "{recording.path}",
-                                if selecting() {
-                                    ProjectSelectionCheckbox { selected, path: recording.path.clone(), name: recording.name.clone(), disabled: busy() || recording_active }
-                                }
+                                ProjectSelectionCheckbox { selected, path: recording.path.clone(), name: recording.name.clone(), disabled: busy() || recording_active, visible: selecting() }
                                 button {
                                     class: "project-picker-open", disabled: busy() || recording_active,
                                     aria_label: format!("{} {}", if selecting() { "Select" } else { "Open" }, recording.name),
@@ -90,7 +105,7 @@ pub(super) fn ProjectsScreen(
                                     }
                                 }
                                 if !selecting() { button {
-                                    class: "project-picker-delete", disabled: busy() || recording_active,
+                                    class: "project-picker-delete", disabled: busy() || recording_active || loading(),
                                     title: format!("Delete {}", recording.name),
                                     aria_label: format!("Delete {}", recording.name),
                                     onclick: {
@@ -121,7 +136,7 @@ pub(super) fn ProjectsScreen(
                                 class: "danger", disabled: busy(),
                                 onclick: {
                                     let path = pending.path.clone();
-                                    move |_| delete_project(path.clone(), recordings, pending_delete, loading, error, busy)
+                                    move |_| delete_project(path.clone(), recordings, pending_delete, loading, initialized, error, busy)
                                 },
                                 "Delete"
                             }
@@ -136,8 +151,12 @@ pub(super) fn ProjectsScreen(
 async fn refresh_projects(
     mut recordings: Signal<Vec<EditorRecordingEntry>>,
     mut loading: Signal<bool>,
+    mut initialized: Signal<bool>,
     mut error: Signal<String>,
 ) {
+    if *initialized.peek() && *loading.peek() { return; }
+    let refreshing = *initialized.peek();
+    let started = js_sys::Date::now();
     loading.set(true);
     match serde_wasm_bindgen::from_value::<EditorRecordingListResp>(
         invoke("list_editor_recordings", JsValue::UNDEFINED).await,
@@ -147,7 +166,9 @@ async fn refresh_projects(
             data: Some(entries),
             ..
         }) => {
-            recordings.set(entries);
+            // Leave the keyed cards and their decoded thumbnails mounted.
+            // An unchanged response must not replace the visible library.
+            if *recordings.peek() != entries { recordings.set(entries); }
             error.set(String::new());
         }
         Ok(response) => error.set(
@@ -157,7 +178,17 @@ async fn refresh_projects(
         ),
         Err(_) => error.set(String::from("Unexpected project library response.")),
     }
+    if refreshing {
+        // Data is published immediately above. Only the button's busy feedback
+        // gets a minimum lifetime, avoiding a one-frame flash on fast responses.
+        sleep_ms(project_refresh_feedback_delay(js_sys::Date::now()-started)).await;
+    }
+    initialized.set(true);
     loading.set(false);
+}
+
+fn project_refresh_feedback_delay(elapsed_ms: f64) -> i32 {
+    (300.0-elapsed_ms).clamp(0.0,300.0).round() as i32
 }
 
 fn open_project(
@@ -179,6 +210,7 @@ fn delete_project(
     recordings: Signal<Vec<EditorRecordingEntry>>,
     mut pending_delete: Signal<Option<PendingRecordingDeletion>>,
     loading: Signal<bool>,
+    initialized: Signal<bool>,
     mut error: Signal<String>,
     mut busy: Signal<bool>,
 ) {
@@ -191,7 +223,7 @@ fn delete_project(
         match delete_editor_recording_path(path).await {
             Ok(()) => {
                 pending_delete.set(None);
-                refresh_projects(recordings, loading, error).await;
+                refresh_projects(recordings, loading, initialized, error).await;
             }
             Err(message) => error.set(message),
         }
@@ -210,4 +242,17 @@ fn project_summary(recording: &EditorRecordingEntry) -> String {
             .map(|duration| format!(" · {}", fmt_media_duration(duration)))
             .unwrap_or_default()
     )
+}
+
+#[cfg(test)]
+mod refresh_tests {
+    use super::*;
+    #[test]
+    fn fast_refresh_feedback_has_a_bounded_minimum_without_delaying_slow_responses() {
+        assert_eq!(project_refresh_feedback_delay(0.0),300);
+        assert_eq!(project_refresh_feedback_delay(50.0),250);
+        assert_eq!(project_refresh_feedback_delay(300.0),0);
+        assert_eq!(project_refresh_feedback_delay(2000.0),0);
+        assert_eq!(project_refresh_feedback_delay(-1000.0),300);
+    }
 }

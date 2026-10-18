@@ -60,7 +60,6 @@ pub(super) fn CaptionTimeline(
     magnetic_snapping: Signal<bool>,
     trim_edge:Option<u64>,
 ) -> Element {
-    let mut actions = consume_context::<element_editor::ElementActionContext>();
     let mut dragging = use_signal(|| None::<CaptionDrag>);
     let mut suppress_click = use_signal(|| false);
     let duration = project.duration_ticks.max(1) as f64;
@@ -103,7 +102,7 @@ pub(super) fn CaptionTimeline(
                                 event.prevent_default();event.stop_propagation();
                                 suppress_click.set(false);
                                 let _=button.set_pointer_capture(event.data().pointer_id());
-                                on_select.call(arm_id.clone());actions.menu.set(None);actions.settings_open.set(false);
+                                on_select.call(arm_id.clone());
                                 dragging.set(Some(CaptionDrag{id:drag_id.clone(),pointer:event.data().pointer_id(),x:event.data().client_coordinates().x,width,
                                     mode,active:false,start,end,next_start:start,next_end:end,lower,upper,
                                     revision:session.read().as_ref().and_then(|s|s.edit_revision.clone()),snap:None,valid:true}));
@@ -128,14 +127,13 @@ pub(super) fn CaptionTimeline(
                                 if let Some((x,y))=position {
                                     element_editor::request_element_menu(id,x,y);
                                 } else {
-                                    actions.menu.set(None);
-                                    actions.settings_open.set(edit);
+                                    if edit {element_editor::request_element_settings(id);}
                                 }
                             };
-                            let mut choose_click=choose.clone();
-                            let mut choose_edit=choose.clone();
-                            let mut choose_keyboard=choose.clone();
-                            let mut choose_menu=choose;
+                            let choose_click=choose.clone();
+                            let choose_edit=choose.clone();
+                            let choose_keyboard=choose.clone();
+                            let choose_menu=choose;
                             rsx! {
                                 button {
                                     id:"{id}",key:"{segment.id}",

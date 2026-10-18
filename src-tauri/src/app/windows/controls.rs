@@ -180,6 +180,16 @@ fn pause_recording(state: State<AppState>) -> OpResult<()> {
 }
 
 #[tauri::command]
+fn set_recording_smart_zoom_enabled(enabled: bool, state: State<AppState>) -> OpResult<()> {
+    let mut guard=state.0.lock().unwrap();
+    let Some(handle)=guard.as_mut() else {return OpResult::err("not recording");};
+    match handle.set_smart_zoom_enabled(enabled) {
+        Ok(())=>OpResult::ok(()),
+        Err(error)=>OpResult::err(error.to_string()),
+    }
+}
+
+#[tauri::command]
 fn resume_recording(state: State<AppState>) -> OpResult<()> {
     let mut guard = state.0.lock().unwrap();
     match guard.as_mut() {

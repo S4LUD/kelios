@@ -1,6 +1,7 @@
-/// Center transitions on the existing edit boundary. Clone only the adjoining
-/// endpoint frames for the overlap, so clip timing, audio and captions do not
-/// move and no source frames outside the retained trims are read.
+/// Center effects on the existing edit boundary. The active clip keeps moving;
+/// only the other side's unavailable trim handle is edge-extended. Equal
+/// padding/xfade overlap cancels out: no inserted time, audio ripple, or full
+/// preview freeze. No source frames outside retained trims are read.
 pub(super) fn transition_overlap(ticks: u64, timebase: f64, fps: f64) -> (f64, f64) {
     let frames = (ticks as f64 / timebase * fps).round().max(1.0) as u64;
     let before = frames / 2;

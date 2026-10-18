@@ -6,8 +6,23 @@ pub enum InteractionKind {
     CursorMove,
     Click,
     TypingActivity,
+    /// Native insertion-caret geometry; never contains typed text.
+    CaretActivity,
     PointerDown,
     PointerUp,
+    /// Recording-time Smart Zoom controls; coordinates are unused.
+    SmartZoomEnabled,
+    SmartZoomDisabled,
+}
+
+impl InteractionKind {
+    pub fn smart_zoom_state(self) -> Option<bool> {
+        match self {
+            Self::SmartZoomEnabled => Some(true),
+            Self::SmartZoomDisabled => Some(false),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

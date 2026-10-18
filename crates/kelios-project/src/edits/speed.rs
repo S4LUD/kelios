@@ -14,6 +14,7 @@ impl ProjectManifest {
                 if !matches!(speed_milli, 250 | 500 | 1_000 | 2_000 | 3_000) {
                     return Err(ProjectEditError::SpeedNotSupported);
                 }
+                let before=self.clone();
                 let track = self
                     .tracks
                     .iter()
@@ -32,7 +33,7 @@ impl ProjectManifest {
                     .iter()
                     .filter(|clip| {
                         self.assets.iter().any(|asset| {
-                            asset.id == clip.asset_id && asset.kind == AssetKind::Video
+                            asset.id == clip.asset_id && matches!(asset.kind,AssetKind::Video|AssetKind::Image)
                         })
                     })
                     .map(|clip| clip.id.clone())
@@ -47,6 +48,7 @@ impl ProjectManifest {
                     })?;
                 }
                 self.retime_track_transitions(transitions, speed_milli)?;
+                self.retime_independent_content(&before,&track_id,speed_milli)?;
             }
             EditOperation::SetClipSpeed {
                 clip_id,
@@ -57,7 +59,7 @@ impl ProjectManifest {
                 }
                 let (track_index, clip_index) = self.clip_position(&clip_id)?;
                 if self.tracks[track_index].kind != TrackKind::Screen
-                    || self.clip_asset_kind(&clip_id)? != AssetKind::Video
+                    || !matches!(self.clip_asset_kind(&clip_id)?,AssetKind::Video|AssetKind::Image)
                 {
                     return Err(ProjectEditError::SpeedNotSupported);
                 }

@@ -11,7 +11,10 @@ assert(!timeline.includes('TrackKind::Camera | TrackKind::Annotations | TrackKin
 assert(timeline.includes('let layer_audio = track.kind == TrackKind::Audio;'));
 assert(timeline.includes('waveform_svg_path'));
 assert(timeline.includes('element_editor::request_element_menu'));
-assert(timeline.includes('actions.settings_open.set(true)'));
+assert(timeline.includes('element_editor::request_element_settings'));
+assert(timeline.includes('waveform::mapped_waveform_path'),'Waveforms must use the same collapsed clock as their cards');
+assert.match(readEditorCssSources(),/\.timeline-waveform\s*\{[^}]*inset:\s*3px 0;[^}]*width:\s*100%;/,
+  'Horizontal waveform padding must not offset mapped peaks from the ruler');
 assert(timeline.includes('timeline-recorded-audio-row'));
 assert(timeline.includes('timeline-recorded-audio-clip'));
 assert(!settings.includes('track.kind.is_editable_audio()'));

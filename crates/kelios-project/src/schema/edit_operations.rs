@@ -217,6 +217,15 @@ pub enum EditOperation {
     SetCanvasAmbient {
         settings: CanvasAmbient,
     },
+    SetCanvasPattern {
+        settings: Option<CanvasPattern>,
+    },
+    SetCanvasFraming {
+        settings: CanvasFraming,
+    },
+    SetCanvasFollow {
+        settings: Option<CanvasFollowSettings>,
+    },
     PatchOutputCanvas {
         aspect: Option<OutputAspect>,
         background_rgb: Option<u32>,

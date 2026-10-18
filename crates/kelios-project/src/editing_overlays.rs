@@ -161,13 +161,16 @@ impl ProjectManifest {
             for (start, end, speed) in runs {
                 let first = interactions.partition_point(|e| e.at_ticks < start);
                 let last = interactions.partition_point(|e| e.at_ticks < end);
-                let events = interactions[first..last]
+                let mut events = interactions[first..last]
                     .iter()
                     .map(|e| InteractionEvent {
                         at_ticks: e.at_ticks - start,
                         ..*e
                     })
                     .collect::<Vec<_>>();
+                if let Some(gate)=interactions[..first].iter().rev().find(|event|event.kind.smart_zoom_state().is_some()) {
+                    events.insert(0,InteractionEvent {at_ticks:0,..*gate});
+                }
                 if let Some(generated) =
                     AutoZoomPlan::generate_for_speed(settings, &events, end - start, speed)
                 {

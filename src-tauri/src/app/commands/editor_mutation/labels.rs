@@ -108,6 +108,9 @@ pub(super) fn editor_edit_label(operation: &EditOperation) -> String {
         ),
         EditOperation::SetOutputCanvas { .. }
         | EditOperation::PatchOutputCanvas { .. }
+        | EditOperation::SetCanvasPattern { .. }
+        | EditOperation::SetCanvasFraming { .. }
+        | EditOperation::SetCanvasFollow { .. }
         | EditOperation::SetCanvasAmbient { .. } => String::from("Changed output canvas"),
         EditOperation::SetClipSpeed { speed_milli, .. } => {
             format!(

@@ -11,7 +11,7 @@ function present(show) {
   ambient.style.transition=`opacity 180ms ease, visibility 0s linear ${show?0:180}ms`;
   ambient.style.visibility=show?'visible':'hidden';ambient.style.opacity=show?'1':'0';
 }
-const update=(value,isDraft=false)=>{settings=value;draft=isDraft;lastKey='';if(value.mode==='color')present(false);};
+const update=(value,isDraft=false)=>{settings=value;draft=isDraft;lastKey='';if(!['video_fill','blurred_video'].includes(value.mode))present(false);};
 if(ambient)ambient.keliosAmbientUpdate=update;
 function prepare(source,content,w,h,cw,ch,cover) {
   prepared.width=w;prepared.height=h;
@@ -47,7 +47,7 @@ function prepare(source,content,w,h,cw,ch,cover) {
 }
 function render() {
   if(stopped)return;frame=requestAnimationFrame(render);
-  if(!context||!scratch||!paint||!ambient?.isConnected||settings.mode==='color'||document.hidden)return;
+  if(!context||!scratch||!paint||!ambient?.isConnected||!['video_fill','blurred_video'].includes(settings.mode)||document.hidden)return;
   const root=document.getElementById('editor-video-preview'),content=document.getElementById('editor-preview-content');
   if(!root||!content||root.hasAttribute('data-replay-pending'))return;
   const frozen=document.getElementById('editor-preview-freeze-frame');

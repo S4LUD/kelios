@@ -130,6 +130,11 @@ pub(super) fn restart_editor_preview(mut playing: Signal<bool>, mut playhead: Si
     // Capture before changing the playhead/source or requesting an ended media
     // element to play (which can implicitly rewind it outside retained trims).
     freeze_editor_preview_frame();
+    for media in [editor_preview_media(),editor_preview_next_media()].into_iter().flatten() {
+        let _=media.remove_attribute("data-handoff-catching-up");
+        let _=media.remove_attribute("data-handoff");
+        let _=media.remove_attribute("data-handoff-key");
+    }
     let generation = root
         .get_attribute("data-replay-generation")
         .and_then(|value| value.parse::<u64>().ok())

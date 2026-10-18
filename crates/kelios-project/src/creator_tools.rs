@@ -18,6 +18,9 @@ impl BrandPreset {
         project: &ProjectManifest,
         quality: String,
     ) -> Result<Self, String> {
+        if project.output_canvas.ambient.mode == CanvasBackgroundMode::ImagePattern {
+            return Err("Image patterns are saved with their project. Choose Color or Glass Video before saving a portable brand preset.".into());
+        }
         let camera = project
             .tracks
             .iter()

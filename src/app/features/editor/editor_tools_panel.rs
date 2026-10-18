@@ -179,10 +179,10 @@ pub(super) fn EditorToolsPanel(
                 } else if active_tool() == "enhance" {
                     editor_video_adjustments::VideoAdjustmentPanel {
                         key:"adjustments-{project_key}",
-                        session, draft: video_adjustment_draft, busy, error, can_undo, can_redo, selected_clip,
+                        session, draft: video_adjustment_draft, busy, error, can_undo, can_redo,
                     }
                 } else if active_tool() == "filters" {
-                    editor_video_adjustments::FilterPanel {key:"filters-{project_key}",session,selected_clip,busy,error,can_undo,can_redo}
+                    editor_video_adjustments::FilterPanel {key:"filters-{project_key}",session,busy,error,can_undo,can_redo}
                 } else if active_tool() == "transitions" {
                     editor_transitions::TransitionPanel {key:"transitions-{project_key}",session,selected_clip,busy,error,can_undo,can_redo}
                 } else if active_tool() == "canvas" {
@@ -211,7 +211,8 @@ pub(super) fn EditorToolsPanel(
                                     }
                                 }
                                 div {class:"editor-canvas-background",
-                                    span {"Background"}
+                                    canvas_framing::CanvasFramingControls {key:"canvas-framing-{active.output_path}",settings:canvas.framing,session,busy,error,can_undo,can_redo}
+                                    canvas_follow::FollowControls {session,busy,error,can_undo,can_redo}
                                     canvas_background::CanvasBackgroundControls {settings:canvas.ambient,session,busy,error,can_undo,can_redo,
                                         padding_percent:shown_padding,
                                         on_padding_input:move |value:f64| {

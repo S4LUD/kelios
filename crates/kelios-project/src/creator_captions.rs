@@ -11,6 +11,7 @@ impl ProjectManifest {
     pub fn asset_is_in_use(&self,id:&str) -> bool {
         self.tracks.iter().flat_map(|t|&t.clips).any(|c|c.asset_id==id)
             || self.recording_source_asset_id.as_deref()==Some(id)
+            || self.canvas_pattern.as_ref().is_some_and(|pattern|pattern.asset_id==id)
             || self.original_audio_assets.contains_key(id) || self.original_audio_assets.values().any(|v|v==id)
     }
 
@@ -22,16 +23,18 @@ impl ProjectManifest {
         self.assets.retain(|a|!ids.contains(a.id.as_str()));
         for (_,path) in removed {if !self.retired_voice_files.contains(&path){self.retired_voice_files.push(path);}}
     }
-    /// Caption voiceovers occupy exactly the visible caption window. Never
-    /// borrow gaps, move caption timing, or extend the project.
+    /// Source-time budget for speech that occupies the visible caption window
+    /// at the current whole-track speed. Never borrow gaps or move captions.
     pub fn caption_voice_span_limit(&self,transcript_id:&str,index:usize)->Result<u64,String> {
         let track=self.transcripts.iter().find(|track|track.id==transcript_id).ok_or("Captions are unavailable.")?;
         let segment=track.segments.get(index).ok_or("Caption is unavailable.")?;
         if segment.end_ticks>self.duration_ticks {return Err("Caption timing is outside the video.".into());}
-        segment.end_ticks.checked_sub(segment.start_ticks).filter(|span|*span>0).ok_or_else(||"Caption timing is invalid.".into())
+        let span=segment.end_ticks.checked_sub(segment.start_ticks).filter(|span|*span>0).ok_or("Caption timing is invalid.")?;
+        u64::try_from((u128::from(span)*u128::from(self.whole_track_speed_milli())+500)/1000)
+            .map(|span|span.max(1)).map_err(|_|"Caption timing is too large.".into())
     }
-    /// Each voice asset retains natural speed, padded to the caption's
-    /// duration when shorter. Longer speech is rejected before publication.
+    /// Each voice asset retains natural source speech, padded to the baseline
+    /// caption budget. Its clip inherits whole-track speed without double fitting.
     /// Replaces only the explicitly owned caption voice lane; music and other
     /// imported audio remain untouched. Publication remains caller-transactional.
     pub fn install_caption_voice(&mut self,transcript_id:&str,track_id:String,asset_ids:&[String])->Result<(),String> {
@@ -51,7 +54,8 @@ impl ProjectManifest {
             if asset.kind!=AssetKind::Audio || !asset.generated
                 || duration!=self.caption_voice_span_limit(transcript_id,index)? {return Err("Created voice has incorrect timing.".into());}
             clips.push(TimelineClip{id:format!("clip-{asset_id}"),asset_id:asset_id.clone(),timeline_start_ticks:segment.start_ticks,
-                source_start_ticks:0,duration_ticks:duration,source_duration_ticks:None,speed_milli:1000,
+                source_start_ticks:0,duration_ticks:segment.end_ticks-segment.start_ticks,
+                source_duration_ticks:Some(duration),speed_milli:self.whole_track_speed_milli(),
                 visual:Default::default(),audio:Default::default(),transition_out:None});
         }
         candidate.caption_voice_track_id=Some(track_id.clone());

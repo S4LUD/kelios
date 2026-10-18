@@ -38,6 +38,15 @@ body:has(.recorder-home) .app-window-actions button.close:hover { color: #e5484d
 :root[data-window-maximized="true"] .settings-page { width: 100%; height: 100vh; margin: 0; border-radius: 0; }
 
 .recorder-hero { display: flex; padding-top: 6px; align-items: center; flex-direction: column; text-align: center; }
+.recorder-live-label { transform-origin: center; font-variant-numeric: tabular-nums; animation: recorder-live-label-in 260ms cubic-bezier(.2,.8,.2,1) both; }
+@keyframes recorder-live-label-in {
+    0% { opacity: 0; transform: translateY(5px) scale(.9); }
+    70% { opacity: 1; transform: translateY(0) scale(1.025); }
+    100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .recorder-live-label { animation: none; }
+}
 button.recorder-start-orb { position: relative; display: grid; width: 132px; min-width: 132px; max-width: 132px; height: 132px; min-height: 132px; max-height: 132px; padding: 0; overflow: visible; flex: 0 0 132px; place-items: center; aspect-ratio: 1; background: var(--control-surface); border: 1px solid rgba(255,255,255,.72); border-radius: 50%; box-shadow: 0 15px 40px rgba(31, 39, 66, .14), inset 0 0 0 11px rgba(255,255,255,.25); transition: background-color 160ms ease-out, box-shadow 160ms ease-out, transform 160ms ease-out; }
 button.recorder-start-orb::before,
 button.recorder-start-orb::after { position: absolute; content: ""; border-radius: 50%; pointer-events: none; }

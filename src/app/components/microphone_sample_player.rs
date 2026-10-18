@@ -96,6 +96,7 @@ pub(super) fn MicrophoneSamplePlayer(source: Option<String>, available: bool, #[
                 if playing() { Pause { size: 15 } } else { Play { size: 15 } }
             }
             input { class: "mic-test-seek", r#type: "range", min: "0", max: "{duration}", step: "0.01",
+                style: format!("--settings-slider-fill: {}%;", if duration() > 0.0 { (position() / duration() * 100.0).clamp(0.0, 100.0) } else { 0.0 }),
                 value: "{position}", disabled: !ready, aria_label: "Sample playback position",
                 oninput: move |event| {
                     if let Ok(value) = event.value().parse::<f64>() && value.is_finite() && *duration.peek() > 0.0 {

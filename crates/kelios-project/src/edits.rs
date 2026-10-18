@@ -16,6 +16,11 @@ mod ranges;
 mod sidecars;
 #[path = "edits/speed.rs"]
 mod speed;
+#[path = "edits/timeline_speed.rs"]
+mod timeline_speed;
+#[cfg(test)]
+#[path = "edits/timeline_speed_tests.rs"]
+mod timeline_speed_tests;
 #[path = "edits/transition_speed.rs"]
 mod transition_speed;
 #[path = "edits/transcripts.rs"]
@@ -24,6 +29,12 @@ mod transcripts;
 mod visual;
 #[path = "edits/transitions.rs"]
 mod transitions;
+#[cfg(test)]
+#[path = "edits/transition_isolation_tests.rs"]
+mod transition_isolation_tests;
+#[cfg(test)]
+#[path = "edits/transition_timing_tests.rs"]
+mod transition_timing_tests;
 
 use helpers::*;
 
@@ -251,8 +262,21 @@ impl ProjectManifest {
             EditOperation::ResetVideoAdjustments => {
                 self.video_adjustments = VideoAdjustments::default()
             }
-            EditOperation::SetOutputCanvas { canvas } => self.output_canvas = canvas,
+            EditOperation::SetOutputCanvas { canvas } => {self.output_canvas = canvas;self.refresh_canvas_follow()?;},
             EditOperation::SetCanvasAmbient { settings } => self.output_canvas.ambient = settings,
+            EditOperation::SetCanvasFraming { settings } => self.output_canvas.framing = settings,
+            EditOperation::SetCanvasFollow { settings } => self.set_canvas_follow(settings)?,
+            EditOperation::SetCanvasPattern { settings } => {
+                if settings.is_some() {
+                    if self.canvas_pattern.is_none() {
+                        self.output_canvas.background_rgb = 0;
+                    }
+                    self.output_canvas.ambient.mode = CanvasBackgroundMode::ImagePattern;
+                } else if self.output_canvas.ambient.mode == CanvasBackgroundMode::ImagePattern {
+                    self.output_canvas.ambient.mode = CanvasBackgroundMode::Color;
+                }
+                self.canvas_pattern = settings;
+            }
             EditOperation::PatchOutputCanvas {
                 aspect,
                 background_rgb,
@@ -266,6 +290,7 @@ impl ProjectManifest {
                 }
                 if let Some(padding) = padding_percent {
                     self.output_canvas.padding_percent = padding;
+                    self.refresh_canvas_follow()?;
                 }
             }
         }
@@ -343,6 +368,7 @@ pub enum ProjectEditError {
     AdjustmentNotSupported,
     SpeedNotSupported,
     TransitionNotSupported,
+    CanvasFollowUnavailable,
     TranscriptNotFound,
     TranscriptSegmentNotFound,
     TranscriptWordsNotFound,
@@ -385,6 +411,7 @@ impl std::fmt::Display for ProjectEditError {
             Self::TransitionNotSupported => {
                 formatter.write_str("select a screen clip that has another clip after it")
             }
+            Self::CanvasFollowUnavailable => formatter.write_str("Follow Activity requires retained Kelios recording clips with recorded mouse or typing-position data."),
             Self::TranscriptNotFound => formatter.write_str("transcript no longer exists"),
             Self::TranscriptSegmentNotFound => {
                 formatter.write_str("transcript sentence no longer exists")

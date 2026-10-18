@@ -78,6 +78,7 @@ pub(super) fn spawn_cursor_thread(
             let mut dragging = false;
             let mut previous_keys = [false; 256];
             let mut last_keyboard_poll = Instant::now() - Duration::from_millis(20);
+            let mut typing_tracker = caret::TypingTracker::default();
             let own_process_id = unsafe { GetCurrentProcessId() };
             while !stop.load(Ordering::Relaxed) {
                 let base_kind = if suppressed.load(Ordering::Acquire) {
@@ -90,12 +91,22 @@ pub(super) fn spawn_cursor_thread(
                 // Rising-edge click detection for the ripple overlay.
                 let lb = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0;
                 let rb = unsafe { GetAsyncKeyState(VK_RBUTTON.0 as i32) } < 0;
+                let bounds = current_target_bounds(&target);
                 if last_keyboard_poll.elapsed() >= Duration::from_millis(20) {
-                    if typing_key_pressed(&mut previous_keys)
-                        && !foreground_is_owned_by_process(own_process_id)
-                    {
-                        keyboard_activity_ms
-                            .store(epoch.elapsed().as_millis() as u64, Ordering::Release);
+                    let pressed = typing_key_pressed(&mut previous_keys);
+                    // A held editing key can auto-repeat without another rising
+                    // edge; keep following its caret without retaining text.
+                    let typing = pressed || previous_keys.iter().any(|down| *down);
+                    let now = (epoch.elapsed().as_millis() as u64).max(1);
+                    let allowed = foreground_typing_allowed(&target, bounds, own_process_id)
+                        && !suppressed.load(Ordering::Acquire)
+                        && !drawing_cursor.load(Ordering::Acquire);
+                    let (focus, activity) = typing_tracker.update(now, typing, allowed, || {
+                        caret::foreground_caret(&target, bounds)
+                    });
+                    cursor.lock().unwrap().typing_focus = focus;
+                    if activity {
+                        keyboard_activity_ms.store(now, Ordering::Release);
                     }
                     last_keyboard_poll = Instant::now();
                 }
@@ -116,25 +127,17 @@ pub(super) fn spawn_cursor_thread(
                         } else {
                             base_kind
                         };
-                        let bounds = match &target {
-                            CaptureTarget::Window { handle, bounds } => {
-                                let hwnd = HWND(*handle as *mut std::ffi::c_void);
-                                let mut rect = RECT::default();
-                                if GetWindowRect(hwnd, &mut rect).is_ok() {
-                                    rect_from_win32(rect).unwrap_or(*bounds)
-                                } else {
-                                    *bounds
-                                }
-                            }
-                            _ => target.bounds(),
-                        };
                         let mut sample = cursor.lock().unwrap();
                         let inside = i64::from(point.x) >= i64::from(bounds.x)
                             && i64::from(point.y) >= i64::from(bounds.y)
                             && i64::from(point.x) < i64::from(bounds.x) + i64::from(bounds.width)
                             && i64::from(point.y) < i64::from(bounds.y) + i64::from(bounds.height);
-                        sample.primary_down = update_drag_eligibility(&mut primary_eligible, lb, prev_lb,
-                            inside && !matches!(kind, CursorKind::Hidden | CursorKind::Pencil));
+                        sample.primary_down = update_drag_eligibility(
+                            &mut primary_eligible,
+                            lb,
+                            prev_lb,
+                            inside && !matches!(kind, CursorKind::Hidden | CursorKind::Pencil),
+                        );
                         if last_pos != Some((point.x, point.y)) {
                             sample.x = (point.x - bounds.x).clamp(0, bounds.width as i32) as f32;
                             sample.y = (point.y - bounds.y).clamp(0, bounds.height as i32) as f32;
@@ -178,9 +181,23 @@ pub(super) fn spawn_cursor_thread(
         .expect("failed to spawn cursor thread");
 }
 
+fn current_target_bounds(target: &CaptureTarget) -> CaptureRect {
+    if let CaptureTarget::Window { handle, bounds } = target {
+        let hwnd = HWND(*handle as *mut std::ffi::c_void);
+        let mut rect = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
+            return rect_from_win32(rect).unwrap_or(*bounds);
+        }
+    }
+    target.bounds()
+}
+
 fn update_drag_eligibility(eligible: &mut bool, down: bool, was_down: bool, allowed: bool) -> bool {
-    if !down || !allowed { *eligible = false; }
-    else if !was_down { *eligible = true; }
+    if !down || !allowed {
+        *eligible = false;
+    } else if !was_down {
+        *eligible = true;
+    }
     down && *eligible
 }
 
@@ -208,6 +225,7 @@ fn typing_key_pressed(previous: &mut [bool; 256]) -> bool {
     let mut pressed = false;
     for key in (8u8..=13)
         .chain(32..=32)
+        .chain(33..=40)
         .chain(48..=90)
         .chain(96..=111)
         .chain(186..=226)
@@ -219,7 +237,7 @@ fn typing_key_pressed(previous: &mut [bool; 256]) -> bool {
     pressed
 }
 
-fn foreground_is_owned_by_process(process_id: u32) -> bool {
+fn foreground_typing_allowed(target: &CaptureTarget, bounds: CaptureRect, process_id: u32) -> bool {
     unsafe {
         let window = GetForegroundWindow();
         if window.0.is_null() {
@@ -227,7 +245,15 @@ fn foreground_is_owned_by_process(process_id: u32) -> bool {
         }
         let mut owner_process_id = 0u32;
         let _ = GetWindowThreadProcessId(window, Some(&mut owner_process_id));
-        owner_process_id == process_id
+        if owner_process_id == 0 || owner_process_id == process_id {
+            return false;
+        }
+        if let CaptureTarget::Window { handle, .. } = target {
+            let captured = HWND(*handle as *mut std::ffi::c_void);
+            return GetAncestor(window, GA_ROOT) == GetAncestor(captured, GA_ROOT);
+        }
+        let mut rect = RECT::default();
+        GetWindowRect(window, &mut rect).is_ok() && caret::intersects_capture(rect, bounds)
     }
 }
 

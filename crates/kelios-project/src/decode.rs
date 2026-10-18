@@ -6,6 +6,7 @@ pub enum ProjectDecodeError {
     UnsupportedLegacyVersion(u32),
     UnknownLegacyTrackKind(String),
     Validation(ProjectValidationError),
+    TransitionMigration(ProjectEditError),
 }
 
 impl std::fmt::Display for ProjectDecodeError {
@@ -19,6 +20,7 @@ impl std::fmt::Display for ProjectDecodeError {
                 write!(formatter, "unknown legacy track kind `{kind}`")
             }
             Self::Validation(error) => error.fmt(formatter),
+            Self::TransitionMigration(error) => write!(formatter,"could not upgrade transition timing: {error}"),
         }
     }
 }
@@ -81,9 +83,11 @@ pub fn decode_manifest(
             }
         }
         // Older versions use serde defaults for newer non-destructive
-        // clip, track, and camera-mask controls, so migration needs no rewrite.
+        // clip, track, and camera-mask controls. Marked legacy transition holds
+        // additionally need the validated in-memory timing conversion below.
         let legacy_duration = matches!(manifest.schema_version, 2..=16);
-        if matches!(manifest.schema_version, 2..=21) {
+        let legacy_transitions = matches!(manifest.schema_version, 2..=22);
+        if matches!(manifest.schema_version, 2..=26) {
             manifest.schema_version = CURRENT_SCHEMA_VERSION;
         }
         if manifest.recording_source_asset_id.is_none() {
@@ -110,6 +114,16 @@ pub fn decode_manifest(
         }
         if legacy_duration { manifest.repair_legacy_recording_duration(); }
         manifest.validate()?;
+        // Upgrade sampled/repeated-dead-zone plans from original metadata,
+        // keeping their mode and all unrelated timeline/background settings.
+        if let Some(settings)=manifest.canvas_follow.as_ref().filter(|plan|plan.version<canvas_follow::ALGORITHM_VERSION).map(|plan|plan.settings)
+            && manifest.canvas_follow_supported(settings.mode) {
+            manifest.refresh_canvas_follow().map_err(|_|ProjectDecodeError::Validation(ProjectValidationError::InvalidOutputCanvas))?;
+            manifest.validate()?;
+        }
+        if legacy_transitions {
+            manifest.upgrade_held_transitions().map_err(ProjectDecodeError::TransitionMigration)?;
+        }
         return Ok(manifest);
     }
 

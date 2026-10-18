@@ -1,4 +1,6 @@
 use super::*;
+#[path = "canvas_pattern.rs"]
+mod canvas_pattern;
 
 pub(super) fn import_editor_assets_blocking(
     app: &tauri::AppHandle,
@@ -10,6 +12,12 @@ pub(super) fn import_editor_assets_blocking(
     protect_active_recording_path(output_path)?;
     for source in files {
         protect_active_recording_path(source)?;
+    }
+    if requested_kind == "canvas_pattern" {
+        let (edited, mut staged) = canvas_pattern::stage_pattern(output_path, project, files)?;
+        persist_editor_project(app, output_path, &edited)?;
+        staged.keep = true;
+        return Ok(edited);
     }
     if requested_kind == "recording_track" {
         if files.len() != 1 {

@@ -15,6 +15,8 @@ mod recording_toast;
 mod toast;
 #[path = "components/app_dialog.rs"]
 mod app_dialog;
+#[path = "components/bubble_presence.rs"]
+mod bubble_presence;
 #[path = "components/settings_select.rs"]
 mod settings_select;
 #[path = "components/markdown_reply.rs"]
@@ -78,6 +80,10 @@ mod editor_timeline_tracks;
 mod timeline_thumbnails;
 #[path = "features/editor/canvas_background.rs"]
 mod canvas_background;
+#[path = "features/editor/canvas_framing.rs"]
+mod canvas_framing;
+#[path = "features/editor/canvas_follow.rs"]
+mod canvas_follow;
 #[path = "features/editor/caption_timeline.rs"]
 mod caption_timeline;
 #[path = "features/editor/editor_tools_panel.rs"]

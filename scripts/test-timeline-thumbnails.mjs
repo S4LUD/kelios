@@ -37,6 +37,45 @@ const context=vm.createContext({console,Event,AbortController,Uint8ClampedArray,
 vm.runInContext(colors+'\n'+script.slice(0,script.indexOf('const runtime='))+'\nglobalThis.make=createTimelineThumbnails;globalThis.color=thumbnailColors;',context);
 const lut=fn=>{const data=[];for(let b=0;b<17;b++)for(let g=0;g<17;g++)for(let r=0;r<17;r++)data.push(...fn([r,g,b].map(v=>Math.round(v*255/16))),255);return data;};
 const identity={enabled:true,lut:lut(rgb=>rgb),sharpness:0,grain:0,vignette:0};
+// Real CPU pixel checks: stable neutral noise, clean shadows/highlights, and
+// subdued triangular midtone grain. No browser or user media is opened.
+const grainStage={...identity,grain:0.20};
+const grainSize=128,grainPixels=grainSize*grainSize;
+const flat=value=>new Uint8ClampedArray(Array.from({length:grainPixels*4},(_,i)=>i%4===3?255:value));
+for(const value of [0,255]) {
+  const input=flat(value);
+  assert.deepEqual(Array.from(context.color(input,grainSize,grainSize,[grainStage])),Array.from(input),'Grain must preserve pure black/white');
+}
+const mid=flat(128),midStage={...grainStage,lut:lut(()=>[128,128,128])};
+const grained=context.color(mid,grainSize,grainSize,[midStage]);
+assert.deepEqual(Array.from(grained),Array.from(context.color(mid,grainSize,grainSize,[midStage])),'Repeated frames must keep the same noise');
+let noiseSum=0,shadowEnergy=0,midEnergy=0;
+const dark=context.color(flat(8),grainSize,grainSize,[{...grainStage,lut:lut(()=>[8,8,8])}]);
+for(let i=0;i<grained.length;i+=4) {
+  const delta=grained[i]-128;
+  assert(Math.abs(delta)<=51);
+  assert.equal(grained[i],grained[i+1]);assert.equal(grained[i],grained[i+2]);
+  assert.equal(grained[i+3],255);
+  noiseSum+=delta;midEnergy+=Math.abs(delta);shadowEnergy+=Math.abs(dark[i]-8);
+}
+assert(Math.abs(noiseSum/grainPixels)<0.5,'Noise must not bias brightness');
+assert(midEnergy/grainPixels>15,'100% grain must be clearly visible, not merely change a few pixel values');
+assert(shadowEnergy<midEnergy*0.2,'Dark pixels must not acquire a dusty overlay');
+let scaledEnergy=0;
+for(let y=0;y<grainSize;y+=4)for(let x=0;x<grainSize;x+=4) {
+  let block=0;
+  for(let dy=0;dy<4;dy++)for(let dx=0;dx<4;dx++)block+=grained[((y+dy)*grainSize+x+dx)*4]-128;
+  scaledEnergy+=Math.abs(block/16);
+}
+assert(scaledEnergy/(grainPixels/16)>3,'Maximum grain must survive a 4:1 preview downscale');
+let previousEnergy=0;
+for(const strength of [0,0.05,0.10,0.20]) {
+  const pixels=context.color(mid,grainSize,grainSize,[{...midStage,grain:strength}]);
+  let energy=0;
+  for(let i=0;i<pixels.length;i+=4)energy+=Math.abs(pixels[i]-128);
+  assert(strength===0?energy===0:energy>previousEnergy,'Slider strength must increase visible grain progressively');
+  previousEnergy=energy;
+}
 const white={...identity,lut:lut(()=>[255,255,255])},invert={...identity,lut:lut(rgb=>rgb.map(v=>255-v))};
 const pixel=new Uint8ClampedArray([27,38,49,255]);
 assert.deepEqual(Array.from(context.color(pixel,1,1,[white,invert])),[0,0,0,255],'Clip adjustment must run before track adjustment');

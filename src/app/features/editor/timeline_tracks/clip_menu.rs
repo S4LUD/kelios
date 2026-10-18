@@ -1,5 +1,5 @@
 use super::*;
-use lucide_dioxus::{ChevronRight, Copy, Gauge, Trash};
+use lucide_dioxus::{ChevronRight, Copy, Gauge, Trash, SlidersHorizontal, Palette};
 
 #[derive(Clone, PartialEq)]
 pub(super) struct ClipSpeedMenu {
@@ -15,13 +15,15 @@ pub(super) struct ClipSpeedMenu {
 
 pub(super) fn clip_speed_menu_position(x: f64, y: f64, width: f64, height: f64) -> (f64, f64) {
     let left = x.clamp(12.0, (width - 272.0).max(12.0));
-    let top = if y >= 124.0 { y - 112.0 } else { y + 6.0 };
-    (left, top.clamp(12.0, (height - 124.0).max(12.0)))
+    let top = if y >= 232.0 { y - 220.0 } else { y + 6.0 };
+    (left, top.clamp(12.0, (height - 232.0).max(12.0)))
 }
 
 pub(super) fn render_clip_menu(
     project: &ProjectManifest,
     signals: ClipInteractionSignals,
+    visible:Option<ClipSpeedMenu>,
+    closing:bool,
 ) -> Element {
     let ClipInteractionSignals {
         session,
@@ -32,14 +34,19 @@ pub(super) fn render_clip_menu(
         mut clip_speed_menu,
         ..
     } = signals;
+    let enhance=try_consume_context::<editor_video_adjustments::ClipEnhanceActions>();
     rsx! {
-    if let Some(menu) = clip_speed_menu.read().as_ref().filter(|menu| session.read().as_ref().is_some_and(|owner|
+    if let Some(menu) = visible.as_ref().filter(|menu| session.read().as_ref().is_some_and(|owner|
         owner.output_path == menu.owner_path && owner.native_session_id() == menu.owner_session)) {
         if let Some(current_speed) = project.tracks.iter().flat_map(|track| &track.clips).find(|clip| clip.id == menu.clip_id).map(|clip| clip.speed_milli) {
-            button { class: "clip-speed-menu-dismiss", r#type: "button", aria_label: "Close clip speed menu",
-                onclick: move |event| { event.stop_propagation(); clip_speed_menu.set(None); }
+            if menu.show_speed && !closing {
+                button {class:"clip-speed-menu-dismiss",r#type:"button",tabindex:"-1",aria_label:"Close clip speed",
+                    onclick:move |event|{event.stop_propagation();clip_speed_menu.set(None);}
+                }
             }
             div {id:"editor-video-clip-menu",class:if menu.audio || menu.show_speed {"clip-speed-menu"}else{"dropdown-menu element-context-menu clip-speed-menu"}, role:if menu.show_speed {"group"}else{"menu"}, aria_label: if menu.audio {"Audio clip actions"}else if menu.show_speed {"Clip speed"}else{"Video clip actions"}, tabindex: "-1", autofocus: true,
+                "data-bubble-closing":closing.to_string(),
+                inert:closing.then_some(""),
                 style: format!("left: {:.1}px; top: {:.1}px;", menu.x, menu.y),
                 onpointerdown: move |event| event.stop_propagation(),
                 onclick: move |event| event.stop_propagation(),
@@ -66,6 +73,10 @@ pub(super) fn render_clip_menu(
                         }
                     }
                 },
+                div {class:"editor-context-heading",span {if menu.show_speed {"Clip speed"}else{"Clip actions"}}
+                    button {r#type:"button",class:"editor-context-close",aria_label:"Close clip settings",disabled:closing,
+                        onclick:move |_|clip_speed_menu.set(None),X {size:14}}
+                }
                 if menu.audio {
                     button { disabled:busy() || !project.audio_duration_trimmed_to_video(&menu.clip_id).is_ok_and(|duration|project.tracks.iter().flat_map(|track|&track.clips).any(|clip|clip.id==menu.clip_id && duration<clip.duration_ticks)),
                         onclick:{let id=menu.clip_id.clone(); move |_| {
@@ -96,6 +107,20 @@ pub(super) fn render_clip_menu(
                             if !session.peek().as_ref().is_some_and(|s|s.output_path==owner.0 && s.native_session_id()==owner.1) {return;}
                             submit_editor_edit(EditOperation::DuplicateVideo {clip_id:id.clone()},session,busy,error,can_undo,can_redo);
                         }},Copy {size:15}"Duplicate"
+                    }
+                    button {class:"dropdown-option",role:"menuitem",aria_haspopup:"dialog",disabled:busy()||enhance.is_none()||editor_video_adjustments::enhance_scope(project,Some(&menu.clip_id)).is_none(),
+                        onclick:{let id=menu.clip_id.clone();let owner=(menu.owner_path.clone(),menu.owner_session.clone());move |_| {
+                            clip_speed_menu.set(None);
+                            if !session.peek().as_ref().is_some_and(|s|s.output_path==owner.0 && s.native_session_id()==owner.1) {return;}
+                            if let Some(actions)=enhance {actions.open_filters.call(id.clone());}
+                        }},Palette {size:15}"Filters"
+                    }
+                    button {class:"dropdown-option",role:"menuitem",aria_haspopup:"dialog",disabled:busy()||enhance.is_none()||editor_video_adjustments::enhance_scope(project,Some(&menu.clip_id)).is_none(),
+                        onclick:{let id=menu.clip_id.clone();let owner=(menu.owner_path.clone(),menu.owner_session.clone());move |_| {
+                            clip_speed_menu.set(None);
+                            if !session.peek().as_ref().is_some_and(|s|s.output_path==owner.0 && s.native_session_id()==owner.1) {return;}
+                            if let Some(actions)=enhance {actions.open.call(id.clone());}
+                        }},SlidersHorizontal {size:15}"Enhance"
                     }
                     if menu.can_speed {
                         button {class:"dropdown-option",role:"menuitem",aria_haspopup:"true",disabled:busy(),

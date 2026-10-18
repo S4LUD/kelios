@@ -9,7 +9,8 @@ pub struct ClipTransition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed_base_duration_ticks: Option<u64>,
     /// A separate endpoint-held interval after the outgoing clip.
-    /// Missing on existing projects means the legacy centered overlap.
+    /// Kept only for old-schema conversion and compatibility. The editor now
+    /// creates centered, duration-preserving effects with this set to false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inserted: bool,
 }

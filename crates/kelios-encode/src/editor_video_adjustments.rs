@@ -43,7 +43,7 @@ pub(super) fn append_spatial_filters(
     for (kind, enabled) in [("vignette", settings.vignette != 0), ("grain", settings.grain != 0)] {
         if !enabled { continue; }
         let intensity = if kind == "vignette" { settings.vignette } else { settings.grain };
-        let path = directory.join(format!("{kind}-{intensity}-{width}x{height}.png"));
+        let path = directory.join(format!("{kind}-v3-{intensity}-{width}x{height}.png"));
         if !path.exists() {
             let mut image = tiny_skia::Pixmap::new(width,height).context("spatial adjustment texture is too large")?;
             for (index, pixel) in image.data_mut().chunks_exact_mut(4).enumerate() {
@@ -58,7 +58,8 @@ pub(super) fn append_spatial_filters(
         });
         let texture = format!("{kind}texture{sequence}"); let output = format!("{kind}out{sequence}");
         graph.push(format!("[{input}:v:0]loop=loop=-1:size=1:start=0,setpts=N/{fps:.9}/TB,format=gbrp[{texture}]"));
-        let blend = if kind == "vignette" { "all_mode=multiply" } else { "all_mode=grainmerge" };
+        // Same bounded, tone-aware response as the GPU and thumbnail paths.
+        let blend = if kind == "vignette" { "all_mode=multiply" } else { "all_expr='A+(B-128)*4*(A/255)*(1-A/255)'" };
         graph.push(format!("[{label}][{texture}]blend={blend}:shortest=1[{output}]"));
         label = output;
     }
@@ -81,7 +82,10 @@ mod tests {
     }
 
     fn rendered(settings: VideoAdjustments, root: &Path) -> Vec<u8> {
-        let filters = adjustment_filters(settings, root).unwrap();
+        // Neutral fixtures also pass through the identity LUT so comparisons
+        // do not accidentally measure different YUV/RGB conversion paths.
+        let color_settings=if settings.neutral() {VideoAdjustments {grain:1,..settings}} else {settings};
+        let filters = adjustment_filters(color_settings, root).unwrap();
         let mut inputs = Vec::new();
         let mut graph = vec![format!("[0:v]format=rgb24{filters}[adjusted]")];
         // Input zero is the lavfi fixture; reserve its index before textures.
@@ -143,6 +147,25 @@ mod tests {
                 );
             }
         }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn grain_export_matches_shared_noise_and_protects_shadows() {
+        let root = workspace();
+        let baseline = rendered(VideoAdjustments::default(), &root);
+        let settings = VideoAdjustments { grain:100, ..Default::default() };
+        let pixels = rendered(settings, &root);
+        for (index, (before, after)) in baseline.chunks_exact(3).zip(pixels.chunks_exact(3)).enumerate() {
+            let noise = f64::from(settings.spatial_factors(index as u32%64,index as u32/64,64,48).1)-128.0;
+            for channel in 0..3 {
+                let base=f64::from(before[channel]);
+                let expected=base+noise*4.0*(base/255.0)*(1.0-base/255.0);
+                assert!((f64::from(after[channel])-expected).abs()<=2.0,"Export must match the preview response at pixel {index}, channel {channel}: before={}, after={}, noise={noise}, expected={expected}",before[channel],after[channel]);
+                if before[channel]==0 || before[channel]==255 {assert_eq!(before[channel],after[channel]);}
+            }
+        }
+        assert_eq!(pixels,rendered(settings,&root),"Repeated renders must not shimmer");
         std::fs::remove_dir_all(root).unwrap();
     }
 

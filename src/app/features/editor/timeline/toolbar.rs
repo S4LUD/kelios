@@ -168,10 +168,8 @@ pub(super) fn render_timeline_toolbar(
                     CircleGauge { size: 18, stroke_width: 2 }
                 }
                 if speed_menu_open() && let Some(track_id) = video_track_id.as_ref() {
-                    button {
-                        class: "timeline-menu-dismiss",
-                        aria_label: "Close speed menu",
-                        onclick: move |_| speed_menu_open.set(false)
+                    button {class:"timeline-menu-dismiss",r#type:"button",tabindex:"-1",aria_label:"Close track speed",
+                        onclick:move |event|{event.stop_propagation();speed_menu_open.set(false);}
                     }
                     TrackSpeedPicker {
                         value:track_speed,

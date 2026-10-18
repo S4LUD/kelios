@@ -31,10 +31,14 @@ fn focus_confirmation_button(backwards: bool) {
 }
 
 #[component]
-pub(super) fn ProjectSelectionCheckbox(selected: Signal<BTreeSet<String>>, path: String, name: String, disabled: bool) -> Element {
+pub(super) fn ProjectSelectionCheckbox(selected: Signal<BTreeSet<String>>, path: String, name: String, disabled: bool,
+    #[props(default = true)] visible: bool,
+) -> Element {
     rsx! {
         input { class: "project-selection-checkbox", r#type: "checkbox", aria_label: format!("Select {name}"),
-            checked: selected.read().contains(&path), disabled,
+            checked: selected.read().contains(&path), disabled: disabled || !visible,
+            "data-visible": visible.to_string(), aria_hidden: !visible,
+            inert: (!visible).then_some(""),
             onchange: move |_| toggle_project_selection(selected, path.clone())
         }
     }
@@ -45,12 +49,13 @@ pub(super) fn ProjectSelectionControls(
     recordings: Signal<Vec<EditorRecordingEntry>>, selected: Signal<BTreeSet<String>>,
     selecting: Signal<bool>, busy: Signal<bool>, loading: Signal<bool>, error: Signal<String>,
     #[props(default = false)] disabled: bool,
+    #[props(default = false)] toolbar_only: bool,
 ) -> Element {
     let mut selected = selected;
     let mut selecting = selecting;
     let mut pending = use_signal(|| None::<Vec<PendingRecordingDeletion>>);
     let progress = use_signal(|| 0usize);
-    let blocked = disabled || busy() || loading();
+    let blocked = disabled || busy() || loading() || (toolbar_only && !selecting());
     let candidates = deletion_candidates(&recordings.read(), &selected.read());
     let count = candidates.len();
     let total = recordings.read().iter().map(|entry| &entry.path).collect::<BTreeSet<_>>().len();
@@ -61,15 +66,15 @@ pub(super) fn ProjectSelectionControls(
         let next: BTreeSet<_> = selected.peek().intersection(&available).cloned().collect();
         if *selected.peek() != next { selected.set(next); }
     });
-    rsx! {
+    let controls = rsx! {
         div { class: "project-selection-controls", aria_label: "Project selection",
-            if selecting() {
+            if selecting() || toolbar_only {
                 span { role: "status", aria_live: "polite", "{count} selected" }
                 button { r#type: "button", disabled: blocked || all_selected,
                     aria_label: "Select all projects",
                     onclick: move |_| selected.set(recordings.peek().iter().map(|entry| entry.path.clone()).collect()), "All" }
-                if count > 0 {
-                    button { r#type: "button", disabled: blocked, aria_label: "Clear project selection",
+                if count > 0 || toolbar_only {
+                    button { r#type: "button", disabled: blocked || count == 0, aria_label: "Clear project selection",
                         onclick: move |_| selected.set(BTreeSet::new()), "Clear" }
                 }
                 button { r#type: "button", class: "project-selection-delete", disabled: blocked || count == 0,
@@ -78,8 +83,9 @@ pub(super) fn ProjectSelectionControls(
                         let candidates = deletion_candidates(&recordings.peek(), &selected.peek());
                         if !candidates.is_empty() { pending.set(Some(candidates)); }
                     }, Trash { size: 16, stroke_width: 2 } }
-                button { r#type: "button", disabled: blocked,
+                if !toolbar_only { button { r#type: "button", disabled: blocked,
                     onclick: move |_| { selected.set(BTreeSet::new()); selecting.set(false); }, "Done" }
+                }
             } else if !recordings.read().is_empty() {
                 button { r#type: "button", class: "project-selection-trigger", disabled: blocked,
                     aria_label: "Select projects", title: "Select projects", onclick: move |_| selecting.set(true),
@@ -87,6 +93,17 @@ pub(super) fn ProjectSelectionControls(
                 }
             }
         }
+    };
+    rsx! {
+        if toolbar_only {
+            div { class: "projects-selection-reveal", "data-open": selecting().to_string(),
+                div { class: "projects-selection-clip", inert: (!selecting()).then_some(""), aria_hidden: !selecting(),
+                    div { class: "projects-selection-row", {controls} }
+                }
+            }
+        } else { {controls} }
+        // Keep confirmation outside the animated/clipped toolbar so it can
+        // cover the workspace and retain its existing focus-trap behavior.
         if let Some(items) = pending.read().as_ref() {
             div { class: "project-picker-modal-layer", onkeydown: move |event| {
                 event.stop_propagation();
@@ -150,6 +167,47 @@ fn delete_selected_projects(targets: Vec<PendingRecordingDeletion>, mut recordin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{cell::RefCell,rc::Rc};
+    use dioxus::dioxus_core::{AttributeValue,Mutation,Mutations,VirtualDom};
+
+    fn sliding_toolbar_fixture() -> Element {
+        let state=consume_context::<Rc<RefCell<Option<Signal<bool>>>>>();
+        let selecting=use_signal(||false);
+        *state.borrow_mut()=Some(selecting);
+        let recordings=use_signal(||vec![entry("a")]);
+        let selected=use_signal(BTreeSet::new);
+        let busy=use_signal(||false);
+        let loading=use_signal(||false);
+        let error=use_signal(String::new);
+        rsx! {
+            ProjectSelectionControls {recordings,selected,selecting,busy,loading,error,toolbar_only:true}
+            ProjectSelectionCheckbox {selected,path:"a",name:"A",disabled:false,visible:selecting()}
+        }
+    }
+
+    #[test]
+    fn selection_toolbar_and_checkboxes_stay_mounted_for_bidirectional_animation() {
+        let state=Rc::new(RefCell::new(None::<Signal<bool>>));
+        let mut dom=VirtualDom::new(sliding_toolbar_fixture);
+        dom.provide_root_context(state.clone());
+        let initial=dom.rebuild_to_vec();
+        assert!(initial.edits.iter().any(|edit|matches!(edit,
+            Mutation::SetAttribute {name:"data-open",value:AttributeValue::Text(value),..} if value=="false")));
+        let mut selecting=state.borrow().unwrap();
+        for next in [true,false,true,false] {
+            dom.runtime().in_scope(selecting.origin_scope(),||selecting.set(next));
+            dom.process_events();
+            let mut mutations=Mutations::default();
+            dom.render_immediate(&mut mutations);
+            assert!(mutations.edits.iter().any(|edit|matches!(edit,
+                Mutation::SetAttribute {name:"data-open",value:AttributeValue::Text(value),..} if value==&next.to_string())));
+            assert!(mutations.edits.iter().any(|edit|matches!(edit,
+                Mutation::SetAttribute {name:"inert",value,..}
+                if matches!(value,AttributeValue::None)==next)),"Hidden controls must leave keyboard navigation");
+            assert!(!mutations.edits.iter().any(|edit|matches!(edit,
+                Mutation::Remove {..}|Mutation::ReplaceWith {..})),"Do not remount controls mid-animation");
+        }
+    }
     fn entry(path: &str) -> EditorRecordingEntry {
         EditorRecordingEntry { path: path.into(), name: path.into(), thumbnail_path: None, duration_s: None, track_count: 1, size_bytes: 1, load_error: None }
     }

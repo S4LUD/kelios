@@ -70,7 +70,7 @@ pub(super) fn EditorAssetLibrary(
     rsx! {
         div { class: "editor-asset-library",
             if !audio {
-                button {class:"editor-panel-primary-action",disabled:import_busy(),
+                button {class:"app-primary-action editor-panel-primary-action",disabled:import_busy(),
                     onclick:move |_|submit_editor_asset_import("recording_track",session,import_busy,error,can_undo,can_redo),
                     Clapperboard {size:15}if import_busy() {"Importing…"}else{"Import Kelios recording"}
                 }

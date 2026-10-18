@@ -12,6 +12,7 @@ mod preview;
 pub(super) use demo::spawn_demo_thread;
 use interactions::{
     RecordingDragButtons, normalized_interaction_position, push_interaction, recorded_cursor,
+    typing_interaction_position,
 };
 use preview::make_native_recording_preview;
 pub(super) use preview::make_recording_preview;
@@ -189,6 +190,10 @@ pub(super) fn run_transform(
         // even while the mouse is idle (no fresh samples arrive), and the
         // step's dt is emit-to-emit time — deriving it from cursor-sample
         // timestamps caused freeze-while-idle then snap-on-move stutter.
+        // Acquire activity before its geometry snapshot: the cursor worker
+        // publishes geometry before the Release timestamp. Never consume a
+        // new keyboard event with a sample copied before that publication.
+        let keyboard_ms = keyboard_activity_ms.load(Ordering::Acquire);
         let sample = *cursor.lock().unwrap();
         if let Some(kind) = drag_buttons.update(sample.primary_down, false) {
             let press = (kind == kelios_project::InteractionKind::PointerDown)
@@ -240,19 +245,19 @@ pub(super) fn run_transform(
                 last_cursor_appearance = Some(appearance);
             }
         }
-        let keyboard_ms = keyboard_activity_ms.load(Ordering::Acquire);
-        if keyboard_ms > last_keyboard_activity_ms && sample.updated_ms > 0 {
-            let position = normalized_interaction_position(sample.x, sample.y, source);
-            push_interaction(
-                &interactions,
-                kelios_project::InteractionEvent {
-                    at_ticks: now.saturating_mul(1_000),
-                    kind: kelios_project::InteractionKind::TypingActivity,
-                    x: position.0,
-                    y: position.1,
-                    cursor: recorded_cursor(sample.kind),
-                },
-            );
+        if keyboard_ms > last_keyboard_activity_ms {
+            if let Some((kind, position)) = typing_interaction_position(&sample, source) {
+                push_interaction(
+                    &interactions,
+                    kelios_project::InteractionEvent {
+                        at_ticks: now.saturating_mul(1_000),
+                        kind,
+                        x: position.0,
+                        y: position.1,
+                        cursor: recorded_cursor(sample.kind),
+                    },
+                );
+            }
             last_keyboard_activity_ms = keyboard_ms;
         }
         if burn_pointer && sample.updated_ms > 0 {

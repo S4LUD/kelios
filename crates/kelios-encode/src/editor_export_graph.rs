@@ -13,6 +13,8 @@ mod motion;
 mod pointer;
 #[path = "export_graph/transitions.rs"]
 mod transitions;
+#[path = "export_graph/canvas.rs"]
+mod canvas;
 
 use self::motion::*;
 use self::pointer::*;
@@ -281,8 +283,8 @@ pub(super) fn build_export_graph(
     // Fork the processed main-video stream before camera, text, captions and
     // pointer overlays: ambient fill repeats the video, never those overlays.
     let (canvas_width, canvas_height) = project.output_canvas.dimensions(width, height);
-    let ambient_label = if project.output_canvas.ambient.mode
-        != kelios_project::CanvasBackgroundMode::Color
+    let ambient_label = if matches!(project.output_canvas.ambient.mode,
+        kelios_project::CanvasBackgroundMode::VideoFill | kelios_project::CanvasBackgroundMode::BlurredVideo)
         && (canvas_width, canvas_height) != (width, height)
     {
         graph.push(format!(
@@ -430,20 +432,8 @@ pub(super) fn build_export_graph(
         ));
         video_label = String::from("captioned");
     }
-    if let Some(background) = ambient_label {
-        graph.push(format!(
-            "[{background}][{video_label}]overlay=(W-w)/2:(H-h)/2:shortest=1,setsar=1[canvasout]"
-        ));
-        video_label = "canvasout".into();
-    } else if (canvas_width, canvas_height) != (width, height)
-        || project.output_canvas.padding_percent != 0
-    {
-        graph.push(format!(
-            "[{video_label}]pad={canvas_width}:{canvas_height}:(ow-iw)/2:(oh-ih)/2:color=0x{:06X},setsar=1[canvasout]",
-            project.output_canvas.background_rgb
-        ));
-        video_label = String::from("canvasout");
-    }
+    canvas::append_canvas_output(canvas::CanvasOutputContext {project,assets,source_size:(width,height),fps,
+        generated:generated_assets,cancel},ambient_label,&mut inputs,&mut graph,&mut video_label)?;
     let audio_label = append_export_audio(project, assets, &mut inputs, &mut indices, &mut graph)?;
     Ok((
         inputs,

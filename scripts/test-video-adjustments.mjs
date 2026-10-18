@@ -7,6 +7,20 @@ assert(panel.includes('VideoAdjustmentProperty::ALL.into_iter().filter('));
 for(const group of ['White Balance','Tone','Creative']) assert(panel.includes(`"${group}"`));
 assert(!panel.includes('details {'),'Enhance must display all adjustments without collapsible groups');
 assert(!panel.includes('open_section'));
+// Keep the three implementations on the same hash, strength and blend curve.
+const spatial=await readFile(new URL('../crates/kelios-project/src/video_adjustments.rs',import.meta.url),'utf8');
+const thumbnails=await readFile(new URL('../assets/thumbnail-colors.js',import.meta.url),'utf8');
+const encode=await readFile(new URL('../crates/kelios-encode/src/editor_video_adjustments.rs',import.meta.url),'utf8');
+for(const code of [source,spatial,thumbnails]) {
+  for(const constant of ['0x68bc21eb','0x7feb352d','0x846ca68b'])assert(code.includes(constant),'All grain renderers must share the deterministic pixel hash');
+  assert(!code.includes('% 65521'),'Do not restore the repeating noise lattice');
+}
+assert(panel.includes('"grain":f64::from(settings.grain)/100.0*0.20'));
+assert(spatial.includes('* f64::from(self.grain) / 100.0 * 0.20 * 255.0'));
+assert(source.includes('base + noise * 4.0 * base * (1.0 - base)'));
+assert(thumbnails.includes('base+noise*4*(base/255)*(1-base/255)'));
+assert(encode.includes("all_expr='A+(B-128)*4*(A/255)*(1-A/255)'"));
+assert(encode.includes('{kind}-v3-'),'Old generated spatial textures must not be reused');
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
 function fixture({ unsupported = false } = {}) {

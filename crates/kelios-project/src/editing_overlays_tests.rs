@@ -121,6 +121,28 @@ fn automatic_zoom_suppression_and_reset_are_explicit_and_do_not_rewrite_source_e
     assert_eq!(p.interactions.len(), 1);
 }
 
+#[test]
+fn recording_zoom_switches_survive_trim_speed_and_manifest_roundtrip() {
+    let mut p=project();
+    p.interactions=[(0,InteractionKind::SmartZoomEnabled),(500_000,InteractionKind::Click),
+        (1_000_000,InteractionKind::SmartZoomDisabled),(2_400_000,InteractionKind::Click),
+        (4_000_000,InteractionKind::SmartZoomEnabled),(4_200_000,InteractionKind::Click)]
+        .into_iter().map(|(at_ticks,kind)|InteractionEvent {at_ticks,kind,x:5000,y:5000,cursor:CursorAppearance::Arrow}).collect();
+    p.auto_zoom=AutoZoomPlan::generate(Default::default(),&p.interactions,p.duration_ticks);
+    let screen=p.tracks.iter_mut().find(|track|track.kind==TrackKind::Screen).unwrap();
+    screen.clips[0].source_start_ticks=2_000_000;
+    screen.clips[0].source_duration_ticks=Some(3_000_000);
+    screen.clips[0].speed_milli=2000;
+    screen.clips[0].duration_ticks=1_500_000;
+    let expected=p.timeline_auto_zoom().unwrap();
+    assert!(expected.segments.iter().all(|segment|segment.start_ticks>=1_000_000));
+    assert_eq!(expected.transform_at(200_000).scale,1.0,"Trim must inherit the earlier off toggle");
+    assert!(expected.transform_at(1_300_000).scale>1.0);
+    let reloaded=decode_manifest(&serde_json::to_vec(&p).unwrap(),"unused").unwrap();
+    assert_eq!(reloaded.timeline_auto_zoom(),Some(expected));
+    assert_eq!(reloaded.interactions,p.interactions);
+}
+
 fn automatic_zoom_project(motion: AutoZoomMotion) -> ProjectManifest {
     let mut p = project();
     p.interactions = [1_200_000, 1_800_000, 4_200_000]

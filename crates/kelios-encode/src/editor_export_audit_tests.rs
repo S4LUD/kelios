@@ -1,6 +1,8 @@
 use super::*;
 #[path = "inserted_transition_export_tests.rs"]
 mod inserted_transitions;
+#[path = "continuous_transition_export_tests.rs"]
+mod continuous_transitions;
 use kelios_project::*;
 use std::{
     collections::HashMap,

@@ -138,6 +138,13 @@ impl ProjectManifest {
         };
         let mut projected = Vec::new();
         for clip in screen.clips.iter().filter(|clip| clip.asset_id == owner) {
+            // A trim/reorder must inherit the source gate even if its toggle
+            // happened before the retained range.
+            if let Some(gate) = self.interactions.iter().rev().find(|event| {
+                event.at_ticks <= clip.source_start_ticks && event.kind.smart_zoom_state().is_some()
+            }) {
+                projected.push(InteractionEvent {at_ticks:clip.timeline_start_ticks,..*gate});
+            }
             let source_end = clip
                 .source_start_ticks
                 .saturating_add(clip.source_duration_ticks());
@@ -207,6 +214,7 @@ impl ProjectManifest {
     }
 
     pub fn timeline_auto_zoom(&self) -> Option<AutoZoomPlan> {
+        if self.canvas_follow_active() {return None;}
         self.edited_timeline_auto_zoom()
     }
 

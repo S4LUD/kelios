@@ -11,9 +11,15 @@ mod recording_overlays;
 mod replay;
 #[path = "playback/video_sync.rs"]
 mod video_sync;
+#[path = "playback/handoff.rs"]
+mod handoff;
+#[path = "playback/seek_guard.rs"]
+mod seek_guard;
+pub(super) use seek_guard::{advance_playback_clock, begin_editor_seek, editor_seek_pending, forward_playback_time};
 
 pub(super) use audio_sync::{
     editor_audio_timeline_seconds, editor_preview_master_audio, sync_editor_preview_audio,
+    refresh_editor_preview_audio_mix,
 };
 pub(super) use layout::{
     animate_editor_layout_transition, capture_editor_layout_transition,
@@ -24,13 +30,14 @@ pub(super) use recording_overlays::{
     apply_editor_pointer_overlay,
 };
 pub(super) use replay::{
-    EditorPlaybackFeedback, editor_replay_pending, freeze_editor_preview_frame,
+    EditorPlaybackFeedback, editor_replay_pending,
     release_editor_preview_frame,
 };
 pub(super) use video_sync::{
-    advance_editor_visual_boundary, seek_editor_media_to_timeline, sync_editor_audio_tail,
+    seek_editor_media_to_timeline, sync_editor_audio_tail,
     sync_editor_preview_camera, sync_editor_preview_video,
 };
+pub(super) use handoff::advance_editor_visual_boundary;
 
 #[cfg(test)]
 use audio_sync::should_seek_preview_audio;
@@ -105,18 +112,35 @@ mod preview_geometry_tests {
 }
 
 pub(super) fn editor_playback_timeline_seconds() -> Option<f64> {
-    editor_preview_master_audio()
-        .filter(|audio| !audio.ended() && !audio.paused() && editor_audio_timeline_seconds(audio)<editor_media_number(audio,"data-timeline-end"))
-        .map(|audio| editor_audio_timeline_seconds(&audio))
-        .or_else(|| {
-            editor_preview_media()
-                .filter(|media| {
-                    !media.ended()
-                        && !media.paused()
-                        && editor_media_timeline_seconds(media) < editor_media_number(media, "data-timeline-end")
-                })
-                .map(|media| editor_media_timeline_seconds(&media))
+    if let Some(audio) = editor_preview_master_audio()
+        .filter(|audio| editor_seek_pending() || (!audio.ended() && !audio.paused()
+            && editor_audio_timeline_seconds(audio)<editor_media_number(audio,"data-timeline-end")))
+    {
+        // Do not release a pending seek using video while the selected audio
+        // master is still stale; it would reclaim the clock on the next frame.
+        return (!audio.ended() && !audio.paused() && seek_guard::editor_seek_clock_ready(&audio))
+            .then(|| editor_audio_timeline_seconds(&audio));
+    }
+    editor_preview_media()
+        .filter(|media| {
+            !media.ended()
+                && !media.paused()
+                && editor_media_timeline_seconds(media) < editor_media_number(media, "data-timeline-end")
         })
+        .filter(|media| {
+            if !media.has_attribute("data-handoff-catching-up") { return true; }
+            let live=editor_preview_live_timeline().unwrap_or(0.0);
+            if handoff::decoder_caught_up(editor_media_timeline_seconds(media),live) {
+                let _=media.remove_attribute("data-handoff-catching-up");true
+            } else { false }
+        })
+        .filter(seek_guard::editor_seek_clock_ready)
+        .map(|media| editor_media_timeline_seconds(&media))
+}
+
+pub(super) fn editor_preview_live_timeline()->Option<f64> {
+    web_sys::window()?.document()?.get_element_by_id("editor-video-preview")?
+        .get_attribute("data-effect-time")?.parse::<f64>().ok().filter(|time|time.is_finite())
 }
 
 pub(super) fn editor_media_number(media: &web_sys::HtmlMediaElement, name: &str) -> f64 {
@@ -308,6 +332,7 @@ pub(super) fn sync_editor_playback_readouts(timeline_seconds: f64, duration_seco
     if let Some(preview) = document.get_element_by_id("editor-video-preview") {
         let _ = preview.set_attribute("data-effect-time", &current.to_string());
     }
+    canvas_follow::update_follow_preview(current);
     if let Some(timeline) = document
         .get_element_by_id("editor-timeline")
         .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
@@ -359,6 +384,10 @@ pub(super) fn sync_editor_playback_readouts(timeline_seconds: f64, duration_seco
             &JsValue::from_str("value"),
             &JsValue::from_str(&current.to_string()),
         );
+        if let Some(element) = scrubber.dyn_ref::<web_sys::HtmlElement>() {
+            let fill = (current / duration_seconds.max(0.001) * 100.0).clamp(0.0, 100.0);
+            let _ = element.style().set_property("--settings-slider-fill", &format!("{fill}%"));
+        }
     }
 }
 

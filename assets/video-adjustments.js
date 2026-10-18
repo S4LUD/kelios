@@ -48,12 +48,16 @@ function update(config) {
           float falloff = clamp((radius - 0.2) / 0.8, 0.0, 1.0);
           uvec2 size = uvec2(textureSize(sourceFrame, 0));
           uint x = uint(gl_FragCoord.x); uint y = size.y - 1u - uint(gl_FragCoord.y);
-          uint sx = ((x * 2u + 1u) * 1920u) / (size.x * 2u);
-          uint sy = ((y * 2u + 1u) * 1080u) / (size.y * 2u);
-          uint seed = (sx * 1973u + sy * 9277u) % 65521u;
-          float noise = (round((float((seed * (seed % 17u) + 19u) % 101u) / 100.0 - 0.5) * grain * 255.0 + 128.0) - 128.0) / 255.0;
+          uint seed = (x * 1973u) ^ (y * 9277u) ^ 0x68bc21ebu;
+          seed = (seed ^ (seed >> 16u)) * 0x7feb352du;
+          seed = (seed ^ (seed >> 15u)) * 0x846ca68bu;
+          seed ^= seed >> 16u;
+          float noise = (round((float((seed & 65535u) + (seed >> 16u)) / 65535.0 - 1.0) * grain * 255.0 + 128.0) - 128.0) / 255.0;
           float mask = round((1.0 - vignette * falloff * falloff) * 255.0) / 255.0;
-          outputColor = vec4(clamp(color * mask + noise, 0.0, 1.0), 1);
+          vec3 base = color * mask;
+          // Tone-aware monochrome grain preserves black/white and fades in
+          // smoothly toward midtones instead of lifting shadows with dust.
+          outputColor = vec4(clamp(base + noise * 4.0 * base * (1.0 - base), 0.0, 1.0), 1);
         }`);
       const program = gl.createProgram(); gl.attachShader(program, vertex); gl.attachShader(program, fragment); gl.linkProgram(program);
       gl.deleteShader(vertex); gl.deleteShader(fragment);

@@ -16,69 +16,6 @@ pub(crate) fn sync_editor_audio_tail(timeline: f64) {
     }
 }
 
-pub(crate) fn advance_editor_visual_boundary(
-    timeline_seconds: f64,
-    mut active_video_slot: Signal<bool>,
-) -> Option<f64> {
-    let media = editor_preview_media()?;
-    let next = editor_preview_next_media()?;
-    let timeline_end = editor_media_number(&media, "data-timeline-end");
-    if timeline_seconds < timeline_end {
-        return None;
-    }
-    let next_start = editor_media_number(&next, "data-timeline-start");
-    if timeline_seconds < next_start {
-        let _ = media.pause();
-        let _ = next.pause();
-        return None;
-    }
-
-    let next_duration = editor_media_number(&next, "data-duration");
-    let overshoot = (timeline_seconds - next_start).clamp(0.0, next_duration.max(0.0));
-    let next_source_start = editor_media_number(&next, "data-source-start");
-    let desired_source = next_source_start + overshoot * editor_media_rate(&next);
-    if (next.current_time() - desired_source).abs() > 0.035 {
-        let _ = next.set_attribute("data-ready", "false");
-        let _ = next.remove_attribute("data-handoff");
-        let _ = next.set_attribute(
-            "class",
-            "editor-preview-media editor-preview-media-buffered",
-        );
-        next.set_current_time(desired_source);
-        return None;
-    }
-    if next.get_attribute("data-ready").as_deref() != Some("true") || next.ready_state() < 2 {
-        return None;
-    }
-
-    if next.get_attribute("data-handoff").as_deref() != Some("primed") {
-        // `visibility: hidden` videos are not reliably painted by WebView2 even when
-        // HAVE_CURRENT_DATA is reported. Composite one decoded frame underneath the
-        // outgoing clip first, then promote it on the next animation frame.
-        let _ = next.play();
-        let _ = next.set_attribute(
-            "class",
-            "editor-preview-media editor-preview-media-underlay",
-        );
-        let _ = next.set_attribute("data-handoff", "primed");
-        return None;
-    }
-
-    // Audio is deliberately untouched here: visual cuts must never restart the
-    // continuous clock.
-    freeze_editor_preview_frame();
-    let _ = next.remove_attribute("data-handoff");
-    let _ = next.set_attribute("class", "editor-preview-media");
-    let _ = media.set_attribute(
-        "class",
-        "editor-preview-media editor-preview-media-buffered",
-    );
-    let _ = media.set_attribute("data-editor-video-active", "false");
-    let _ = next.set_attribute("data-editor-video-active", "true");
-    active_video_slot.set(!active_video_slot());
-    Some(timeline_seconds)
-}
-
 pub(crate) fn sync_editor_preview_video(timeline_seconds: f64) {
     sync_editor_audio_tail(timeline_seconds);
     position_editor_camera_overlay();
@@ -102,7 +39,7 @@ pub(crate) fn sync_editor_preview_video(timeline_seconds: f64) {
 
     let video_timeline = editor_media_timeline_seconds(&media);
     let drift = timeline_seconds - video_timeline;
-    if drift.abs() > 0.25 {
+    if drift.abs() > 0.25 && !media.seeking() {
         let source_start = editor_media_number(&media, "data-source-start");
         media.set_current_time(
             source_start + (timeline_seconds - timeline_start) * editor_media_rate(&media),
@@ -186,8 +123,19 @@ pub(crate) fn sync_editor_preview_camera(timeline_seconds: f64) {
 }
 
 pub(crate) fn seek_editor_media_to_timeline(timeline_seconds: f64, playing: bool) {
+    begin_editor_seek(timeline_seconds);
     let playing = playing && !editor_replay_pending();
     sync_editor_audio_tail(timeline_seconds);
+    // A user seek invalidates any pending pre-cut presentation callback.
+    for media in [editor_preview_media(),editor_preview_next_media()].into_iter().flatten() {
+        let _=media.remove_attribute("data-handoff");
+        let _=media.remove_attribute("data-handoff-key");
+        let _=media.remove_attribute("data-handoff-catching-up");
+        if media.get_attribute("data-editor-video-active").as_deref()==Some("false") {
+            let _=media.pause();
+            let _=media.set_attribute("class","editor-preview-media editor-preview-media-buffered");
+        }
+    }
     if let Some(media) = editor_preview_media() {
         let timeline_start = editor_media_number(&media, "data-timeline-start");
         let timeline_end = editor_media_number(&media, "data-timeline-end");

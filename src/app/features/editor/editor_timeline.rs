@@ -260,7 +260,7 @@ pub(super) fn TimelineView(
             })
             .map(|clip| clip.speed_milli);
         let first = speeds.next()?;
-        speeds.all(|speed| speed == first).then_some(first)
+        (speeds.all(|speed| speed == first) && project.whole_track_speed_is_uniform(first)).then_some(first)
     });
     let can_delete_selected = project
         .tracks

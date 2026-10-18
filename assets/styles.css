@@ -11,6 +11,7 @@
     --text-faint: #71737c;
     --accent: #86d9ed;
     --accent-light: #a8e5f4;
+    --slider-color: #5279e8;
     --danger: #ff6879;
     --success: #68d9a0;
     --ink: #f5f6f8;
@@ -371,11 +372,15 @@ button.secondary.compact:hover { background: #383a43; }
 .meter span.seg-on.hot { background: var(--danger); }
 .meter.disabled { opacity: 0.38; }
 .volume-control { display: flex; flex: 0 1 260px; align-items: center; gap: 12px; }
-input[type="range"] { margin: 0; accent-color: var(--accent); cursor: pointer; }
-.settings-slider { min-width: 0; height: 20px; appearance: none; background: transparent; }
-.settings-slider::-webkit-slider-runnable-track { height: 8px; border-radius: 999px; background: linear-gradient(to right, #5279e8 0 var(--settings-slider-fill), #e3e6ef var(--settings-slider-fill) 100%); }
-.settings-slider::-webkit-slider-thumb { width: 16px; height: 16px; margin-top: -4px; appearance: none; border: 0; border-radius: 50%; background: #5279e8; }
-.settings-slider:disabled { cursor: default; opacity: .38; }
+/* Thin visual rail, with a full-height pointer target. Enhance overrides its own rail/thumb. */
+input[type="range"] { --slider-fill: var(--slider-color); --slider-rest: color-mix(in srgb, var(--text) 25%, transparent); min-width: 0; height: 24px; min-height: 24px; margin: 0; padding: 0; border: 0; appearance: none; background: transparent; cursor: pointer; }
+input[type="range"]::-webkit-slider-runnable-track { height: 3px; border-radius: 999px; background: linear-gradient(to right, var(--slider-fill) 0 var(--settings-slider-fill, 0%), var(--slider-rest) var(--settings-slider-fill, 0%) 100%); }
+input[type="range"]::-webkit-slider-thumb { width: 16px; height: 16px; margin-top: -6.5px; appearance: none; border: 0; border-radius: 50%; background: #fff; }
+input[type="range"]::-moz-range-track { height: 3px; border-radius: 999px; background: var(--slider-rest); }
+input[type="range"]::-moz-range-progress { height: 3px; border-radius: 999px; background: var(--slider-fill); }
+input[type="range"]::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 50%; background: #fff; }
+input[type="range"]:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 3px; border-radius: 4px; }
+input[type="range"]:disabled { cursor: default; opacity: .38; }
 .volume-slider { width: 210px; accent-color: var(--accent); }
 .volume-slider:disabled { cursor: default; opacity: 0.38; }
 .volume-value { width: 42px; color: var(--text-soft); font-family: var(--mono); font-size: 10px; text-align: right; font-variant-numeric: tabular-nums; }

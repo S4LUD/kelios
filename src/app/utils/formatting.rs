@@ -102,6 +102,26 @@ pub(super) fn waveform_svg_path(
     clip: &TimelineClip,
     ticks_per_second: u32,
 ) -> String {
+    waveform_svg_path_between(waveform, clip, ticks_per_second, 0.0, 1000.0)
+}
+
+pub(super) fn waveform_svg_path_between(
+    waveform: &AudioWaveform,
+    clip: &TimelineClip,
+    ticks_per_second: u32,
+    left: f32,
+    right: f32,
+) -> String {
+    waveform_svg_path_bounded(waveform, clip, ticks_per_second, (left, right), 900)
+}
+
+pub(super) fn waveform_svg_path_bounded(
+    waveform: &AudioWaveform,
+    clip: &TimelineClip,
+    ticks_per_second: u32,
+    (left, right): (f32, f32),
+    max_draw_points: usize,
+) -> String {
     use std::fmt::Write as _;
 
     if waveform.peaks.is_empty() || waveform.points_per_second == 0 || ticks_per_second == 0 {
@@ -109,14 +129,15 @@ pub(super) fn waveform_svg_path(
     }
     let start = (clip.source_start_ticks as u128 * waveform.points_per_second as u128
         / ticks_per_second as u128) as usize;
-    let requested_end = ((clip.source_start_ticks.saturating_add(clip.source_duration_ticks())) as u128
+    let requested_end = ((clip
+        .source_start_ticks
+        .saturating_add(clip.source_duration_ticks())) as u128
         * waveform.points_per_second as u128
         / ticks_per_second as u128) as usize;
     let start = start.min(waveform.peaks.len() - 1);
     let end = requested_end.max(start + 1).min(waveform.peaks.len());
     let visible = &waveform.peaks[start..end];
-    const MAX_DRAW_POINTS: usize = 900;
-    let bucket_size = visible.len().div_ceil(MAX_DRAW_POINTS).max(1);
+    let bucket_size = visible.len().div_ceil(max_draw_points.max(2)).max(1);
     let mut display = Vec::with_capacity(visible.len().div_ceil(bucket_size));
     for bucket in visible.chunks(bucket_size) {
         let minimum = bucket.iter().map(|peak| peak.0).min().unwrap_or(0);
@@ -128,7 +149,7 @@ pub(super) fn waveform_svg_path(
     }
 
     let x_scale = if display.len() > 1 {
-        1000.0 / (display.len() - 1) as f32
+        (right - left) / (display.len() - 1) as f32
     } else {
         0.0
     };
@@ -139,12 +160,17 @@ pub(super) fn waveform_svg_path(
         let _ = write!(
             path,
             "{command}{:.2},{:.2}",
-            index as f32 * x_scale,
+            left + index as f32 * x_scale,
             y(*maximum)
         );
     }
     for (index, (minimum, _)) in display.iter().enumerate().rev() {
-        let _ = write!(path, "L{:.2},{:.2}", index as f32 * x_scale, y(*minimum));
+        let _ = write!(
+            path,
+            "L{:.2},{:.2}",
+            left + index as f32 * x_scale,
+            y(*minimum)
+        );
     }
     path.push('Z');
     path

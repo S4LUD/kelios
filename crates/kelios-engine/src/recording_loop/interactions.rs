@@ -1,6 +1,71 @@
 use super::*;
 
-const MAX_INTERACTION_EVENTS: usize = 1_000_000;
+// Leave room for session-local control events within the manifest's 1M cap.
+const MAX_INTERACTION_EVENTS: usize = 999_000;
+
+pub(super) fn typing_interaction_position(
+    sample: &CursorSample,
+    source: (u32, u32),
+) -> Option<(kelios_project::InteractionKind, (u16, u16))> {
+    if let Some((x, y)) = sample.typing_focus.filter(|(x, y)| {
+        x.is_finite()
+            && y.is_finite()
+            && *x >= 0.0
+            && *y >= 0.0
+            && *x < source.0 as f32
+            && *y < source.1 as f32
+    }) {
+        return Some((
+            kelios_project::InteractionKind::CaretActivity,
+            normalized_interaction_position(x, y, source),
+        ));
+    }
+    (sample.updated_ms > 0).then(|| {
+        (
+            kelios_project::InteractionKind::TypingActivity,
+            normalized_interaction_position(sample.x, sample.y, source),
+        )
+    })
+}
+
+#[cfg(test)]
+mod typing_tests {
+    use super::*;
+    #[test]
+    fn native_caret_overrides_mouse_and_unavailable_geometry_falls_back_without_moving_pointer() {
+        let mut sample = CursorSample {
+            x: 100.0,
+            y: 100.0,
+            updated_ms: 10,
+            typing_focus: Some((750.0, 500.0)),
+            ..Default::default()
+        };
+        assert_eq!(
+            typing_interaction_position(&sample, (1001, 1001)),
+            Some((kelios_project::InteractionKind::CaretActivity, (7500, 5000)))
+        );
+        assert_eq!((sample.x, sample.y), (100.0, 100.0));
+        for focus in [
+            None,
+            Some((f32::NAN, 0.0)),
+            Some((-1.0, 0.0)),
+            Some((1001.0, 0.0)),
+        ] {
+            sample.typing_focus = focus;
+            assert_eq!(
+                typing_interaction_position(&sample, (1001, 1001)),
+                Some((
+                    kelios_project::InteractionKind::TypingActivity,
+                    (1000, 1000)
+                ))
+            );
+        }
+        sample.updated_ms = 0;
+        assert_eq!(typing_interaction_position(&sample, (1001, 1001)), None);
+        sample.typing_focus = Some((750.0, 500.0));
+        assert!(typing_interaction_position(&sample, (1001, 1001)).is_some());
+    }
+}
 
 #[derive(Default)]
 pub(super) struct RecordingDragButtons {

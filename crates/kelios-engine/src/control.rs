@@ -5,6 +5,8 @@ use crate::camera_timeline::CameraLayoutTimeline;
 mod audio;
 #[path = "control/finalization.rs"]
 mod finalization;
+#[path = "control/smart_zoom.rs"]
+pub(super) mod smart_zoom;
 
 #[derive(Clone)]
 pub(super) struct MediaClock {
@@ -114,6 +116,7 @@ pub struct EngineHandle {
     pub(super) annotations: AnnotationRuntime,
     pub(super) interactions: Arc<Mutex<Vec<kelios_project::InteractionEvent>>>,
     pub(super) auto_zoom: kelios_project::AutoZoomSettings,
+    pub(super) smart_zoom_enabled: bool,
     pub(super) cursor_size_percent: u16,
     pub epoch: Instant,
     pub(super) clock: MediaClock,

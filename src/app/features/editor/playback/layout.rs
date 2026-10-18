@@ -195,11 +195,24 @@ pub(crate) fn position_editor_camera_overlay() {
         .and_then(|value| value.parse::<f64>().ok())
         .filter(|value| value.is_finite() && *value > 0.0)
         .unwrap_or(video_width / video_height);
-    let (content_width, content_height) = if available_width / available_height > video_aspect {
-        (available_height * video_aspect, available_height)
-    } else {
-        (available_width, available_width / video_aspect)
-    };
+    let mut settings=kelios_project::OutputCanvas {padding_percent:padding_percent as u8,..Default::default()};
+    settings.framing.fit=if canvas.get_attribute("data-canvas-fit").as_deref()==Some("fill") {
+        kelios_project::CanvasFit::Fill
+    } else {kelios_project::CanvasFit::Fit};
+    let position=|name:&str|canvas.get_attribute(name).and_then(|value|value.parse::<u8>().ok()).unwrap_or(50).min(100);
+    settings.framing.x_percent=position("data-canvas-position-x");
+    settings.framing.y_percent=position("data-canvas-position-y");
+    let placement=settings.placement((video_aspect,1.0),(canvas_width,canvas_height));
+    let (content_width,content_height)=(placement.width,placement.height);
+    if let Some(viewport)=document.get_element_by_id("editor-preview-viewport")
+        .and_then(|element|element.dyn_into::<web_sys::HtmlElement>().ok()) {
+        for (name,value) in [("left",padding),("top",padding),("width",available_width),("height",available_height)] {
+            let _=viewport.style().set_property(name,&format!("{value:.3}px"));
+        }
+    }
+    let _=content.style().set_property("position","absolute");
+    let _=content.style().set_property("left",&format!("{:.3}px",placement.left-padding));
+    let _=content.style().set_property("top",&format!("{:.3}px",placement.top-padding));
     let _ = content
         .style()
         .set_property("width", &format!("{content_width:.2}px"));
@@ -227,4 +240,5 @@ pub(crate) fn position_editor_camera_overlay() {
         &format!("{camera_max_height:.2}px"),
     );
     let _ = style.set_property("--preview-caption-size", &format!("{caption_size:.2}px"));
+    canvas_follow::update_follow_preview(editor_preview_live_timeline().unwrap_or_default());
 }

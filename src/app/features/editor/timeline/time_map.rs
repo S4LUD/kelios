@@ -61,6 +61,21 @@ impl TimelineTimeMap {
                 .saturating_sub(left),
         )
     }
+    /// Visible real-clock portions of a span. Use separate drawing paths across
+    /// collapsed holds: samples played inside them have no horizontal extent.
+    pub(crate) fn visible_spans(&self, start: u64, duration: u64) -> Vec<(u64, u64)> {
+        let end = start.saturating_add(duration);
+        let mut cursor = start;
+        let mut spans = Vec::new();
+        for &(left, right) in &self.intervals {
+            if right <= cursor { continue; }
+            if left >= end { break; }
+            if cursor < left { spans.push((cursor, left.min(end))); }
+            cursor = cursor.max(right).min(end);
+        }
+        if cursor < end { spans.push((cursor, end)); }
+        spans
+    }
     pub(crate) fn percent(&self, tick: u64) -> f64 {
         self.display(tick) as f64 * 100.0 / self.display_duration() as f64
     }

@@ -35,8 +35,9 @@ mod panel_tests {
             let mut project=base.clone();
             project.apply_edit(transition_style_edit(&project,"clip-screen",kind.key()).unwrap()).unwrap();
             assert_eq!(project.tracks[0].clips[0].transition_out.unwrap().kind,kind);
-            assert_eq!(project.tracks[0].clips[0].transition_out.unwrap().duration_ticks,500_000);
-            assert_eq!(project.duration_ticks,base.duration_ticks+500_000);
+            assert_eq!(project.tracks[0].clips[0].transition_out.unwrap().duration_ticks,2_000_000);
+            assert_eq!(project.duration_ticks,base.duration_ticks);
+            assert!(!project.tracks[0].clips[0].transition_out.unwrap().inserted);
             assert_eq!(project.assets,base.assets);
             project.apply_edit(transition_style_edit(&project,"clip-screen","none").unwrap()).unwrap();
             assert!(project.tracks[0].clips[0].transition_out.is_none());
@@ -47,33 +48,78 @@ mod panel_tests {
 
     #[test]
     fn style_changes_only_the_chosen_cut_and_retains_speed_scaled_duration() {
-        let mut project=ProjectManifest::new("cut-selection",6.0,30);
+        let mut project=ProjectManifest::new("cut-selection",12.0,30);
         project.add_recording_track(TrackKind::Screen,"source.mp4");
-        for at in [4_000_000,2_000_000] {project.apply_edit(EditOperation::Split {clip_id:"clip-screen".into(),timeline_ticks:at}).unwrap();}
+        for at in [8_000_000,4_000_000] {project.apply_edit(EditOperation::Split {clip_id:"clip-screen".into(),timeline_ticks:at}).unwrap();}
         let selected=project.tracks[0].clips[1].id.clone();
         project.apply_edit(transition_style_edit(&project,&selected,"fade").unwrap()).unwrap();
         project.apply_edit(EditOperation::SetTrackSpeed {track_id:"track-screen".into(),speed_milli:2000}).unwrap();
         let before=project.clone();
         project.apply_edit(transition_style_edit(&project,&selected,"swipe_left").unwrap()).unwrap();
         let effect=project.tracks[0].clips[1].transition_out.unwrap();
-        assert_eq!(effect.duration_ticks,266_667); // 0.25s rounds to 8 frames at 30fps.
-        assert_eq!(effect.speed_base_duration_ticks,Some(500_000));
+        assert_eq!(effect.duration_ticks,1_000_000);
+        assert_eq!(effect.speed_base_duration_ticks,Some(2_000_000));
         assert_eq!(project.duration_ticks,before.duration_ticks);
         assert!(project.tracks[0].clips[0].transition_out.is_none());
     }
 
     #[test]
     fn different_adjacent_video_sources_need_no_placement_settings() {
-        let mut project=ProjectManifest::new("different-sources",2.0,30);
+        let mut project=ProjectManifest::new("different-sources",4.0,30);
         project.add_recording_track(TrackKind::Screen,"first.mp4");
         let mut incoming=project.assets[0].clone();
         incoming.id="second-video".into();incoming.relative_path="second.mp4".into();
         project.assets.push(incoming);
         project.apply_edit(EditOperation::AppendAssetToVideoTrack {asset_id:"second-video".into()}).unwrap();
         project.apply_edit(transition_style_edit(&project,"clip-screen","fade").unwrap()).unwrap();
-        assert_eq!(project.tracks[0].clips[0].transition_out.unwrap().duration_ticks,500_000);
-        assert_eq!(project.duration_ticks,4_500_000);
+        assert_eq!(project.tracks[0].clips[0].transition_out.unwrap().duration_ticks,2_000_000);
+        assert_eq!(project.duration_ticks,8_000_000);
         assert_ne!(project.tracks[0].clips[0].asset_id,project.tracks[0].clips[1].asset_id);
+    }
+
+    #[test]
+    fn two_second_default_stays_bounded_for_short_clips() {
+        let mut project=ProjectManifest::new("short-transition",4.0,30);
+        project.add_recording_track(TrackKind::Screen,"source.mp4");
+        project.apply_edit(EditOperation::Split {clip_id:"clip-screen".into(),timeline_ticks:2_000_000}).unwrap();
+        project.apply_edit(transition_style_edit(&project,"clip-screen","fade").unwrap()).unwrap();
+        let effect=project.tracks[0].clips[0].transition_out.unwrap();
+        assert_eq!(effect.duration_ticks,1_000_000);
+        assert_eq!(effect.speed_base_duration_ticks,Some(2_000_000));
+        assert_eq!(project.duration_ticks,4_000_000);
+    }
+
+    #[test]
+    fn transition_added_after_speed_change_inherits_baseline_duration_without_compounding() {
+        let mut project=ProjectManifest::new("new-transition-speed",12.0,30);
+        project.add_recording_track(TrackKind::Screen,"screen.mp4");
+        project.apply_edit(EditOperation::Split {clip_id:"clip-screen".into(),timeline_ticks:6_000_000}).unwrap();
+        project.apply_edit(EditOperation::SetTrackSpeed {track_id:"track-screen".into(),speed_milli:3000}).unwrap();
+        project.apply_edit(transition_style_edit(&project,"clip-screen","fade").unwrap()).unwrap();
+        let effect=project.tracks[0].clips[0].transition_out.unwrap();
+        assert_eq!(effect.duration_ticks,666_667);
+        assert_eq!(effect.speed_base_duration_ticks,Some(2_000_000));
+        project.apply_edit(EditOperation::SetTrackSpeed {track_id:"track-screen".into(),speed_milli:1000}).unwrap();
+        assert_eq!(project.tracks[0].clips[0].transition_out.unwrap().duration_ticks,2_000_000);
+    }
+
+    #[test]
+    fn restyling_converts_old_holds_without_replacing_saved_effect_duration() {
+        for inserted in [true,false] {
+            let mut project=ProjectManifest::new("saved-transition",6.0,30);
+            project.add_recording_track(TrackKind::Screen,"screen.mp4");
+            project.apply_edit(EditOperation::Split {clip_id:"clip-screen".into(),timeline_ticks:3_000_000}).unwrap();
+            project.apply_edit(EditOperation::SetTransition {clip_id:"clip-screen".into(),transition:Some(kelios_project::ClipTransition {
+                kind:kelios_project::TransitionKind::Fade,duration_ticks:500_000,inserted,speed_base_duration_ticks:Some(500_000),
+            })}).unwrap();
+            let duration=project.duration_ticks;
+            project.apply_edit(transition_style_edit(&project,"clip-screen","blur").unwrap()).unwrap();
+            let effect=project.tracks[0].clips[0].transition_out.unwrap();
+            assert_eq!(effect.duration_ticks,500_000);
+            assert_eq!(effect.speed_base_duration_ticks,Some(500_000));
+            assert!(!effect.inserted);
+            assert_eq!(project.duration_ticks,if inserted {duration-500_000}else{duration});
+        }
     }
 }
 
@@ -165,9 +211,12 @@ fn transition_style_edit(project:&ProjectManifest,selected:&str,key:&str)->Resul
         .find(|cut|cut.from_clip_id==selected).ok_or("Click + between two clips first.")?;
     let transition=if key=="none" {None}else{
         let kind=serde_json::from_value::<kelios_project::TransitionKind>(serde_json::Value::String(key.into())).map_err(|_|"Unknown transition style.".to_string())?;
+        let base=(u64::from(project.timebase.ticks_per_second)*2).max(1);
+        let duration=project.duration_at_track_speed(base).map_err(|error|error.to_string())?;
         let mut effect=track.clips.iter().find(|clip|clip.id==cut.from_clip_id).and_then(|clip|clip.transition_out)
-            .unwrap_or(kelios_project::ClipTransition {kind,duration_ticks:(u64::from(project.timebase.ticks_per_second)/2).max(1),inserted:true,speed_base_duration_ticks:None});
+            .unwrap_or(kelios_project::ClipTransition {kind,duration_ticks:duration,inserted:false,speed_base_duration_ticks:Some(base)});
         effect.kind=kind;
+        effect.inserted=false;
         Some(effect)
     };
     Ok(EditOperation::SetTransitions {scope:kelios_project::TransitionEditScope::Cut {track_id:cut.track_id,from_clip_id:cut.from_clip_id,to_clip_id:cut.to_clip_id},transition})

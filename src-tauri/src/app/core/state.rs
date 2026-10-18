@@ -300,9 +300,11 @@ struct EditorRecordingEntry {
 
 #[derive(Serialize, Clone)]
 struct StatusInfo {
+    starting: bool,
     saving: bool,
     recording: bool,
     paused: bool,
+    smart_zoom_enabled: bool,
     mic_enabled: bool,
     mic_muted: bool,
     mic_level: f32,

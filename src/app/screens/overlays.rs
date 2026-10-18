@@ -120,7 +120,8 @@ pub(super) fn CountdownOverlay() -> Element {
             role: "dialog",
             aria_modal: "true",
             div { class: "countdown-card",
-                strong {
+                div { class: "countdown-number-frame",
+                  strong {
                     id: "countdown-value",
                     class: if shown.1 % 2 == 0 {
                         "countdown-number countdown-tick-even"
@@ -128,6 +129,7 @@ pub(super) fn CountdownOverlay() -> Element {
                         "countdown-number countdown-tick-odd"
                     },
                     "{countdown_value}"
+                  }
                 }
                 button {
                     class: "countdown-skip",

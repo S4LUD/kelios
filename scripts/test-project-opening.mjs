@@ -24,3 +24,21 @@ assert.match(app,/workspace_switcher::EditorOpeningShell/);
 assert.match(app,/if workspace.read\(\).as_str\(\)=="editor-opening"[\s\S]*else if workspace.read\(\).starts_with\("editor"\)/,'Opening shell must not mount EditorWindow effects');
 assert.match(read('src/app/screens/projects_screen.rs'),/if busy\(\) \|\| transition\(\)!=WorkspaceTransition::Idle/);
 console.log('PASS: ready-before-reveal sequencing, bounded preparation, opacity-only entry, interaction guard and duplicate-open guard. Desktop frame pacing remains manual QA.');
+
+const projects=read('src/app/screens/projects_screen.rs');
+const selection=read('src/app/components/project_selection.rs');
+const projectCss=read('assets/project_picker.css');
+assert(projects.includes('class: "projects-workspace-titlebar"'));
+assert(projects.includes('toolbar_only: true'));
+assert(projects.includes('visible: selecting()'),'Checkboxes stay mounted while selection mode animates');
+assert(selection.indexOf('class: "projects-selection-reveal"')<selection.indexOf('if let Some(items) = pending.read().as_ref()'),
+  'Bulk-delete confirmation remains outside the animated toolbar');
+assert.match(projectCss,/\.projects-selection-reveal\s*\{[^}]*grid-template-rows:\s*0fr[^}]*transition:/);
+assert.match(projectCss,/\.projects-selection-reveal\[data-open="true"\]\s*\{[^}]*grid-template-rows:\s*1fr/);
+assert(!projectCss.includes('.projects-workspace-header.has-selection .projects-workspace-actions'),
+  'Selection must not reparent/reorder actions inside a wrapping title row');
+assert(projects.includes('if loading() && !initialized()'),'Refresh must not replace an existing library with a loading placeholder');
+assert(projects.includes('if *recordings.peek() != entries'),'Identical refresh results must preserve the card list');
+assert(projects.indexOf('recordings.set(entries)')<projects.indexOf('sleep_ms(project_refresh_feedback_delay'),
+  'Publish data before waiting for minimum button feedback');
+console.log('PASS: anchored Projects title, persistent sliding selection controls, reduced-motion styles and retained refresh content. Layout pixels remain a separate test.');

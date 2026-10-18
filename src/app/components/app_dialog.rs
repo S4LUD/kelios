@@ -15,11 +15,22 @@ pub(super) fn AppDialog(
     let heading_id = format!("{id}-heading");
     let mut position = use_signal(|| None::<(f64, f64)>);
     let mut drag = use_signal(|| None::<(i32, f64, f64, f64, f64)>);
+    let mut closing=use_signal(||false);
+    let request_close=use_callback(move |():()| {
+        if close_disabled || closing() {return;}
+        if !floating || prefers_reduced_motion() {on_close.call(());return;}
+        closing.set(true);
+        spawn(async move {
+            sleep_ms(bubble_presence::BUBBLE_EXIT_MS).await;
+            on_close.call(());
+        });
+    });
     let drag_id = id.clone();
     let move_id = id.clone();
     let release_id = id.clone();
     rsx! {
-        dialog { id, class: if floating { "app-dialog app-floating-dialog" } else { "app-dialog" },
+        dialog { id, class: if floating { if closing() {"app-dialog app-floating-dialog bubble-closing"} else {"app-dialog app-floating-dialog"} } else { "app-dialog" },
+            inert:closing().then_some(""),
             open: floating,
             tabindex: "-1",
             style: position().map(|(x,y)| format!("left:clamp(12px,{x}px,calc(100vw - min(420px,100vw - 24px) - 12px));top:clamp(12px,{y}px,calc(100dvh - 64px));max-height:calc(100dvh - clamp(12px,{y}px,calc(100dvh - 64px)) - 12px);right:auto;")),
@@ -35,20 +46,23 @@ pub(super) fn AppDialog(
             onpointercancel: move |event| event.stop_propagation(),
             onkeydown: move |event| {
                 event.stop_propagation();
-                if floating && event.key() == Key::Escape && !close_disabled { event.prevent_default(); on_close.call(()); }
+                if floating && event.key() == Key::Escape && !close_disabled { event.prevent_default(); request_close.call(()); }
             },
-            oncancel: move |event| { event.prevent_default(); if !close_disabled { on_close.call(()); } },
+            oncancel: move |event| { event.prevent_default(); request_close.call(()); },
             header { class: "app-dialog-heading",
                 onpointerdown: move |event| {
                     if !floating || event.data().trigger_button() != Some(dioxus::html::input_data::MouseButton::Primary) { return; }
                     let Some(dialog) = web_sys::window().and_then(|w|w.document()).and_then(|d|d.get_element_by_id(&drag_id)) else {return;};
                     let rect = dialog.get_bounding_client_rect();
+                    let (left,top)=dialog.dyn_ref::<web_sys::HtmlElement>()
+                        .map(|element|(f64::from(element.offset_left()),f64::from(element.offset_top())))
+                        .unwrap_or((rect.left(),rect.top()));
                     let point = event.data().client_coordinates();
                     if let Some(header) = dialog.first_element_child().and_then(|e|e.dyn_into::<web_sys::HtmlElement>().ok()) {
                         let _ = header.set_pointer_capture(event.data().pointer_id());
                     }
                     event.prevent_default();
-                    drag.set(Some((event.data().pointer_id(),point.x,point.y,rect.left(),rect.top())));
+                    drag.set(Some((event.data().pointer_id(),point.x,point.y,left,top)));
                 },
                 onpointermove: move |event| {
                     let Some((pointer,x,y,left,top)) = drag() else {return;};
@@ -71,7 +85,7 @@ pub(super) fn AppDialog(
                 onlostpointercapture: move |_| drag.set(None),
                 h2 { id: heading_id, "{title}" }
                 button { class: "license-dialog-close", r#type: "button", aria_label: "Close dialog",
-                    disabled: close_disabled, onclick: move |_| on_close.call(()),
+                    disabled: close_disabled || closing(), onclick: move |_| request_close.call(()),
                     onpointerdown: move |event| event.stop_propagation(),
                     X { size: 18, stroke_width: 2 }
                 }

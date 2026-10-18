@@ -125,10 +125,9 @@ pub(crate) fn use_editor_mutation_queue(
                         }
                         if changes_audio {
                             next_animation_frame().await;
-                            let timeline = editor_preview_media()
-                                .map(|media| editor_media_timeline_seconds(&media))
+                            let timeline = editor_playback_timeline_seconds()
                                 .unwrap_or_else(&*playhead_seconds);
-                            sync_editor_preview_audio(timeline, playing(), true);
+                            refresh_editor_preview_audio_mix(timeline, playing());
                         }
                     }
                 }

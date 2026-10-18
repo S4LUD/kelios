@@ -37,6 +37,8 @@ pub struct CursorSample {
     pub updated_ms: u64,
     pub kind: CursorKind,
     pub primary_down: bool,
+    /// Reserved for caret geometry; unavailable on this backend for now.
+    pub typing_focus: Option<(f32, f32)>,
 }
 impl Default for CursorSample {
     fn default() -> Self {
@@ -47,6 +49,7 @@ impl Default for CursorSample {
             updated_ms: 0,
             kind: CursorKind::Hidden,
             primary_down: false,
+            typing_focus: None,
         }
     }
 }

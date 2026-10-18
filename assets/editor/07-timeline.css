@@ -39,20 +39,25 @@ button.timeline-tool-button:disabled:hover { opacity:1; color:#777b89; backgroun
 .timeline-more-wrap { position: relative; display: flex; flex: 0 0 auto; }
 button.timeline-menu-dismiss { position: fixed; z-index: 80; inset: 0; width: 100%; min-width: 0; height: 100%; min-height: 0; padding: 0; cursor: default; background: transparent; border: 0; border-radius: 0; box-shadow: none; }
 button.timeline-menu-dismiss:hover { background: transparent; filter: none; transform: none; }
+button.clip-speed-menu-dismiss { position:fixed; inset:0; z-index:1201; width:100%; height:100%; min-height:0; padding:0; border:0; border-radius:0; background:transparent; box-shadow:none; cursor:default; }
+button.clip-speed-menu-dismiss:hover { background:transparent; transform:none; filter:none; }
 .timeline-speed-menu { position:absolute; z-index:81; bottom:calc(100% + 8px); left:50%; transform:translateX(-50%); display:flex; width:260px; max-width:calc(100vw - 32px); padding:12px; flex-direction:column; gap:8px; color:var(--text); background:color-mix(in srgb, var(--dropdown-surface) 55%, transparent); border:1px solid var(--dropdown-border); border-radius:16px; box-shadow:var(--dropdown-shadow); backdrop-filter:blur(10px) saturate(110%); -webkit-backdrop-filter:blur(10px) saturate(110%); }
-.clip-speed-menu-dismiss { position:fixed; inset:0; z-index:1201; width:100%; height:100%; min-height:0; padding:0; border:0; background:transparent; box-shadow:none; }
-.clip-speed-menu-dismiss:hover { background:transparent; transform:none; filter:none; }
 .clip-speed-menu { position:fixed; z-index:1202; width:260px; max-width:calc(100vw - 32px); }
 .dropdown-menu.element-context-menu.clip-speed-menu { z-index:1202; width:190px; }
 .dropdown-menu.element-context-menu.clip-speed-menu button[aria-haspopup="true"] > svg:last-child { margin-left:auto; }
 .clip-speed-menu > .timeline-speed-menu { position:static; transform:none; }
+.clip-speed-menu:not(.dropdown-menu) { padding:8px; background:var(--dropdown-surface); border:1px solid var(--dropdown-border); border-radius:12px; box-shadow:var(--dropdown-shadow); }
+.clip-speed-menu > .timeline-speed-menu { width:100%; max-width:none; padding:4px; border:0; background:transparent; box-shadow:none; backdrop-filter:none; }
 .timeline-speed-heading { display:flex; flex-direction:column; align-items:center; gap:2px; }
 .timeline-speed-heading strong { color:var(--accent); font-size:15px; line-height:1.2; font-weight:650; }
 .timeline-speed-heading span { color:var(--text-faint); font-size:12px; }
 .timeline-speed-rail { position:relative; width:100%; height:32px; }
 .timeline-speed-rail input.timeline-speed-slider { display:block; width:100%; height:32px; min-height:32px; padding:0; margin:0; border:0; background:transparent; cursor:pointer; }
-.timeline-speed-slider::-webkit-slider-runnable-track { height:24px; border-radius:999px; background:linear-gradient(to right, var(--accent) 0 var(--settings-slider-fill), color-mix(in srgb, var(--text) 12%, transparent) var(--settings-slider-fill) 100%); }
-.timeline-speed-slider::-webkit-slider-thumb { width:28px; height:28px; margin-top:-2px; border:0; border-radius:50%; background:#fff; box-shadow:0 1px 4px rgba(0,0,0,.16); }
+.timeline-speed-rail .timeline-speed-slider::-webkit-slider-runnable-track { height:24px; border-radius:999px; background:linear-gradient(to right, var(--slider-fill) 0 var(--settings-slider-fill), color-mix(in srgb, var(--text) 12%, transparent) var(--settings-slider-fill) 100%); }
+.timeline-speed-rail .timeline-speed-slider::-webkit-slider-thumb { width:28px; height:28px; margin-top:-2px; border:0; border-radius:50%; background:#fff; box-shadow:0 1px 4px rgba(0,0,0,.16); }
+.timeline-speed-rail .timeline-speed-slider::-moz-range-track { height:24px; border-radius:999px; background:color-mix(in srgb, var(--text) 12%, transparent); }
+.timeline-speed-rail .timeline-speed-slider::-moz-range-progress { height:24px; border-radius:999px; background:var(--slider-fill); }
+.timeline-speed-rail .timeline-speed-slider::-moz-range-thumb { width:28px; height:28px; border:0; border-radius:50%; background:#fff; box-shadow:0 1px 4px rgba(0,0,0,.16); }
 .timeline-speed-dots { position:absolute; inset:0 14px; display:flex; align-items:center; justify-content:space-between; pointer-events:none; }
 .timeline-speed-dots span { width:4px; height:4px; border-radius:50%; background:color-mix(in srgb, var(--text) 30%, transparent); }
 .timeline-speed-dots span.active { opacity:0; }
@@ -215,7 +220,7 @@ button.timeline-add-button:hover .timeline-add-icon { background: rgba(255, 255,
 .timeline-clip-resize-handle.end { right: 0; }
 .timeline-clip-resize-handle.start::after { left: 3px; }
 .timeline-clip-resize-handle.end::after { right: 3px; }
-.timeline-waveform { position: absolute; inset: 3px 5px; width: calc(100% - 10px); height: calc(100% - 6px); opacity: 0.82; pointer-events: none; }
+.timeline-waveform { position: absolute; inset: 3px 0; width: 100%; height: calc(100% - 6px); opacity: 0.82; pointer-events: none; }
 .timeline-waveform path { fill: currentColor; stroke: none; }
 
 /* Recorded stems are compact waveform references, not editable audio clips. */

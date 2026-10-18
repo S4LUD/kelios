@@ -92,7 +92,7 @@ pub(super) fn render_timeline_clip(
     };
     let waveform_path = asset
         .and_then(|asset| asset.waveform.as_ref())
-        .map(|waveform| waveform_svg_path(waveform, clip, ticks_per_second))
+        .map(|waveform| waveform::mapped_waveform_path(waveform,clip,time_map,displayed_start,displayed_duration,ticks_per_second))
         .unwrap_or_default();
     let thumbnail_source = asset_paths
         .iter()
@@ -240,10 +240,7 @@ pub(super) fn render_timeline_clip(
                 if !(resizable_element || layer_audio) || busy() {return;}
                 event.stop_propagation();
                 on_select.call(edit_clip_id.clone());
-                if let Some(mut actions)=try_consume_context::<element_editor::ElementActionContext>() {
-                    actions.menu.set(None);
-                    actions.settings_open.set(true);
-                }
+                element_editor::request_element_settings(edit_clip_id.clone());
             },
             onpointerdown: move |event| {
                 if timeline_selection::arm(&drag_clip_id,&pointer_element_id,&event,kelios_project::SelectionTransform::Move) {return;}

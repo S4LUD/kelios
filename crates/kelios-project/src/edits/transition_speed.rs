@@ -63,6 +63,11 @@ impl ProjectManifest {
             .ok_or(ProjectEditError::ArithmeticOverflow)?;
         let map = |tick| remap_speed_tick(tick, at, end, new, delta);
         for track in &mut self.tracks {
+            // Whole-track speed separately retimes independent content from its
+            // original snapshot. Resizing just the hold must not touch it here.
+            if !transitions::follows_video_transition(track.kind) {
+                continue;
+            }
             for clip in &mut track.clips {
                 let old_end = clip
                     .timeline_start_ticks

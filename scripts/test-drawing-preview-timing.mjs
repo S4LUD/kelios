@@ -49,7 +49,7 @@ const dragRecording=readFileSync(new URL('../crates/kelios-engine/src/recording_
 const dragExport=readExportGraphSources();
 const dragRetime=readFileSync(new URL('../crates/kelios-project/src/editing_overlays.rs',import.meta.url),'utf8');
 assert(dragModel.includes('drag_aware_activity(interactions, settings, duration_ticks)'));
-assert(dragCapture.includes('update_drag_eligibility(&mut primary_eligible'),'do not infer a held gesture merely from a grabbing cursor');
+assert.match(dragCapture,/update_drag_eligibility\(\s*&mut primary_eligible/,'do not infer a held gesture merely from a grabbing cursor');
 assert(dragRecording.includes('drag_buttons.update(cursor.lock().unwrap().primary_down, true)'),'pause must close the drag');
 assert(dragExport.includes('kelios_project::auto_zoom_framing_transitions(points, motion)'),'export must share continuous scale/focus transitions with preview');
 assert(dragRetime.includes('for point in &mut segment.framing'),'retime drag framing into each edited clip run');

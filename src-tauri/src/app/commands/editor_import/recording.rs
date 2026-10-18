@@ -308,9 +308,11 @@ pub(super) fn stage_kelios_recording_import(
                     kelios_project::default_camera_composition(visual.mask, source_aspect)
                 }));
             }
+            let timeline_duration=edited.duration_at_track_speed(duration).map_err(|error|error.to_string())?;
+            let speed_milli=edited.whole_track_speed_milli();
             edited.duration_ticks = edited.duration_ticks.max(
                 start
-                    .checked_add(duration)
+                    .checked_add(timeline_duration)
                     .ok_or("Recording timing is too large.")?,
             );
             edited.tracks.push(kelios_project::ProjectTrack {
@@ -327,9 +329,9 @@ pub(super) fn stage_kelios_recording_import(
                     asset_id,
                     timeline_start_ticks: start,
                     source_start_ticks: 0,
-                    duration_ticks: duration,
-                    source_duration_ticks: None,
-                    speed_milli: 1000,
+                    duration_ticks: timeline_duration,
+                    source_duration_ticks: Some(duration),
+                    speed_milli,
                     visual,
                     audio: kelios_project::AudioAdjustment {
                         muted: !audio,

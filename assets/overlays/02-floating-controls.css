@@ -148,6 +148,9 @@ button.floating-menu-chevron:hover,
 button.floating-menu-chevron.active { color: #27304d; background: rgba(82, 121, 232, .1); transform: none; }
 button.floating-control-button.camera.active svg { color: #5279e8; }
 button.floating-control-button.camera.muted { color: #b23c50; }
+button.floating-control-button.smart-zoom.active { color:#3456c7; background:rgba(82,121,232,.18); }
+button.floating-control-button.smart-zoom:focus-visible { outline:2px solid #3456c7; outline-offset:1px; }
+.floating-control-error { position:absolute; inset:0 8px auto; padding:4px 8px; overflow:hidden; color:#b23c50; background:#fff; border-radius:6px; font-size:11px; text-overflow:ellipsis; white-space:nowrap; }
 
 .floating-recording-menu-shell { width: 100vw; height: auto; }
 .floating-recording-menu { display: flex; width: 100%; height: auto; padding: 7px; flex-direction: column; gap: 5px; color: #27304d; background: linear-gradient(145deg, rgba(239, 245, 255, .98), rgba(250, 245, 249, .98)); border: 0; border-radius: 13px; box-shadow: none; }

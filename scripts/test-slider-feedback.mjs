@@ -29,6 +29,29 @@ assert(readEditorChatSources().includes('oninput:move |v|comparison_time.set(v)'
 assert(source('src/app/components/microphone_sample_player.rs').includes('position.set(value)'));
 assert(readEditorPreviewSources().includes('seek_editor_preview('));
 assert(readEditorCssSources().includes('.settings-slider-readout'));
+const sliderCss=source('assets/styles.css');
+assert.match(sliderCss,/input\[type="range"\]\s*\{[^}]*height: 24px;[^}]*appearance: none;/,'Default sliders keep a usable hit area');
+assert.match(sliderCss,/--slider-color: #5279e8;/,'Slider blue matches the Source/import action buttons');
+assert.match(sliderCss,/--slider-fill: var\(--slider-color\);/,'Default sliders use the shared blue token');
+assert.match(sliderCss,/input\[type="range"\]::-webkit-slider-runnable-track\s*\{ height: 3px;/);
+assert.match(sliderCss,/input\[type="range"\]::-webkit-slider-thumb\s*\{ width: 16px; height: 16px; margin-top: -6.5px;[^}]*background: #fff;/);
+assert(sliderCss.includes('::-moz-range-progress'),'Firefox must share the filled rail');
+const drawerCss=source('assets/editor/08-drawer.css');
+assert.match(drawerCss,/\.editor-adjustment-group \.settings-slider::-webkit-slider-thumb\s*\{ width:10px; height:10px; margin-top:-3.5px; background:#e3e8f3;/,'Enhance keeps its existing thumb');
+assert(drawerCss.includes('height:20px; min-height:20px;'),'Enhance retains its compact layout');
+assert(drawerCss.includes('background:linear-gradient(to right,var(--slider-fill) 0 var(--settings-slider-fill),#424650 var(--settings-slider-fill) 100%);'),'Enhance uses the shared blue fill while preserving its unfilled rail');
+for(const file of ['assets/editor/09-creator.css','assets/recorder/07-settings-utilities.css']) {
+    assert(!source(file).includes('::-webkit-slider-thumb'),'Sample players must not override the shared thumb');
+}
+const speedCss=source('assets/editor/07-timeline.css');
+assert.match(speedCss,/\.timeline-speed-rail \.timeline-speed-slider::-webkit-slider-runnable-track\s*\{ height:24px;/,'Track speed retains its original thick rail with specificity above the default range style');
+assert.match(speedCss,/\.timeline-speed-rail \.timeline-speed-slider::-webkit-slider-thumb\s*\{ width:28px; height:28px; margin-top:-2px;/,'Track speed retains its original large thumb');
+assert(speedCss.includes('inset:0 14px;'),'Speed markers align with the original thumb radius');
+assert.match(speedCss,/\.timeline-speed-rail \.timeline-speed-slider::-webkit-slider-runnable-track[^}]*var\(--slider-fill\)/,'Track speed shares the blue fill without changing its distinct geometry');
+for(const file of ['src/app/components/microphone_sample_player.rs','src/app/features/editor/preview/fullscreen.rs']) {
+    assert(source(file).includes('--settings-slider-fill:'),'Raw media scrubbers must update the shared filled rail');
+}
+assert(source('src/app/features/editor/editor_playback.rs').includes('set_property("--settings-slider-fill"'),'Playback clock must advance the fullscreen filled rail without reactive rerenders');
 const wheel=source('src/app/components/color_wheel.rs');
 assert(wheel.includes('onpointercancel:'));
 assert(wheel.includes('onlostpointercapture:'));

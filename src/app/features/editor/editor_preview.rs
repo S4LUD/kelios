@@ -137,12 +137,13 @@ pub(super) fn EditorPreview(
     let has_filters = !video_adjustments.neutral() || !project.clip_video_adjustments.is_empty();
     let has_ambient =
         project.output_canvas.ambient.mode != kelios_project::CanvasBackgroundMode::Color;
+    let needs_web_preview=has_ambient || project.output_canvas.framing.fit==kelios_project::CanvasFit::Fill;
     use_native_preview(
         session,
         read_only,
         has_transitions,
         has_filters,
-        has_ambient,
+        needs_web_preview,
     );
     let playhead_seconds = playhead_seconds;
     let preview_fullscreen = use_signal(|| false);
@@ -356,6 +357,13 @@ pub(super) fn EditorPreview(
     };
     let canvas_color = format!("#{:06X}", project.output_canvas.background_rgb);
     let canvas_padding = project.output_canvas.padding_percent;
+    let framing=project.output_canvas.framing;
+    use_effect(use_reactive!(|(framing)| {
+        let _=framing;
+        position_editor_camera_overlay();
+    }));
+    let pattern_source = project.canvas_pattern.as_ref().and_then(|pattern|
+        asset_paths.iter().find(|path|path.asset_id==pattern.asset_id).map(|path|editor_asset_source(&path.path)));
 
     rsx! {
         section {
@@ -385,8 +393,18 @@ pub(super) fn EditorPreview(
                     "data-canvas-aspect": "{canvas_aspect}",
                     "data-source-aspect": "{stable_source_aspect}",
                     "data-canvas-padding": "{canvas_padding}",
-                    "data-canvas-ambient":if has_ambient {"video"}else{"color"},
+                    "data-canvas-fit":if framing.fit==kelios_project::CanvasFit::Fill {"fill"}else{"fit"},
+                    "data-canvas-position-x":"{framing.x_percent}",
+                    "data-canvas-position-y":"{framing.y_percent}",
+                    "data-canvas-ambient":if needs_web_preview {"video"}else{"color"},
+                    "data-canvas-background":if has_ambient {"video"}else{"color"},
                     canvas_background::AmbientPreview {settings:project.output_canvas.ambient,error}
+                    canvas_follow::FollowPreview {project:project.clone(),owner:preview_owner.clone()}
+                    canvas_background::PatternPreview {settings:project.canvas_pattern.clone(),source:pattern_source,
+                        color:project.output_canvas.background_rgb,
+                        enabled:project.output_canvas.ambient.mode==kelios_project::CanvasBackgroundMode::ImagePattern,error}
+                    div {id:"editor-preview-viewport",class:"editor-preview-viewport",
+                    "data-canvas-ambient":if needs_web_preview {"video"}else{"color"},
                     div {
                         id: "editor-preview-content",
                         class: if preview_filter_active {"editor-preview-content editor-filter-preview-requested"}else{"editor-preview-content"},
@@ -505,12 +523,6 @@ pub(super) fn EditorPreview(
                         aria_hidden: "true"
                     }
                 }
-                if !project.has_timeline_content() {
-                    div {class:"editor-preview-empty-prompt",role:"status",
-                        p {"Your timeline is empty"}
-                        span {"Add media or audio to get started. You can also Undo the deletion."}
-                    }
-                }
                 canvas {
                     id: "editor-preview-freeze-frame",
                     class: "editor-preview-freeze-frame",
@@ -520,9 +532,16 @@ pub(super) fn EditorPreview(
                     aria_hidden: "true"
                 }
                     }
+                    }
                 if !license.access().high_export && project.has_timeline_content() {
                     div {class:"editor-export-watermark",aria_hidden:"true",
                         dangerous_inner_html:kelios_project::EXPORT_WATERMARK_SVG
+                    }
+                }
+                if !project.has_timeline_content() {
+                    div {class:"editor-preview-empty-prompt",role:"status",
+                        p {"Your timeline is empty"}
+                        span {"Add media or audio to get started. You can also Undo the deletion."}
                     }
                 }
                 if !preview_fullscreen() {

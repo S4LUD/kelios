@@ -6,6 +6,10 @@ mod drag_activity;
 mod interactions;
 #[path = "auto_zoom/motion.rs"]
 mod motion;
+#[path = "auto_zoom/caret_focus.rs"]
+mod caret_focus;
+#[path = "auto_zoom/recording_gates.rs"]
+mod recording_gates;
 
 use drag_activity::{
     append_framing_point, drag_aware_activity, focus_distance, stable_focus_radius,
@@ -20,7 +24,7 @@ pub use motion::{
 };
 use motion::{interpolated_focus, motion_easing, normalized_progress};
 
-pub const AUTO_ZOOM_ALGORITHM_VERSION: u32 = 5;
+pub const AUTO_ZOOM_ALGORITHM_VERSION: u32 = 7;
 const MAX_FOCUS_POINTS_PER_SEGMENT: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,6 +142,9 @@ impl AutoZoomPlan {
         duration_ticks: u64,
         speed_milli: u16,
     ) -> Option<Self> {
+        if interactions.iter().any(|event| event.kind.smart_zoom_state().is_some()) {
+            return recording_gates::generate(settings, interactions, duration_ticks, speed_milli);
+        }
         if !settings.enabled || duration_ticks == 0 {
             return None;
         }
@@ -175,6 +182,19 @@ impl AutoZoomPlan {
                     activity_delay
                 })
                 .min(duration_ticks);
+            let caret_activity = trigger.kind == InteractionKind::CaretActivity;
+            let (focus_x, focus_y) = if caret_activity {
+                let previous = segments.last().filter(|segment| {
+                    focus_at <= segment.end_ticks.saturating_add(merge_gap)
+                });
+                caret_focus::caret_focus(
+                    (trigger.x, trigger.y),
+                    previous.and_then(|segment| segment.focus.last()).map(|point| (point.x, point.y)),
+                    previous.map_or(settings.intensity.scale_milli(), |segment| segment.scale_milli),
+                )
+            } else {
+                (trigger.x, trigger.y)
+            };
             if let Some(previous) = segments.last_mut()
                 && (focus_at <= previous.end_ticks.saturating_add(merge_gap)
                     || (drag_frame.is_some()
@@ -197,8 +217,8 @@ impl AutoZoomPlan {
                     .min(duration_ticks);
                 let point = AutoZoomFocusPoint {
                     at_ticks: focus_at.min(previous.hold_until_ticks),
-                    x: drag_frame.map_or(trigger.x, |frame| frame.x),
-                    y: drag_frame.map_or(trigger.y, |frame| frame.y),
+                    x: drag_frame.map_or(focus_x, |frame| frame.x),
+                    y: drag_frame.map_or(focus_y, |frame| frame.y),
                 };
                 if drag_frame.is_some() && previous.framing.is_empty() {
                     previous.framing = previous
@@ -227,6 +247,7 @@ impl AutoZoomPlan {
                     // chasing every small click or typing-position change.
                     .is_none_or(|last| {
                         drag_frame.is_some()
+                            || (caret_activity && (last.x != point.x || last.y != point.y))
                             || focus_distance(*last, point)
                                 >= stable_focus_radius(previous.scale_milli)
                     })
@@ -265,8 +286,8 @@ impl AutoZoomPlan {
                     .then(|| clock(settings.motion.focus_glide_ticks())),
                 focus: vec![AutoZoomFocusPoint {
                     at_ticks: start_ticks,
-                    x: drag_frame.map_or(trigger.x, |frame| frame.x),
-                    y: drag_frame.map_or(trigger.y, |frame| frame.y),
+                    x: drag_frame.map_or(focus_x, |frame| frame.x),
+                    y: drag_frame.map_or(focus_y, |frame| frame.y),
                 }],
                 framing: drag_frame
                     .into_iter()
@@ -681,7 +702,7 @@ mod tests {
         );
         project.pointer_overlay = true;
         project.baked_cursor = false;
-        for version in [2, 3, 4] {
+        for version in [2, 3, 4, 5, 6] {
             project.auto_zoom.as_mut().unwrap().algorithm_version = version;
             let encoded = serde_json::to_vec(&project).unwrap();
             let migrated = decode_manifest(&encoded, "unused").unwrap();

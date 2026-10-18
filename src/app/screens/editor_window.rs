@@ -205,8 +205,10 @@ pub(super) fn EditorWindow(
     let mut element_settings_open = use_signal(|| false);
     let element_text_busy = use_signal(|| false);
     let element_menu = use_signal(|| None::<(String, f64, f64)>);
+    let element_settings_clip=use_signal(String::new);
     use_context_provider(move || element_editor::ElementActionContext {
         menu:element_menu,
+        settings_clip:element_settings_clip,
         settings_open:element_settings_open, text_busy:element_text_busy,
     });
     let mut export_launch = use_signal(|| false);
@@ -221,6 +223,7 @@ pub(super) fn EditorWindow(
     let video_adjustment_draft = use_signal(|| None::<kelios_project::VideoAdjustments>);
     let mut scoped_adjustment_draft=use_signal(||None::<editor_video_adjustments::ScopedAdjustmentDraft>);
     use_context_provider(||editor_video_adjustments::ScopedAdjustmentPreview {draft:scoped_adjustment_draft});
+    let clip_enhance_target=editor_video_adjustments::use_clip_enhance(session);
     use_context_provider(||editor_playback::EditorPlaybackFeedback {error});
     let mut ai_panel_open = use_signal(|| false);
     let mut timeline_expanded=use_signal(||false);
@@ -412,8 +415,8 @@ pub(super) fn EditorWindow(
                                 on_clear_selection: move |_| {if ai_comparison.read().is_none(){selected_clip.set(String::new());}},
                                 on_select_clip: move |clip_id| selected_clip.set(clip_id),
                                 on_edit_element: move |clip_id: String| {
-                                    selected_clip.set(clip_id);
-                                    element_settings_open.set(true);
+                                    selected_clip.set(clip_id.clone());
+                                    element_editor::request_element_settings(clip_id);
                                 },
                                 on_edit: move |operation| submit_editor_edit(
                                     operation,
@@ -466,6 +469,7 @@ pub(super) fn EditorWindow(
                         }
                     }
                 }
+                editor_video_adjustments::ClipEnhanceHost {target:clip_enhance_target,session,busy:edit_busy,error,can_undo,can_redo}
                 if session.read().is_some() {
                     EditorExportControl {key:"{active_output_path}",project_path:active_output_path.clone(),has_content:session.read().as_ref().is_some_and(|active|active.project.has_timeline_content()),launch:export_launch}
                 }

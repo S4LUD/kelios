@@ -2,6 +2,9 @@ use super::*;
 
 impl ProjectManifest {
     pub fn validate(&self) -> Result<(), ProjectValidationError> {
+        if self.timeline_speed_milli.is_some_and(|speed|!matches!(speed,250|500|1000|2000|3000)) {
+            return Err(ProjectValidationError::InvalidTrackSpeed);
+        }
         if !(MIN_CURSOR_SIZE_PERCENT..=MAX_CURSOR_SIZE_PERCENT).contains(&self.cursor_size_percent) {
             return Err(ProjectValidationError::InvalidCursorSize);
         }
@@ -20,6 +23,7 @@ impl ProjectManifest {
             return Err(ProjectValidationError::InvalidFrameRate);
         }
         self.validate_editing_overlays()?;
+        self.validate_canvas_follow()?;
         if !self.video_adjustments.valid() {
             return Err(ProjectValidationError::InvalidVideoAdjustments);
         }
@@ -32,6 +36,16 @@ impl ProjectManifest {
             || self.output_canvas.padding_percent > 20
             || self.output_canvas.ambient.blur_percent > 100
             || self.output_canvas.ambient.dim_percent > 100
+            || self.output_canvas.framing.x_percent > 100
+            || self.output_canvas.framing.y_percent > 100
+        {
+            return Err(ProjectValidationError::InvalidOutputCanvas);
+        }
+        if (self.output_canvas.ambient.mode == CanvasBackgroundMode::ImagePattern && self.canvas_pattern.is_none())
+            || self.canvas_pattern.as_ref().is_some_and(|pattern| {
+                !(5..=30).contains(&pattern.size_percent) || pattern.spacing_percent > 100
+                    || !self.assets.iter().any(|asset| asset.id == pattern.asset_id && asset.kind == AssetKind::Image)
+            })
         {
             return Err(ProjectValidationError::InvalidOutputCanvas);
         }
@@ -341,6 +355,7 @@ impl ProjectManifest {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjectValidationError {
+    InvalidTrackSpeed,
     InvalidCursorSize,
     UnsupportedSchemaVersion(u32),
     EmptyProjectId,
@@ -374,6 +389,7 @@ pub enum ProjectValidationError {
 impl std::fmt::Display for ProjectValidationError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::InvalidTrackSpeed=>formatter.write_str("whole-track speed is outside supported values"),
             Self::InvalidCursorSize => formatter.write_str("cursor size must be between 50 and 200 percent"),
             Self::UnsupportedSchemaVersion(version) => {
                 write!(formatter, "unsupported project schema version {version}")

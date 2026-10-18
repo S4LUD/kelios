@@ -1,6 +1,62 @@
 use super::*;
 
+/// Video holds ripple only the main footage and capture-linked lanes. Imported
+/// media, audio, text/shapes, and other independent layers keep their own clock.
+pub(super) fn follows_video_transition(kind: TrackKind) -> bool {
+    matches!(
+        kind,
+        TrackKind::Screen
+            | TrackKind::Camera
+            | TrackKind::Microphone
+            | TrackKind::SystemAudio
+            | TrackKind::Annotations
+    )
+}
+
 impl ProjectManifest {
+    /// Schema-23 migration. Only explicitly marked inserted intervals are
+    /// closed, never ordinary gaps. Independent layers and source assets stay
+    /// untouched. Decode operates on a candidate, never writes the input file.
+    pub(crate) fn upgrade_held_transitions(&mut self) -> Result<(), ProjectEditError> {
+        let mut effects = self
+            .tracks
+            .iter()
+            .filter(|track| track.kind == TrackKind::Screen)
+            .flat_map(|track| &track.clips)
+            .filter_map(|clip| {
+                clip.transition_out
+                    .filter(|effect| effect.inserted)
+                    .map(|effect| (clip.timeline_start_ticks, clip.id.clone(), effect))
+            })
+            .collect::<Vec<_>>();
+        effects.sort_by_key(|(start, _, _)| std::cmp::Reverse(*start));
+        if effects.is_empty() { return Ok(()); }
+        for (_, id, mut effect) in effects {
+            let (track, _) = self.clip_position(&id)?;
+            let cut = self
+                .video_transition_cuts(&self.tracks[track].id)?
+                .into_iter()
+                .find(|cut| cut.from_clip_id == id)
+                .ok_or(ProjectEditError::TransitionNotSupported)?;
+            effect.inserted = false;
+            let transition = self
+                .bounded_transition_duration(effect.duration_ticks, cut.maximum_duration_ticks)
+                .map(|duration| {
+                    effect.duration_ticks = duration;
+                    effect
+                });
+            // Decode already owns an unpublished candidate. Avoid cloning every
+            // waveform/asset once per cut in a large legacy project.
+            self.set_clip_transition(&id, transition)?;
+        }
+        let retained_end=self.duration_ticks;
+        self.normalize_clip_effects();
+        self.refresh_edited_duration()?;
+        self.duration_ticks=self.duration_ticks.max(retained_end);
+        self.validate().map_err(ProjectEditError::InvalidResult)?;
+        Ok(())
+    }
+
     pub(super) fn set_clip_transition(
         &mut self,
         id: &str,
@@ -39,7 +95,7 @@ impl ProjectManifest {
         if old != new {
             self.tracks[track].clips[index].transition_out = None;
             if old > 0 {
-                self.delete_timeline_range(
+                self.delete_transition_interval(
                     at,
                     at.checked_add(old)
                         .ok_or(ProjectEditError::ArithmeticOverflow)?,
@@ -54,8 +110,7 @@ impl ProjectManifest {
         Ok(())
     }
 
-    /// Pause every placed media lane at the edit point without stretching audio
-    /// or reading source frames outside the user's retained ranges.
+    /// Hold capture-linked lanes without splitting or moving independent layers.
     fn insert_transition_interval(
         &mut self,
         at: u64,
@@ -64,6 +119,7 @@ impl ProjectManifest {
         let crossing = self
             .tracks
             .iter()
+            .filter(|track| follows_video_transition(track.kind))
             .flat_map(|track| &track.clips)
             .filter(|clip| {
                 clip.timeline_start_ticks < at
@@ -89,6 +145,9 @@ impl ProjectManifest {
             }
         }
         for track in &mut self.tracks {
+            if !follows_video_transition(track.kind) {
+                continue;
+            }
             for clip in &mut track.clips {
                 if clip.timeline_start_ticks >= at {
                     clip.timeline_start_ticks = clip

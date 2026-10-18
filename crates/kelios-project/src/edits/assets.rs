@@ -140,16 +140,15 @@ impl ProjectManifest {
                 {
                     return Err(ProjectEditError::EditOutsideBounds);
                 }
+                let speed_milli=self.whole_track_speed_milli();
+                let source_duration=if as_element {asset.duration_ticks.min(3*u64::from(self.timebase.ticks_per_second)).max(1)}else{asset.duration_ticks};
+                let adjusted_duration=self.duration_at_track_speed(source_duration)?;
                 let duration_ticks = if imported_audio {
-                    asset.duration_ticks
+                    adjusted_duration
                 } else if as_element {
-                    asset
-                        .duration_ticks
-                        .min(available_ticks)
-                        .min(3 * u64::from(self.timebase.ticks_per_second))
-                        .max(1)
+                    adjusted_duration.min(available_ticks).max(1)
                 } else {
-                    asset.duration_ticks.min(available_ticks).max(1)
+                    adjusted_duration.min(available_ticks).max(1)
                 };
                 let end = timeline_start_ticks
                     .checked_add(duration_ticks)
@@ -189,8 +188,8 @@ impl ProjectManifest {
                     timeline_start_ticks,
                     source_start_ticks: 0,
                     duration_ticks,
-                    source_duration_ticks: None,
-                    speed_milli: 1_000,
+                    source_duration_ticks: Some(if imported_audio {source_duration}else{u64::try_from((u128::from(duration_ticks)*u128::from(speed_milli)+500)/1000).map_err(|_|ProjectEditError::ArithmeticOverflow)?.min(source_duration).max(1)}),
+                    speed_milli,
                     visual,
                     audio: AudioAdjustment::default(),
                     transition_out: None,
@@ -226,7 +225,8 @@ impl ProjectManifest {
                     })
                     .max()
                     .unwrap_or(0);
-                let duration_ticks = asset.duration_ticks;
+                let speed_milli=self.whole_track_speed_milli();
+                let duration_ticks = self.duration_at_track_speed(asset.duration_ticks)?;
                 self.duration_ticks = self.duration_ticks.max(
                     timeline_start_ticks
                         .checked_add(duration_ticks)
@@ -239,8 +239,8 @@ impl ProjectManifest {
                     timeline_start_ticks,
                     source_start_ticks: 0,
                     duration_ticks,
-                    source_duration_ticks: None,
-                    speed_milli: 1_000,
+                    source_duration_ticks: Some(asset.duration_ticks),
+                    speed_milli,
                     visual: VisualAdjustment::default(),
                     audio: AudioAdjustment::default(),
                     transition_out: None,
