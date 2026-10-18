@@ -5,7 +5,7 @@ function createTransitionRenderer() {
   const surface=document.createElement('canvas');
   const gl=surface.getContext('webgl2',{alpha:false,antialias:false,preserveDrawingBuffer:true});
   if(!gl)throw new Error('WebGL 2 is required for transition previews.');
-  const keys=['fade','dip_to_black','white_flash','blur','gauss','slide_left','move_right','move_up','move_down','erase','swipe_left','swipe_right','swipe_up','swipe_down','zoom_in','zoom_out','swirl_in','swirl_out'];
+  const keys=['fade','dip_to_black','white_flash','blur','gauss','slide_left','move_right','move_up','move_down','swipe_left','swipe_right','swipe_up','swipe_down','zoom_in','zoom_out','swirl_in','swirl_out'];
   const shaders=[],textures=[];let program,disposed=false;
   const dispose=()=>{if(disposed)return;disposed=true;for(const t of textures)gl.deleteTexture(t);if(program)gl.deleteProgram(program);for(const s of shaders)gl.deleteShader(s);gl.getExtension('WEBGL_lose_context')?.loseContext();};
   try {
@@ -53,12 +53,11 @@ function createTransitionRenderer() {
       else if(kind==6)result=point.x<size.x*q?readPixel(secondImage,point+vec2(size.x*p,0)):readPixel(firstImage,point-vec2(size.x*q,0));
       else if(kind==7)result=point.y<size.y*p?readPixel(firstImage,point+vec2(0,size.y*q)):readPixel(secondImage,point-vec2(0,size.y*p));
       else if(kind==8)result=point.y<size.y*q?readPixel(secondImage,point+vec2(0,size.y*p)):readPixel(firstImage,point-vec2(0,size.y*q));
-      else if(kind==9)result=abs(point.x/size.x-0.5)<=q*0.5?b:a;
-      else if(kind==10)result=point.x>=size.x*p?b:a;
-      else if(kind==11)result=point.x<size.x*q?b:a;
-      else if(kind==12)result=point.y>=size.y*p?b:a;
-      else if(kind==13)result=point.y<size.y*q?b:a;
-      else {bool inward=kind==14||kind==16,swirl=kind>=16;result=mix(readPixel(firstImage,transformed(point,false,inward,swirl)),readPixel(secondImage,transformed(point,true,inward,swirl)),q);}
+      else if(kind==9)result=point.x>=size.x*p?b:a;
+      else if(kind==10)result=point.x<size.x*q?b:a;
+      else if(kind==11)result=point.y>=size.y*p?b:a;
+      else if(kind==12)result=point.y<size.y*q?b:a;
+      else {bool inward=kind==13||kind==15,swirl=kind>=15;result=mix(readPixel(firstImage,transformed(point,false,inward,swirl)),readPixel(secondImage,transformed(point,true,inward,swirl)),q);}
       color=vec4(result,1);
     }`);
     program=gl.createProgram();gl.attachShader(program,vertex);gl.attachShader(program,fragment);gl.linkProgram(program);

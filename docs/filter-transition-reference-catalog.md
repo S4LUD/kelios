@@ -37,7 +37,7 @@ the neutral/reset transform. Preserve an unambiguous no-filter reset separately.
 Existing Kelios presets with matching names must not silently stand in for
 reference-matched transforms without comparison.
 
-## Transitions — 18 user-specified names
+## Transitions — 17 supported styles
 
 1. Overlap
 2. Black Flash
@@ -48,19 +48,22 @@ reference-matched transforms without comparison.
 7. Move Right
 8. Move Up
 9. Move Down
-10. Erase
-11. Swipe Left
-12. Swipe Right
-13. Swipe Up
-14. Swipe Down
-15. Zoom In
-16. Zoom Out
-17. Swirl In
-18. Swirl Out
+10. Swipe Left
+11. Swipe Right
+12. Swipe Up
+13. Swipe Down
+14. Zoom In
+15. Zoom Out
+16. Swirl In
+17. Swirl Out
 
-These are not verified Xiaomi transition algorithms. Kelios uses a horizontal
-nine-tap blur for Blur, a 25-tap Gaussian-weighted kernel for Gauss, and a
-center-out horizontal reveal for Erase. Move pushes both clips; Swipe reveals
+Erase was removed at the user's request. Saved `erase` effects load as Overlap,
+preserving their duration and timeline interval, and serialize as `fade` afterward.
+Erase is not available in the style picker or either renderer.
+
+These are not verified Xiaomi transition algorithms. Kelios uses centered
+25-tap box diffusion for Blur and Gaussian-weighted diffusion for Gauss.
+Move pushes both clips; Swipe reveals
 the stationary incoming clip over the stationary outgoing clip. Zoom blends
 center-scaled clips; Swirl adds a radius-weighted twist to those zooms.
 Black/White Flash pass through their respective solid color at the cut.

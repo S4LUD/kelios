@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "preview/transition_framing.rs"]
+mod transition_framing;
+
 #[derive(Clone,Copy)]
 pub(super) struct TransitionActions {pub open:EventHandler<String>}
 
@@ -13,9 +16,7 @@ mod panel_tests {
         let error=use_signal(String::new);
         let can_undo=use_signal(||false);
         let can_redo=use_signal(||false);
-        let playing=use_signal(||false);
-        let playhead_seconds=use_signal(||0.0);
-        rsx! {TransitionPanel {session,selected_clip,busy,error,can_undo,can_redo,playing,playhead_seconds}}
+        rsx! {TransitionPanel {session,selected_clip,busy,error,can_undo,can_redo}}
     }
     #[test]
     fn empty_panel_keeps_all_styles_browsable_without_dead_placement_controls() {
@@ -30,21 +31,49 @@ mod panel_tests {
         let mut base=ProjectManifest::new("transition-click",12.0,30);
         base.add_recording_track(TrackKind::Screen,"screen.mp4");
         base.apply_edit(EditOperation::Split {clip_id:"clip-screen".into(),timeline_ticks:6_000_000}).unwrap();
-        let cut=base.video_transition_cuts("track-screen").unwrap().remove(0);
-        let scope=kelios_project::TransitionEditScope::Cut {track_id:cut.track_id,from_clip_id:cut.from_clip_id,to_clip_id:cut.to_clip_id};
         for kind in kelios_project::TransitionKind::ALL {
             let mut project=base.clone();
-            project.apply_edit(transition_edit(scope.clone(),kind.key(),"1000",1_000_000).unwrap()).unwrap();
+            project.apply_edit(transition_style_edit(&project,"clip-screen",kind.key()).unwrap()).unwrap();
             assert_eq!(project.tracks[0].clips[0].transition_out.unwrap().kind,kind);
-            assert_eq!(project.tracks[0].clips[0].transition_out.unwrap().duration_ticks,1_000_000);
-            assert_eq!(project.duration_ticks,base.duration_ticks+1_000_000);
+            assert_eq!(project.tracks[0].clips[0].transition_out.unwrap().duration_ticks,500_000);
+            assert_eq!(project.duration_ticks,base.duration_ticks+500_000);
             assert_eq!(project.assets,base.assets);
-            project.apply_edit(transition_edit(scope.clone(),"none","",1_000_000).unwrap()).unwrap();
+            project.apply_edit(transition_style_edit(&project,"clip-screen","none").unwrap()).unwrap();
             assert!(project.tracks[0].clips[0].transition_out.is_none());
         }
-        for duration in ["","49","10001","-300","abc"] {assert!(transition_edit(scope.clone(),"fade",duration,1_000_000).is_err());}
-        assert!(transition_edit(scope.clone(),"unknown","300",1_000_000).is_err());
-        assert!(transition_edit(scope,"fade","300",0).is_err());
+        assert!(transition_style_edit(&base,"clip-screen","unknown").is_err());
+        for id in ["","missing",base.tracks[0].clips[1].id.as_str()] {assert!(transition_style_edit(&base,id,"fade").is_err());}
+    }
+
+    #[test]
+    fn style_changes_only_the_chosen_cut_and_retains_speed_scaled_duration() {
+        let mut project=ProjectManifest::new("cut-selection",6.0,30);
+        project.add_recording_track(TrackKind::Screen,"source.mp4");
+        for at in [4_000_000,2_000_000] {project.apply_edit(EditOperation::Split {clip_id:"clip-screen".into(),timeline_ticks:at}).unwrap();}
+        let selected=project.tracks[0].clips[1].id.clone();
+        project.apply_edit(transition_style_edit(&project,&selected,"fade").unwrap()).unwrap();
+        project.apply_edit(EditOperation::SetTrackSpeed {track_id:"track-screen".into(),speed_milli:2000}).unwrap();
+        let before=project.clone();
+        project.apply_edit(transition_style_edit(&project,&selected,"swipe_left").unwrap()).unwrap();
+        let effect=project.tracks[0].clips[1].transition_out.unwrap();
+        assert_eq!(effect.duration_ticks,266_667); // 0.25s rounds to 8 frames at 30fps.
+        assert_eq!(effect.speed_base_duration_ticks,Some(500_000));
+        assert_eq!(project.duration_ticks,before.duration_ticks);
+        assert!(project.tracks[0].clips[0].transition_out.is_none());
+    }
+
+    #[test]
+    fn different_adjacent_video_sources_need_no_placement_settings() {
+        let mut project=ProjectManifest::new("different-sources",2.0,30);
+        project.add_recording_track(TrackKind::Screen,"first.mp4");
+        let mut incoming=project.assets[0].clone();
+        incoming.id="second-video".into();incoming.relative_path="second.mp4".into();
+        project.assets.push(incoming);
+        project.apply_edit(EditOperation::AppendAssetToVideoTrack {asset_id:"second-video".into()}).unwrap();
+        project.apply_edit(transition_style_edit(&project,"clip-screen","fade").unwrap()).unwrap();
+        assert_eq!(project.tracks[0].clips[0].transition_out.unwrap().duration_ticks,500_000);
+        assert_eq!(project.duration_ticks,4_500_000);
+        assert_ne!(project.tracks[0].clips[0].asset_id,project.tracks[0].clips[1].asset_id);
     }
 }
 
@@ -52,6 +81,7 @@ mod panel_tests {
 pub(super) fn TransitionPreview(project:ProjectManifest,asset_paths:Vec<EditorAssetPath>,error:Signal<String>)->Element {
     let fps=f64::from(project.frame_rate.numerator)/f64::from(project.frame_rate.denominator);
     let timebase=f64::from(project.timebase.ticks_per_second);
+    let zoom_plan=project.timeline_auto_zoom();
     let clips=project.tracks.iter().find(|track|track.kind==TrackKind::Screen).map(|track|track.clips.as_slice()).unwrap_or_default();
     let cuts=clips.windows(2).filter_map(|pair|{
         let transition=pair[0].transition_out?;
@@ -62,10 +92,12 @@ pub(super) fn TransitionPreview(project:ProjectManifest,asset_paths:Vec<EditorAs
             "at":if transition.inserted {(pair[0].timeline_start_ticks+pair[0].duration_ticks) as f64/timebase} else {pair[1].timeline_start_ticks as f64/timebase},"before":if transition.inserted {0.0} else {(frames/2.0).floor()/fps},"after":if transition.inserted {frames/fps} else {(frames-(frames/2.0).floor())/fps},
             "from":{"id":pair[0].id,"src":editor_asset_source(&from.path),"start":pair[0].timeline_start_ticks as f64/timebase,
                 "duration":pair[0].duration_ticks as f64/timebase,"source_start":pair[0].source_start_ticks as f64/timebase,
-                "source_duration":pair[0].source_duration_ticks() as f64/timebase,"visual":pair[0].visual},
+                "source_duration":pair[0].source_duration_ticks() as f64/timebase,"visual":pair[0].visual,
+                "zoom":transition_framing::endpoint_zoom(&project,zoom_plan.as_ref(),&pair[0],false)},
             "to":{"id":pair[1].id,"src":editor_asset_source(&to.path),"start":pair[1].timeline_start_ticks as f64/timebase,
                 "duration":pair[1].duration_ticks as f64/timebase,"source_start":pair[1].source_start_ticks as f64/timebase,
-                "source_duration":pair[1].source_duration_ticks() as f64/timebase,"visual":pair[1].visual}}))
+                "source_duration":pair[1].source_duration_ticks() as f64/timebase,"visual":pair[1].visual,
+                "zoom":transition_framing::endpoint_zoom(&project,zoom_plan.as_ref(),&pair[1],true)}}))
     }).collect::<Vec<_>>();
     let config=serde_json::json!({"cuts":cuts,"fps":fps});
     let mut evaluator=use_signal(||None::<document::Eval>);
@@ -85,73 +117,31 @@ pub(super) fn TransitionPreview(project:ProjectManifest,asset_paths:Vec<EditorAs
 }
 
 #[component]
-pub(super) fn TransitionPanel(session:Signal<Option<EditorSessionInfo>>,selected_clip:Signal<String>,busy:Signal<bool>,error:Signal<String>,can_undo:Signal<bool>,can_redo:Signal<bool>,mut playing:Signal<bool>,mut playhead_seconds:Signal<f64>)->Element {
+pub(super) fn TransitionPanel(session:Signal<Option<EditorSessionInfo>>,selected_clip:Signal<String>,busy:Signal<bool>,error:Signal<String>,can_undo:Signal<bool>,can_redo:Signal<bool>)->Element {
     let mut gallery_eval=use_signal(||None::<document::Eval>);
     use_effect(move ||{if gallery_eval.peek().is_none(){gallery_eval.set(Some(document::eval(&format!("{}\n{}",include_str!("../../../../assets/transition-effects.js"),include_str!("../../../../assets/transition-gallery.js")))));}});
     use_drop(move ||{if let Some(current)=*gallery_eval.peek(){let _=current.send(serde_json::json!({"stop":true}));}});
     let mut category=use_signal(||"all".to_string());
-    let mode=use_signal(||"cut".to_string());
-    let mut kind=use_signal(||"none".to_string());
-    let mut duration=use_signal(||"1000".to_string());
-    let mut duration_edited=use_signal(||false);
-    let mut chosen_cut=use_signal(move ||selected_clip.peek().clone());
-    let mut previous_selection=use_signal(move ||selected_clip.peek().clone());
-    use_effect(move ||{let selected=selected_clip();if *previous_selection.peek()!=selected{chosen_cut.set(selected.clone());previous_selection.set(selected);}});
     let active=session.read();
     let track=active.as_ref().and_then(|active|active.project.tracks.iter().find(|track|track.kind==TrackKind::Screen));
     let cuts=track.and_then(|track|active.as_ref()?.project.video_transition_cuts(&track.id).ok()).unwrap_or_default();
-    let cut_id=cuts.iter().find(|cut|cut.from_clip_id==chosen_cut()).or_else(||cuts.iter().find(|cut|cut.from_clip_id==selected_clip())).or_else(||cuts.first()).map(|cut|cut.from_clip_id.clone()).unwrap_or_default();
-    let resolved_cut=cut_id.clone();
-    use_effect(use_reactive!(|(resolved_cut,)|{if *chosen_cut.peek()!=resolved_cut {chosen_cut.set(resolved_cut);}}));
-    let scope=track.and_then(|track|{
-        if mode()=="all" {(!cuts.is_empty()).then(||kelios_project::TransitionEditScope::AllCuts {track_id:track.id.clone()})}
-        else {cuts.iter().find(|cut|cut.from_clip_id==cut_id).map(|cut|kelios_project::TransitionEditScope::Cut {track_id:cut.track_id.clone(),from_clip_id:cut.from_clip_id.clone(),to_clip_id:cut.to_clip_id.clone()})}
-    });
-    let ticks=active.as_ref().map_or(1_000_000,|active|active.project.timebase.ticks_per_second);
-    let mut previous_scope=use_signal(||None::<kelios_project::TransitionEditScope>);
-    let mut previous_saved=use_signal(||None::<kelios_project::ClipTransition>);
-    let observed_scope=scope.clone();
-    let saved_id=if mode()=="all" {cuts.first().map(|cut|cut.from_clip_id.clone()).unwrap_or_default()}else{cut_id.clone()};
-    let saved=track.and_then(|track|track.clips.iter().find(|clip|clip.id==saved_id)).and_then(|clip|clip.transition_out);
-    use_effect(use_reactive!(|(observed_scope,saved)|{
-        if *previous_scope.peek()!=observed_scope || *previous_saved.peek()!=saved {
-            if *previous_scope.peek()!=observed_scope {duration_edited.set(false);}
-            previous_scope.set(observed_scope);
-            previous_saved.set(saved);
-            kind.set(saved.map_or("none",|transition|transition.kind.key()).to_string());
-            duration.set(saved.map_or(1000,|transition|(transition.duration_ticks.saturating_mul(1000)+u64::from(ticks)/2)/u64::from(ticks)).to_string());
-        }
-    }));
-    let valid_duration=duration().parse::<u64>().ok().filter(|value|*value>=50 && *value<=10_000);
-    let preview_at=cuts.iter().find(|cut|mode()=="all"||cut.from_clip_id==cut_id).map(|cut|(cut.at_ticks as f64/f64::from(ticks)-saved.map_or(0.6,|transition|(transition.duration_ticks as f64/f64::from(ticks)/2.0+0.2).max(0.6))).max(0.0));
-    let apply_scope=scope.clone();
-    let apply=use_callback(move |(value,milliseconds):(String,String)|{
-        let Some(scope)=apply_scope.clone() else {return;};
-        match transition_edit(scope,&value,&milliseconds,ticks) {
+    let has_cut=cuts.iter().any(|cut|cut.from_clip_id==selected_clip());
+    let saved=track.and_then(|track|track.clips.iter().find(|clip|clip.id==selected_clip())).and_then(|clip|clip.transition_out);
+    let kind=saved.map_or("none",|transition|transition.kind.key());
+    let apply=use_callback(move |value:String|{
+        let operation={let active=session.read();active.as_ref().ok_or_else(||"Open a project first.".to_string())
+            .and_then(|active|transition_style_edit(&active.project,&selected_clip(),&value))};
+        match operation {
             Ok(operation)=>submit_editor_edit(operation,session,busy,error,can_undo,can_redo),
             Err(message)=>{let mut error=error;error.set(message);}
         }
     });
-    let mixed=mode()=="all"&&track.is_some_and(|track|{
-        let values=cuts.iter().filter_map(|cut|track.clips.iter().find(|clip|clip.id==cut.from_clip_id)).map(|clip|clip.transition_out).collect::<Vec<_>>();
-        values.windows(2).any(|pair|pair[0]!=pair[1])
-    });
-    rsx! {section {class:"editor-transition-panel",
-        p {id:"editor-transition-title",class:"editor-transition-intro",tabindex:"-1","Choose how one clip flows into the next."}
+    rsx! {section {id:"editor-transition-title",class:"editor-transition-panel",tabindex:"-1",aria_label:"Transitions",
         if cuts.is_empty(){div {class:"editor-transition-empty",role:"status",
             lucide_dioxus::Scissors {size:18,stroke_width:2}
             div {strong {"Create a cut to get started"}p {"Split your main video or place two video clips next to each other. You can explore the styles below."}}
         }}
-        if !cuts.is_empty(){div {class:"editor-transition-settings",
-            h3 {"Placement"}
-            label {"Apply to",SettingsSelect {aria_label:"Transition scope",selected:mode,disabled:busy(),options:vec![("cut".into(),"One cut".into()),("all".into(),"All video cuts".into())]}}
-            if mode()=="cut" {label {"Video cut",SettingsSelect {aria_label:"Video cut",selected:chosen_cut,disabled:busy(),unavailable_label:String::from("Choose a cut"),
-                options:cuts.iter().enumerate().map(|(index,cut)|(cut.from_clip_id.clone(),format!("Cut {} · {}",index+1,fmt_timeline_time(cut.at_ticks as f64/f64::from(ticks),true)))).collect::<Vec<_>>()}}}
-            if mixed {p {class:"editor-panel-hint","Cuts have different settings. Applying replaces all eligible cuts."}}
-            label {class:"editor-transition-duration","Duration",div {input {aria_label:"Transition duration in milliseconds",r#type:"number",min:"50",max:"10000",step:"10",value:"{duration}",disabled:busy()||kind()=="none",oninput:move |event|{duration_edited.set(true);duration.set(event.value());},onchange:move |event|{duration_edited.set(true);duration.set(event.value());apply.call((kind(),event.value()));}}span {"ms"}}}
-            if kind()!="none"&&valid_duration.is_none(){p {class:"editor-transition-validation",role:"status","Enter a duration from 50 to 10,000 ms."}}
-            p {class:"editor-panel-hint","Adds a separate transition interval. Both clips hold still; the next clip and its audio start afterward."}
-        }}
+        if !cuts.is_empty()&&!has_cut {p {class:"editor-panel-hint",role:"status","Click + between two clips to choose a transition."}}
         div {class:"editor-transition-categories",role:"group",aria_label:"Transition categories",
             for (value,label) in [("all","All"),("blend","Blend"),("move","Move"),("wipe","Wipe"),("zoom","Zoom")] {
                 button {r#type:"button",aria_pressed:category()==value,onclick:move |_|category.set(value.into()),"{label}"}
@@ -159,32 +149,32 @@ pub(super) fn TransitionPanel(session:Signal<Option<EditorSessionInfo>>,selected
         }
         div {class:"editor-transition-gallery",role:"group",aria_label:"Transition styles",
             for (value,label,description) in std::iter::once(("none","None","A clean, instant cut")).chain(kelios_project::TransitionKind::ALL.into_iter().map(|kind|(kind.key(),kind.label(),kind.description()))).filter(|(key,_,_)|category()=="all"||transition_category(key)==category()) {
-                button {r#type:"button",class:if kind()==value {"editor-transition-card selected"}else{"editor-transition-card"},aria_pressed:kind()==value,disabled:busy(),onclick:move |_|{kind.set(value.into());apply.call((value.into(),if duration_edited(){duration()}else{"1000".into()}));},
+                button {r#type:"button",class:if has_cut&&kind==value {"editor-transition-card selected"}else{"editor-transition-card"},aria_pressed:has_cut&&kind==value,disabled:busy(),onclick:move |_|{if has_cut {apply.call(value.into());}},
                     canvas {class:"editor-transition-example",width:"192",height:"116","data-transition-kind":value,aria_hidden:"true"}
                     div {class:"editor-transition-card-copy",strong {"{label}"}span {"{description}"}}
-                    span {class:"editor-transition-selection",aria_hidden:"true",if kind()==value {Check {size:14,stroke_width:2}}}
+                    span {class:"editor-transition-selection",aria_hidden:"true",if has_cut&&kind==value {Check {size:14,stroke_width:2}}}
                 }
             }
         }
-        if !cuts.is_empty(){div {class:"editor-transition-actions",
-        p {class:"editor-panel-hint",role:"status","Styles apply immediately. Choose None to remove a transition."}
-        button {r#type:"button",class:"secondary",disabled:busy()||preview_at.is_none(),title:"Preview this cut",onclick:move |_|{if let Some(at)=preview_at{spawn(async move {editor_commands::flush_editor_edits().await;playhead_seconds.set(at);playing.set(true);});}},"Preview cut"}
-        }}
     }}
 }
 
-fn transition_edit(scope:kelios_project::TransitionEditScope,kind:&str,duration:&str,ticks:u32)->Result<EditOperation,String> {
-    let transition=if kind=="none" {None}else{
-        let kind=serde_json::from_value::<kelios_project::TransitionKind>(serde_json::Value::String(kind.into())).map_err(|_|"Unknown transition style. Reopen the panel.".to_string())?;
-        let milliseconds=duration.parse::<u64>().ok().filter(|value|(50..=10_000).contains(value)).ok_or("Enter a duration from 50 to 10,000 ms.")?;
-        if ticks==0 {return Err("Invalid project timebase.".into());}
-        Some(kelios_project::ClipTransition { speed_base_duration_ticks: None, inserted: true,kind,duration_ticks:milliseconds.saturating_mul(u64::from(ticks))/1000})
+fn transition_style_edit(project:&ProjectManifest,selected:&str,key:&str)->Result<EditOperation,String> {
+    let track=project.tracks.iter().find(|track|track.kind==TrackKind::Screen).ok_or("Choose a video cut first.")?;
+    let cut=project.video_transition_cuts(&track.id).map_err(|error|error.to_string())?.into_iter()
+        .find(|cut|cut.from_clip_id==selected).ok_or("Click + between two clips first.")?;
+    let transition=if key=="none" {None}else{
+        let kind=serde_json::from_value::<kelios_project::TransitionKind>(serde_json::Value::String(key.into())).map_err(|_|"Unknown transition style.".to_string())?;
+        let mut effect=track.clips.iter().find(|clip|clip.id==cut.from_clip_id).and_then(|clip|clip.transition_out)
+            .unwrap_or(kelios_project::ClipTransition {kind,duration_ticks:(u64::from(project.timebase.ticks_per_second)/2).max(1),inserted:true,speed_base_duration_ticks:None});
+        effect.kind=kind;
+        Some(effect)
     };
-    Ok(EditOperation::SetTransitions {scope,transition})
+    Ok(EditOperation::SetTransitions {scope:kelios_project::TransitionEditScope::Cut {track_id:cut.track_id,from_clip_id:cut.from_clip_id,to_clip_id:cut.to_clip_id},transition})
 }
 
 fn transition_category(key:&str)->&'static str {
     if key.starts_with("zoom")||key.starts_with("swirl"){"zoom"}
     else if key.starts_with("move")||key=="slide_left"{"move"}
-    else if key.starts_with("swipe")||key=="erase"{"wipe"}else{"blend"}
+    else if key.starts_with("swipe"){"wipe"}else{"blend"}
 }

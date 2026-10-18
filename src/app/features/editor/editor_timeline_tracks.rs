@@ -62,6 +62,7 @@ pub(super) fn TimelineTracks(
     frame_rate_denominator: u32,
 ) -> Element {
     let mute_busy = use_signal(|| false);
+    let time_map=TimelineTimeMap::new(&project);
     let transition_actions = try_consume_context::<editor_transitions::TransitionActions>();
     let clip_speed_menu = use_signal(|| None::<ClipSpeedMenu>);
     let mut transition_samples = use_signal(|| None::<document::Eval>);
@@ -193,13 +194,13 @@ pub(super) fn TimelineTracks(
                         aria_hidden: "true"
                     }
                     if let Some(edge)=trim_edge {
-                        span {class:"timeline-trim-guide",style:format!("left:{:.8}%;",(edge as f64*100.0/duration.max(1) as f64).clamp(0.0,100.0)),aria_hidden:"true"}
+                        span {class:"timeline-trim-guide",style:format!("left:{:.8}%;",time_map.percent(edge).clamp(0.0,100.0)),aria_hidden:"true"}
                     }
                     if let Some(target)=timeline_selection::snap_target() {
-                        span {class:"timeline-snap-guide",style:format!("left:{:.8}%;",target as f64*100.0/duration as f64),aria_hidden:"true"}
+                        span {class:"timeline-snap-guide",style:format!("left:{:.8}%;",time_map.percent(target)),aria_hidden:"true"}
                     }
                     if magnetic_snapping() && let Some(target)=drag_snapshot.as_ref().and_then(|drag|drag.snap_target) {
-                        span {class:"timeline-snap-guide",style:format!("left:{:.8}%;",target as f64*100.0/duration as f64),aria_hidden:"true"}
+                        span {class:"timeline-snap-guide",style:format!("left:{:.8}%;",time_map.percent(target)),aria_hidden:"true"}
                     }
                     if let Some(drag) = drag_snapshot.as_ref().filter(|drag| {
                         drag.original_track_id.is_some() && drag.target_track_id.as_deref() == Some(track.id.as_str())
@@ -208,24 +209,23 @@ pub(super) fn TimelineTracks(
                     }) {
                         span {
                             class: "timeline-element-drop-preview",
-                            style: format!("left: {:.5}%; width: {:.5}%;", drag.proposed_start_ticks as f64 * 100.0 / duration as f64, drag.proposed_duration_ticks as f64 * 100.0 / duration as f64),
+                            style: {let (start,len)=time_map.span(drag.proposed_start_ticks,drag.proposed_duration_ticks);format!("left: {:.5}%; width: {:.5}%;",start as f64*100.0/time_map.display_duration() as f64,len as f64*100.0/time_map.display_duration() as f64)},
                             aria_hidden: "true",
                             if drag.drop_valid { "Move here" } else { "Not enough space" }
                         }
                     }
                     for clip in track.clips.iter() {
-                        {render_timeline_clip(&project,track,clip,&asset_paths,&selected_clip,drag_snapshot.as_ref(),&drag_positions,&drag_project,signals,scale)}
+                        {render_timeline_clip(&project,&time_map,track,clip,&asset_paths,&selected_clip,drag_snapshot.as_ref(),&drag_positions,&drag_project,signals,scale)}
                     }
                     if track.kind==TrackKind::Screen {
                         for cut in project.video_transition_cuts(&track.id).unwrap_or_default() {
                             {let effect=track.clips.iter().find(|clip|clip.id==cut.from_clip_id).and_then(|clip|clip.transition_out);
                             let applied=effect.is_some();
                             let label=effect.map_or_else(||"Add transition".to_string(),|effect|format!("Edit {} transition",effect.kind.label()));
-                            let interval=effect.filter(|effect|effect.inserted).map_or(0,|effect|effect.duration_ticks);
                             rsx! {
                             button {r#type:"button",class:if applied {"timeline-transition-marker active"}else{"timeline-transition-marker"},title:format!("{} at {}",label,fmt_timeline_time(cut.at_ticks as f64/f64::from(ticks_per_second),true)),
                                 aria_label:label,disabled:busy()||transition_actions.is_none(),
-                                style:format!("left:{:.8}%;",(cut.at_ticks+interval/2) as f64*100.0/duration.max(1) as f64),
+                                style:format!("left:{:.8}%;",time_map.percent(cut.at_ticks)),
                                 onpointerdown:move |event|{event.stop_propagation();},
                                 onclick:{let id=cut.from_clip_id.clone();move |event|{event.stop_propagation();if let Some(actions)=transition_actions{actions.open.call(id.clone());}}},
                                 if let Some(effect)=effect {

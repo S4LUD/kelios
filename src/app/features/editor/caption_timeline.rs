@@ -1,4 +1,5 @@
 use super::*;
+use super::editor_timeline_support::TimelineTimeMap;
 fn caption_selection_id(segment: &str) -> String {
     format!("caption-segment:{segment}")
 }
@@ -63,6 +64,7 @@ pub(super) fn CaptionTimeline(
     let mut dragging = use_signal(|| None::<CaptionDrag>);
     let mut suppress_click = use_signal(|| false);
     let duration = project.duration_ticks.max(1) as f64;
+    let time_map=std::rc::Rc::new(TimelineTimeMap::new(&project));
     let ticks = f64::from(project.timebase.ticks_per_second.max(1));
     rsx! {
         for transcript in project.transcripts.iter().filter(|t| !t.segments.is_empty()) {
@@ -71,13 +73,13 @@ pub(super) fn CaptionTimeline(
                 div {class:"timeline-lane",id:"caption-lane-{transcript.id}",onclick:move |_|on_select.call(String::new()),
                     span {class:"timeline-playhead-segment",aria_hidden:"true"}
                     if let Some(edge)=trim_edge {
-                        span {class:"timeline-trim-guide",style:format!("left:{:.8}%;",(edge as f64*100.0/duration).clamp(0.0,100.0)),aria_hidden:"true"}
+                        span {class:"timeline-trim-guide",style:format!("left:{:.8}%;",time_map.percent(edge).clamp(0.0,100.0)),aria_hidden:"true"}
                     }
                     if let Some(target)=timeline_selection::snap_target() {
-                        span {class:"timeline-snap-guide",style:format!("left:{:.8}%;",target as f64*100.0/duration),aria_hidden:"true"}
+                        span {class:"timeline-snap-guide",style:format!("left:{:.8}%;",time_map.percent(target)),aria_hidden:"true"}
                     }
                     if let Some(snap)=dragging().filter(|d|transcript.segments.iter().any(|s|s.id==d.id)).and_then(|d|d.snap) {
-                        span {class:"timeline-snap-guide",style:format!("left:{:.8}%;",snap as f64*100.0/duration),aria_hidden:"true"}
+                        span {class:"timeline-snap-guide",style:format!("left:{:.8}%;",time_map.percent(snap)),aria_hidden:"true"}
                     }
                     for segment in &transcript.segments {
                         {
@@ -118,6 +120,7 @@ pub(super) fn CaptionTimeline(
                             let preview=dragging.read().as_ref().filter(|d|d.id==segment.id && d.active).map(|d|(d.next_start,d.next_end)).unwrap_or((start,end));
                             let preview=timeline_selection::preview(&id).map(|(start,len)|(start,start+len)).unwrap_or(preview);
                             let selected=selected_clip==id || timeline_selection::selected(&id);
+                            let drag_map=time_map.clone();
                             let choose=move |edit:bool,position:Option<(f64,f64)>| {
                                 if busy() {return;}
                                 let id=caption_selection_id(&segment_id);
@@ -137,7 +140,8 @@ pub(super) fn CaptionTimeline(
                                 button {
                                     id:"{id}",key:"{segment.id}",
                                     class:if dragging.read().as_ref().is_some_and(|d|d.id==segment.id && d.active && !d.valid) {"timeline-clip timeline-caption-clip invalid"}else if selected {"timeline-clip timeline-caption-clip selected"}else if !project.captions_enabled {"timeline-clip timeline-caption-clip muted"}else{"timeline-clip timeline-caption-clip"},
-                                    style:format!("left:{:.8}%;width:{:.8}%;",preview.0 as f64*100.0/duration,(preview.1-preview.0) as f64*100.0/duration),
+                                    style:{let (start,len)=time_map.span(preview.0,preview.1-preview.0);format!("left:{:.8}%;width:{:.8}%;",start as f64*100.0/time_map.display_duration() as f64,len as f64*100.0/time_map.display_duration() as f64)},
+                                    min_width: if time_map.span(preview.0,preview.1-preview.0).1==0 {"2px"}else{"0"},
                                     title:format!("{} · {:.2}–{:.2}s · Double-click to edit",segment.text(),start as f64/ticks,end as f64/ticks),
                                     aria_label:format!("Caption: {}",segment.text()),aria_pressed:selected,disabled:busy(),
                                     onclick:move |event| {
@@ -158,7 +162,7 @@ pub(super) fn CaptionTimeline(
                                         let delta=event.data().client_coordinates().x-drag.x;
                                         if !drag.active && delta.abs()<4.0 {return;}
                                         drag.active=true;event.prevent_default();event.stop_propagation();
-                                        let shift=delta/drag.width*duration;
+                                        let shift=drag_map.drag_delta(if drag.mode==2 {drag.end}else{drag.start},delta,drag.width);
                                         let minimum=(ticks/10.0).round().max(1.0) as u64;
                                         let (raw,bounds,offset)=match drag.mode {
                                             0=>(drag.start as f64+shift,0..=(duration as u64).saturating_sub(drag.end-drag.start),Some(drag.end-drag.start)),
@@ -169,11 +173,11 @@ pub(super) fn CaptionTimeline(
                                         let mut snapped=None;
                                         if magnetic_snapping() && !event.modifiers().alt() {
                                             let mut edges=targets.as_ref().clone();edges.push((playhead_seconds()*ticks).round() as u64);
-                                            snapped=editor_timeline_support::magnetic_snap_position(raw,bounds,offset,&edges,8.0/drag.width*duration,|value|{
+                                            snapped=editor_timeline_support::magnetic_snap_position_with_distance(raw,bounds,offset,&edges,8.0/drag.width*drag_map.display_duration() as f64,|value|{
                                                 if drag.mode!=0 {return true;}
                                                 let end=value+(drag.end-drag.start);
                                                 occupied.iter().all(|(a,b)|value>=*b || end<=*a)
-                                            });
+                                            },|a,b|drag_map.distance(a,b));
                                         }
                                         let (value,snap)=snapped.map_or((value,None),|(v,s)|(v,Some(s)));drag.snap=snap;
                                         match drag.mode {0=>{drag.next_start=value;drag.next_end=value+(drag.end-drag.start);},1=>drag.next_start=value,_=>drag.next_end=value}

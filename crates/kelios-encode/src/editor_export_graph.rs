@@ -86,6 +86,9 @@ pub(super) fn build_export_graph(
     let mut graph = Vec::new();
     let timeline_interactions = project.timeline_recording_interactions();
     let timeline_auto_zoom = project.timeline_auto_zoom();
+    let framed_transition_endpoints = screen_clips
+        .iter()
+        .any(|clip| clip.transition_out.is_some_and(|effect| effect.inserted));
     let recording_ranges = project.timeline_recording_ranges();
     let mut videos = Vec::new();
     let video_adjustments = super::editor_video_adjustments::adjustment_filters(
@@ -208,7 +211,30 @@ pub(super) fn build_export_graph(
         graph.push(format!(
             "[{base}][{content}]overlay=x={x:.2}:y={y:.2}:shortest=1,format=yuv420p,setsar=1[{label}]"
         ));
-        videos.push(format!("[{label}]"));
+        if framed_transition_endpoints
+            && Some(&clip.asset_id) == project.recording_source_asset_id.as_ref()
+            && let Some(plan) = timeline_auto_zoom
+                .as_ref()
+                .filter(|plan| !plan.segments.is_empty())
+        {
+            // Frame each retained clip before endpoint padding. A live zoom on
+            // the joined stream would erase the outgoing framing in the gap.
+            let timeline_start = clip.timeline_start_ticks as f64 / timebase;
+            let time = format!("(on/{:.9}+{timeline_start:.9})", fps.max(1.0));
+            let (zoom, focus_x, focus_y) = auto_zoom_state_expressions_in_window(
+                plan,
+                &time,
+                Some((
+                    clip.timeline_start_ticks,
+                    clip.timeline_start_ticks.saturating_add(clip.duration_ticks),
+                )),
+            );
+            let framed = format!("screenframed{sequence}");
+            graph.push(format!("[{label}]zoompan=z='{zoom}':x='iw*({focus_x})*(1-1/zoom)':y='ih*({focus_y})*(1-1/zoom)':d=1:s={width}x{height}:fps={fps:.6}[{framed}]"));
+            videos.push(format!("[{framed}]"));
+        } else {
+            videos.push(format!("[{label}]"));
+        }
     }
     let mut video_label = String::from("screenout");
     if videos.is_empty() {
@@ -238,7 +264,7 @@ pub(super) fn build_export_graph(
     video_label = String::from("screenpadded");
     if let Some(plan) = timeline_auto_zoom
         .as_ref()
-        .filter(|plan| !plan.segments.is_empty())
+        .filter(|plan| !framed_transition_endpoints && !plan.segments.is_empty())
     {
         let (zoom, x, y, _, _) = auto_zoom_expressions(plan, fps);
         let visible = recording_ranges_expression(

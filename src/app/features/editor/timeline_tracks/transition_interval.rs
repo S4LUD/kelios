@@ -1,44 +1,14 @@
 use super::*;
 
-/// Display an inserted interval as adjoining halves on every aligned media lane.
+/// Collapse held intervals consistently on video and every aligned media lane.
 /// Only display bounds change; playback, edits, audio and export keep real times.
 pub(super) fn clip_visual_bounds(
-    project: &ProjectManifest,
-    clip: &kelios_project::TimelineClip,
+    time_map: &TimelineTimeMap,
+    _clip: &kelios_project::TimelineClip,
     displayed_start: u64,
     displayed_duration: u64,
 ) -> (u64, u64) {
-    let mut outgoing = 0;
-    let mut incoming = 0;
-    let clip_end = clip
-        .timeline_start_ticks
-        .saturating_add(clip.duration_ticks);
-    for screen in project
-        .tracks
-        .iter()
-        .filter(|track| track.kind == TrackKind::Screen)
-        .flat_map(|track| &track.clips)
-    {
-        let Some(effect) = screen.transition_out.filter(|effect| effect.inserted) else {
-            continue;
-        };
-        let at = screen
-            .timeline_start_ticks
-            .saturating_add(screen.duration_ticks);
-        if clip_end == at {
-            outgoing = effect.duration_ticks / 2;
-        }
-        if clip.timeline_start_ticks == at.saturating_add(effect.duration_ticks) {
-            incoming = effect.duration_ticks - effect.duration_ticks / 2;
-        }
-    }
-    let start = displayed_start.saturating_sub(incoming);
-    (
-        start,
-        displayed_duration
-            .saturating_add(outgoing)
-            .saturating_add(displayed_start - start),
-    )
+    time_map.span(displayed_start, displayed_duration)
 }
 
 #[cfg(test)]
@@ -56,7 +26,8 @@ mod tests {
         .unwrap();
         p.apply_edit(EditOperation::SetTransition {
             clip_id: "clip-screen".into(),
-            transition: Some(kelios_project::ClipTransition { speed_base_duration_ticks: None,
+            transition: Some(kelios_project::ClipTransition {
+                speed_base_duration_ticks: None,
                 kind: kelios_project::TransitionKind::Fade,
                 duration_ticks: 1_000_000,
                 inserted: true,
@@ -69,10 +40,15 @@ mod tests {
             .clips
             .iter()
             .map(|clip| {
-                clip_visual_bounds(&p, clip, clip.timeline_start_ticks, clip.duration_ticks)
+                clip_visual_bounds(
+                    &TimelineTimeMap::new(&p),
+                    clip,
+                    clip.timeline_start_ticks,
+                    clip.duration_ticks,
+                )
             })
             .collect::<Vec<_>>();
-        assert_eq!(bounds, vec![(0, 1_500_000), (1_500_000, 1_500_000)]);
+        assert_eq!(bounds, vec![(0, 1_000_000), (1_000_000, 1_000_000)]);
         assert_eq!(
             bounds[0].0 + bounds[0].1,
             bounds[1].0,
@@ -86,7 +62,12 @@ mod tests {
             .clips
             .iter()
             .map(|clip| {
-                clip_visual_bounds(&p, clip, clip.timeline_start_ticks, clip.duration_ticks)
+                clip_visual_bounds(
+                    &TimelineTimeMap::new(&p),
+                    clip,
+                    clip.timeline_start_ticks,
+                    clip.duration_ticks,
+                )
             })
             .collect::<Vec<_>>();
         assert_eq!(
@@ -101,7 +82,7 @@ mod tests {
         let track = &p.tracks[0];
         let clip = &track.clips[0];
         assert_eq!(
-            clip_visual_bounds(&p, clip, 200_000, 500_000),
+            clip_visual_bounds(&TimelineTimeMap::new(&p), clip, 200_000, 500_000),
             (200_000, 500_000)
         );
     }
@@ -124,7 +105,8 @@ mod tests {
             scope: kelios_project::TransitionEditScope::AllCuts {
                 track_id: "track-screen".into(),
             },
-            transition: Some(kelios_project::ClipTransition { speed_base_duration_ticks: None,
+            transition: Some(kelios_project::ClipTransition {
+                speed_base_duration_ticks: None,
                 kind: kelios_project::TransitionKind::Fade,
                 duration_ticks: 1_000_000,
                 inserted: true,
@@ -136,19 +118,26 @@ mod tests {
             .clips
             .iter()
             .map(|clip| {
-                clip_visual_bounds(&p, clip, clip.timeline_start_ticks, clip.duration_ticks)
+                clip_visual_bounds(
+                    &TimelineTimeMap::new(&p),
+                    clip,
+                    clip.timeline_start_ticks,
+                    clip.duration_ticks,
+                )
             })
             .collect::<Vec<_>>();
         assert_eq!(
             bounds,
             vec![
-                (0, 1_500_000),
-                (1_500_000, 2_000_000),
-                (3_500_000, 1_500_000)
+                (0, 1_000_000),
+                (1_000_000, 1_000_000),
+                (2_000_000, 1_000_000)
             ]
         );
-        assert!(bounds
-            .windows(2)
-            .all(|pair| pair[0].0 + pair[0].1 == pair[1].0));
+        assert!(
+            bounds
+                .windows(2)
+                .all(|pair| pair[0].0 + pair[0].1 == pair[1].0)
+        );
     }
 }

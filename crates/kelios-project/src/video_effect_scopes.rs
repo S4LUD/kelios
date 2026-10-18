@@ -15,7 +15,7 @@ mod tests {
 
     #[test]
     fn every_transition_round_trips_and_legacy_ids_remain_compatible() {
-        assert_eq!(TransitionKind::ALL.len(),18);
+        assert_eq!(TransitionKind::ALL.len(),17);
         let mut keys=std::collections::HashSet::new();
         let mut labels=std::collections::HashSet::new();
         for kind in TransitionKind::ALL {

@@ -70,8 +70,9 @@ pub(super) fn move_clip_pointer(
     else {
         return;
     };
-    let delta_ticks = (event.data().client_coordinates().x - drag.pointer_start_x) / ruler_width
-        * duration as f64;
+    let time_map=TimelineTimeMap::new(pointer_project);
+    let anchor=if matches!(drag.kind,TimelineClipDragKind::TrimEnd) {drag.original_start_ticks.saturating_add(drag.original_duration_ticks)}else{drag.original_start_ticks};
+    let delta_ticks = time_map.drag_delta(anchor,event.data().client_coordinates().x-drag.pointer_start_x,ruler_width);
     let snap_ticks = |raw_ticks: f64| {
         let snapped_seconds = snap_timeline_seconds(
             raw_ticks / f64::from(ticks_per_second.max(1)),
@@ -240,12 +241,12 @@ pub(super) fn move_clip_pointer(
                 )
             }
         };
-        if let Some((position, target)) = magnetic_snap_position(
+        if let Some((position, target)) = magnetic_snap_position_with_distance(
             raw,
             bounds,
             offset,
             &targets,
-            8.0 * duration as f64 / ruler_width,
+            8.0 * time_map.display_duration() as f64 / ruler_width,
             |position| {
                 if matches!(drag.kind, TimelineClipDragKind::Move) {
                     if drag.original_track_id.is_none() {
@@ -287,6 +288,7 @@ pub(super) fn move_clip_pointer(
                         })
                     })
             },
+            |a,b|time_map.distance(a,b),
         ) {
             match drag.kind {
                 TimelineClipDragKind::Move => drag.proposed_start_ticks = position,

@@ -1,4 +1,5 @@
 use super::*;
+use super::editor_timeline_support::current_timeline_time_map;
 
 #[path = "playback/audio_sync.rs"]
 mod audio_sync;
@@ -289,16 +290,6 @@ pub(super) fn sync_editor_playhead_position() -> Option<f64> {
         return None;
     }
     let timeline_seconds = editor_playback_timeline_seconds()?;
-    let position = (timeline_seconds * 100.0 / duration).clamp(0.0, 100.0);
-    if let Some(timeline) = web_sys::window()
-        .and_then(|window| window.document())
-        .and_then(|document| document.get_element_by_id("editor-timeline"))
-        .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
-    {
-        let _ = timeline
-            .style()
-            .set_property("--playhead-position", &format!("{position:.5}%"));
-    }
     Some(timeline_seconds)
 }
 
@@ -322,7 +313,10 @@ pub(super) fn sync_editor_playback_readouts(timeline_seconds: f64, duration_seco
         .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
     {
         let position = if duration_seconds > 0.0 {
-            (current * 100.0 / duration_seconds).clamp(0.0, 100.0)
+            current_timeline_time_map().map_or_else(
+                || (current * 100.0 / duration_seconds).clamp(0.0, 100.0),
+                |map|map.percent_seconds(current),
+            )
         } else {
             0.0
         };

@@ -184,7 +184,7 @@ pub(super) fn EditorToolsPanel(
                 } else if active_tool() == "filters" {
                     editor_video_adjustments::FilterPanel {key:"filters-{project_key}",session,selected_clip,busy,error,can_undo,can_redo}
                 } else if active_tool() == "transitions" {
-                    editor_transitions::TransitionPanel {key:"transitions-{project_key}",session,selected_clip,busy,error,can_undo,can_redo,playing,playhead_seconds}
+                    editor_transitions::TransitionPanel {key:"transitions-{project_key}",session,selected_clip,busy,error,can_undo,can_redo}
                 } else if active_tool() == "canvas" {
                     if let Some(active) = session.read().as_ref() {
                         {

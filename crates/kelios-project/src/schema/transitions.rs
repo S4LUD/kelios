@@ -17,6 +17,8 @@ pub struct ClipTransition {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TransitionKind {
+    // Retired saved Erase effects load as Overlap without dropping their interval.
+    #[serde(alias = "erase")]
     Fade,
     DipToBlack,
     SlideLeft,
@@ -26,7 +28,6 @@ pub enum TransitionKind {
     MoveRight,
     MoveUp,
     MoveDown,
-    Erase,
     SwipeLeft,
     SwipeRight,
     SwipeUp,
@@ -38,7 +39,7 @@ pub enum TransitionKind {
 }
 
 impl TransitionKind {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 17] = [
         Self::Fade,
         Self::DipToBlack,
         Self::WhiteFlash,
@@ -48,7 +49,6 @@ impl TransitionKind {
         Self::MoveRight,
         Self::MoveUp,
         Self::MoveDown,
-        Self::Erase,
         Self::SwipeLeft,
         Self::SwipeRight,
         Self::SwipeUp,
@@ -69,7 +69,6 @@ impl TransitionKind {
             Self::MoveRight => "move_right",
             Self::MoveUp => "move_up",
             Self::MoveDown => "move_down",
-            Self::Erase => "erase",
             Self::SwipeLeft => "swipe_left",
             Self::SwipeRight => "swipe_right",
             Self::SwipeUp => "swipe_up",
@@ -91,7 +90,6 @@ impl TransitionKind {
             Self::MoveRight => "Move Right",
             Self::MoveUp => "Move Up",
             Self::MoveDown => "Move Down",
-            Self::Erase => "Erase",
             Self::SwipeLeft => "Swipe Left",
             Self::SwipeRight => "Swipe Right",
             Self::SwipeUp => "Swipe Up",
@@ -112,7 +110,6 @@ impl TransitionKind {
             Self::SlideLeft | Self::MoveRight | Self::MoveUp | Self::MoveDown => {
                 "Push both clips in this direction"
             }
-            Self::Erase => "Reveal outward from the center",
             Self::SwipeLeft | Self::SwipeRight | Self::SwipeUp | Self::SwipeDown => {
                 "Wipe across the outgoing clip"
             }

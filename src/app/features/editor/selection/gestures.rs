@@ -142,7 +142,10 @@ pub(crate) fn move_pointer(event: &PointerEvent) -> bool {
     let Ok((lower, upper)) = drag.project.selection_delta_bounds(&drag.ids, drag.mode) else {
         return true;
     };
-    let raw = dx / width * drag.project.duration_ticks.max(1) as f64;
+    let time_map=editor_timeline_support::TimelineTimeMap::new(&drag.project);
+    let Some((_,start,len))=drag.project.selection_timing_preview(&drag.ids,SelectionTransform::Move,0).into_iter().find(|(id,..)|id==&drag.anchor) else {return true;};
+    let anchor=if matches!(drag.mode,SelectionTransform::TrimEnd) {start.saturating_add(len)}else{start};
+    let raw = time_map.drag_delta(anchor,dx,width);
     let frame = (u64::from(drag.project.timebase.ticks_per_second)
         * u64::from(drag.project.frame_rate.denominator.max(1))
         / u64::from(drag.project.frame_rate.numerator.max(1)))
@@ -179,7 +182,7 @@ pub(crate) fn move_pointer(event: &PointerEvent) -> bool {
             ((context.playhead)().max(0.0) * f64::from(drag.project.timebase.ticks_per_second))
                 .round() as u64,
         ]);
-        let tolerance = 8.0 / width * drag.project.duration_ticks.max(1) as f64;
+        let tolerance = 8.0 / width * time_map.display_duration() as f64;
         let mut anchors = Vec::new();
         for (_, start, len) in
             drag.project
@@ -193,7 +196,7 @@ pub(crate) fn move_pointer(event: &PointerEvent) -> bool {
             anchors.extend(edges);
         }
         if let Some((snapped, target)) =
-            magnetic_group_delta(raw, (lower, upper), &anchors, &targets, tolerance)
+            magnetic_group_delta_with_distance(raw, (lower, upper), &anchors, &targets, tolerance,|a,b|time_map.distance(a,b))
         {
             delta = snapped;
             drag.snap = Some(target);
@@ -207,6 +210,7 @@ pub(crate) fn move_pointer(event: &PointerEvent) -> bool {
     true
 }
 
+#[cfg(test)]
 pub(super) fn magnetic_group_delta(
     raw: f64,
     bounds: (i64, i64),
@@ -214,22 +218,32 @@ pub(super) fn magnetic_group_delta(
     targets: &[u64],
     tolerance: f64,
 ) -> Option<(i64, u64)> {
+    magnetic_group_delta_with_distance(raw,bounds,anchors,targets,tolerance,|a,b|(a-b).abs())
+}
+
+fn magnetic_group_delta_with_distance(
+    raw:f64,bounds:(i64,i64),anchors:&[u64],targets:&[u64],tolerance:f64,
+    distance_at:impl Fn(f64,f64)->f64,
+) -> Option<(i64,u64)> {
     if !raw.is_finite() || !tolerance.is_finite() || tolerance < 0.0 {
         return None;
     }
     let mut best = None;
     let mut distance = f64::INFINITY;
+    let mut time_distance = f64::INFINITY;
     for edge in anchors {
         for target in targets {
             let delta = i128::from(*target) - i128::from(*edge);
-            let error = (delta as f64 - raw).abs();
+            let error = distance_at(*target as f64,*edge as f64+raw);
+            let actual_error=(delta as f64-raw).abs();
             if delta >= i128::from(bounds.0)
                 && delta <= i128::from(bounds.1)
                 && error <= tolerance
-                && error < distance
+                && (error < distance || (error==distance && actual_error<time_distance))
             {
                 best = Some((delta as i64, *target));
                 distance = error;
+                time_distance = actual_error;
             }
         }
     }

@@ -1,21 +1,37 @@
 use super::*;
 
+#[path = "timeline/time_map.rs"]
+mod time_map;
+pub(super) use time_map::{TimelineTimeMap, current_timeline_time_map};
+
 /// Returns an exact edge alignment within a screen-space tolerance. Bounds
 /// and gap checks are applied before ranking, so an invalid nearby edge never
 /// wins over a valid destination. Frame snapping remains the fallback.
+#[cfg(test)]
 pub(super) fn magnetic_snap_position(
     raw: f64, bounds: std::ops::RangeInclusive<u64>, end_offset: Option<u64>,
+    targets: &[u64], tolerance: f64, valid: impl FnMut(u64) -> bool,
+) -> Option<(u64,u64)> {
+    magnetic_snap_position_with_distance(raw,bounds,end_offset,targets,tolerance,valid,|a,b|(a-b).abs())
+}
+
+pub(super) fn magnetic_snap_position_with_distance(
+    raw: f64, bounds: std::ops::RangeInclusive<u64>, end_offset: Option<u64>,
     targets: &[u64], tolerance: f64, mut valid: impl FnMut(u64) -> bool,
+    distance_at: impl Fn(f64,f64)->f64,
 ) -> Option<(u64,u64)> {
     if !raw.is_finite() || !tolerance.is_finite() || tolerance < 0.0 {return None;}
     let mut best=None;
     let mut distance=f64::INFINITY;
+    let mut time_distance=f64::INFINITY;
     for &target in targets {
         for offset in [Some(0),end_offset].into_iter().flatten() {
             let Some(position)=target.checked_sub(offset) else {continue;};
-            let delta=(position as f64-raw).abs();
-            if bounds.contains(&position) && delta<=tolerance && delta<distance && valid(position) {
+            let delta=distance_at(target as f64,raw+offset as f64);
+            let actual_delta=(position as f64-raw).abs();
+            if bounds.contains(&position) && delta<=tolerance && (delta<distance || (delta==distance && actual_delta<time_distance)) && valid(position) {
                 distance=delta;
+                time_distance=actual_delta;
                 best=Some((position,target));
             }
         }
@@ -126,10 +142,6 @@ mod clip_drag_threshold_tests {
     }
 }
 
-pub(super) fn editor_timeline_pointer_fraction(element_x: f64) -> Option<f64> {
-    let width = editor_timeline_ruler()?.client_width() as f64;
-    (width > 0.0).then(|| (element_x / width).clamp(0.0, 1.0))
-}
 
 pub(super) fn editor_timeline_ruler() -> Option<web_sys::HtmlElement> {
     web_sys::window()?
@@ -233,6 +245,7 @@ pub(super) fn timeline_drag_positions(
     for clip in ordered {
         positions.insert(clip.id.clone(), cursor);
         cursor = cursor.saturating_add(clip.duration_ticks);
+        cursor=cursor.saturating_add(clip.transition_out.filter(|effect|effect.inserted).map_or(0,|effect|effect.duration_ticks));
     }
     positions
 }
@@ -341,16 +354,6 @@ pub(super) fn set_editor_timeline_zoom(
     });
 }
 
-pub(super) fn seek_editor_preview_to_fraction(
-    fraction: f64,
-    duration_seconds: f64,
-    mut playhead_seconds: Signal<f64>,
-    playing: bool,
-) {
-    let target = duration_seconds * fraction.clamp(0.0, 1.0);
-    playhead_seconds.set(target);
-    seek_editor_media_to_timeline(target, playing);
-}
 
 pub(super) fn timeline_track_icon(kind: TrackKind, muted: bool) -> Element {
     let icon = match kind {
@@ -370,25 +373,4 @@ pub(super) fn timeline_track_icon(kind: TrackKind, muted: bool) -> Element {
         TrackKind::Annotations => rsx! { Pencil { size: 18, stroke_width: 2 } },
     };
     rsx! { span { class: "timeline-track-icon", {icon} } }
-}
-
-pub(super) fn finish_editor_scrub(
-    mut scrubbing: Signal<bool>,
-    mut resume_after_scrub: Signal<bool>,
-    pointer_id: Option<i32>,
-) {
-    if !scrubbing() {
-        return;
-    }
-    scrubbing.set(false);
-    if let (Some(ruler), Some(pointer_id)) = (editor_timeline_ruler(), pointer_id) {
-        let _ = ruler.release_pointer_capture(pointer_id);
-    }
-    let should_resume = resume_after_scrub();
-    resume_after_scrub.set(false);
-    if should_resume
-        && let Some(media) = editor_preview_media()
-    {
-        let _ = media.play();
-    }
 }

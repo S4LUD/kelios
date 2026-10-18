@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) fn render_timeline_clip(
     project: &ProjectManifest,
+    time_map: &TimelineTimeMap,
     track: &kelios_project::ProjectTrack,
     clip: &kelios_project::TimelineClip,
     asset_paths: &[EditorAssetPath],
@@ -24,7 +25,6 @@ pub(super) fn render_timeline_clip(
         ..
     } = signals;
     let TimelineScale {
-        duration,
         ticks_per_second,
         ..
     } = scale;
@@ -73,9 +73,10 @@ pub(super) fn render_timeline_clip(
         .unwrap_or(clip.duration_ticks);
     let (displayed_start, displayed_duration) =
         timeline_selection::preview(&clip.id).unwrap_or((displayed_start, displayed_duration));
-    let (visual_start,visual_duration)=transition_interval::clip_visual_bounds(project,clip,displayed_start,displayed_duration);
-    let left = visual_start as f64 * 100.0 / duration as f64;
-    let width = visual_duration as f64 * 100.0 / duration as f64;
+    let (visual_start,visual_duration)=transition_interval::clip_visual_bounds(time_map,clip,displayed_start,displayed_duration);
+    let visual_total = time_map.display_duration() as f64;
+    let left = visual_start as f64 * 100.0 / visual_total;
+    let width = visual_duration as f64 * 100.0 / visual_total;
     let asset_name = asset
         .and_then(|asset| {
             asset
@@ -205,6 +206,7 @@ pub(super) fn render_timeline_clip(
             ),
             key: "{clip.id}",
             style: format!("left: {left:.5}%; width: {width:.5}%;"),
+            min_width: if visual_duration==0 {"2px"}else{"0"},
             title: format!("{} · {asset_name}", track.name),
             aria_pressed: selected,
             draggable: false,

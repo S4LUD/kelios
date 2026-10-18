@@ -22,7 +22,6 @@ pub(super) fn expression(kind:TransitionKind)->String {
         SwipeRight=>"if(lt(X,W*(1-P)),B,A)".into(),
         SwipeUp=>"if(gte(Y,H*P),B,A)".into(),
         SwipeDown=>"if(lt(Y,H*(1-P)),B,A)".into(),
-        Erase=>"if(lte(abs(X/W-0.5),(1-P)*0.5),B,A)".into(),
         Blur|Gauss=>{
             let blur=|source:&str| {
                 let mut terms=Vec::new();

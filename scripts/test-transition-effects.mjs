@@ -23,7 +23,9 @@ const gl=new Proxy({COMPILE_STATUS:1,LINK_STATUS:2,TEXTURE0:10,
 },{get:(object,key)=>key in object?object[key]:(...args)=>calls.push([key,...args])});
 const surface={width:0,height:0,getContext:name=>{assert.equal(name,'webgl2');return gl;}};
 const create=new Function('document',`${source};return createTransitionRenderer;`)({createElement:()=>surface});
-const renderer=create();assert.equal(renderer.keys.length,18);assert.equal(new Set(renderer.keys).size,18);
+const renderer=create();assert.equal(renderer.keys.length,17);assert.equal(new Set(renderer.keys).size,17);
+assert(!renderer.keys.includes('erase'),'Retired Erase must not be offered or rendered');
+assert.throws(()=>renderer.render({}, {},'erase',.5,192,116),/Unknown/);
 for(const [index,key]of renderer.keys.entries()){
   assert.equal(renderer.render({}, {},key,.35,192,116),surface);
   assert(calls.some(call=>call[0]==='kind'&&call[1]===index));
@@ -34,7 +36,7 @@ assert.throws(()=>renderer.render({}, {},'fade',.5,192,116),/unavailable/);
 assert.throws(()=>new Function('document',`${source};return createTransitionRenderer();`)({createElement:()=>({getContext:()=>null})}),/WebGL 2/);
 const catalog=readProjectSchemaSources();
 for(const key of renderer.keys)assert.match(catalog,new RegExp(`=>\\s*"${key}"`));
-console.log('PASS: all 18 compositor keys, bounded shared GPU resources, explicit failure, and idempotent cleanup. Mocked GL does not establish shader pixels.');
+console.log('PASS: all 17 compositor keys, bounded shared GPU resources, explicit failure, and idempotent cleanup. Mocked GL does not establish shader pixels.');
 
 // Exercise the actual gallery script, including category refresh and teardown.
 const gallerySource=readFileSync(new URL('../assets/transition-gallery.js',import.meta.url),'utf8');
@@ -47,7 +49,7 @@ const document={hidden:false,querySelector:()=>gallery,createElement:()=>({getCo
 const task=new AsyncFunction('document','createTransitionRenderer','requestAnimationFrame','cancelAnimationFrame','MutationObserver','matchMedia','performance','dioxus',gallerySource)(
   document,()=>{contexts++;return {render:()=>{draws++;return {};},dispose:()=>released++};},callback=>{frames.set(1,callback);return 1;},id=>frames.delete(id),
   class{constructor(callback){observer=callback;}observe(_,options){observed=true;observerOptions=options;}disconnect(){observed=false;}},()=>({matches:reduced}),{now:()=>0},{recv:()=>new Promise(resolve=>receive=resolve)});
-assert.equal(contexts,1,'All 18 samples must share a context');assert(observed);assert.equal(frames.size,0,'Idle cards must not run animation loops');
+assert.equal(contexts,1,'All 17 samples must share a context');assert(observed);assert.equal(frames.size,0,'Idle cards must not run animation loops');
 listeners.get('pointerover')({target:cards[1]});assert.equal(frames.size,1);frames.get(1)(750);
 documentListeners.get('visibilitychange')();assert.equal(frames.size,0,'Hidden documents stop samples');
 reduced=true;listeners.get('focusin')({target:cards[2]});assert.equal(frames.size,0,'Reduced motion disables animated samples');
@@ -64,7 +66,7 @@ const timelineTask=new AsyncFunction('document','createTransitionRenderer','requ
   {...document,querySelector:selector=>{timelineRoot=selector;return gallery;}},
   ()=>({render:()=>{timelineDraws++;return {};},dispose:()=>timelineReleased++}),()=>1,()=>{},
   class{observe(){}disconnect(){}},()=>({matches:true}),{now:()=>0},{recv:()=>new Promise(resolve=>stopTimeline=resolve)});
-assert.equal(timelineRoot,'#editor-timeline');assert.equal(timelineDraws,18);
+assert.equal(timelineRoot,'#editor-timeline');assert.equal(timelineDraws,17);
 stopTimeline({stop:true});await timelineTask;assert.equal(timelineReleased,1);assert.equal(listeners.size,0);
 const tracks=readFileSync(new URL('../src/app/features/editor/editor_timeline_tracks.rs',import.meta.url),'utf8');
 assert.match(tracks,/if let Some\(effect\)=effect\s*\{\s*canvas\s*\{[^}]*"data-transition-kind":effect\.kind\.key\(\)/);

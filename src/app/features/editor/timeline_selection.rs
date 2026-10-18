@@ -6,7 +6,9 @@ mod gestures;
 
 pub(super) use gestures::{arm, move_pointer};
 #[cfg(test)]
-use gestures::{gesture_ids, magnetic_group_delta};
+use gestures::gesture_ids;
+#[cfg(test)]
+use gestures::magnetic_group_delta;
 
 #[derive(Clone, PartialEq)]
 struct GroupDrag {

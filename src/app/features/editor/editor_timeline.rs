@@ -6,6 +6,8 @@ use super::*;
 mod layout;
 #[path = "timeline/ruler.rs"]
 mod ruler;
+#[path = "timeline/scrub.rs"]
+mod scrub;
 #[path = "timeline/speed_picker.rs"]
 mod speed_picker;
 #[path = "timeline/toolbar.rs"]
@@ -13,6 +15,7 @@ mod toolbar;
 
 use layout::{TrackDensityPreference, trap_expanded_timeline_focus};
 use ruler::{RulerModel, RulerSignals, render_timeline_ruler};
+use scrub::use_timeline_scrub;
 pub(super) use speed_picker::TrackSpeedPicker;
 use toolbar::{ToolbarModel, ToolbarSignals, render_timeline_toolbar};
 
@@ -55,7 +58,7 @@ pub(super) fn TimelineView(
     let playing = playing;
     let playhead_seconds = playhead_seconds;
     let scrubbing = use_signal(|| false);
-    let resume_after_scrub = use_signal(|| false);
+    let scrub=use_timeline_scrub(session,playing,playhead_seconds,scrubbing);
     let dragging_clip = use_signal(|| None::<TimelineClipDrag>);
     let magnetic_snapping = use_signal(|| true);
     let mut timeline_minimized = use_signal(|| false);
@@ -191,9 +194,20 @@ pub(super) fn TimelineView(
     let frame_rate_denominator = project.frame_rate.denominator;
     let duration = project.duration_ticks.max(1);
     let duration_seconds = duration as f64 / f64::from(ticks_per_second.max(1));
+    let fallback_map=use_hook(||TimelineTimeMap::new(&project));
+    let map_cache=use_memo(move || {
+        let active=session.read();
+        let map=active.as_ref().map(|active|TimelineTimeMap::new(&active.project)).unwrap_or_else(||fallback_map.clone());
+        let wire=serde_json::to_string(&map).unwrap_or_default();
+        (std::rc::Rc::new(map),wire)
+    });
+    let cached_map=map_cache.read();
+    let time_map=&cached_map.0;
+    let time_map_wire=cached_map.1.clone();
+    let display_duration_seconds=time_map.display_duration() as f64/f64::from(ticks_per_second.max(1));
     let current_seconds = playhead_seconds().clamp(0.0, duration_seconds);
     let playhead_percent = if duration_seconds > 0.0 {
-        current_seconds * 100.0 / duration_seconds
+        time_map.percent_seconds(current_seconds)
     } else {
         0.0
     };
@@ -286,19 +300,20 @@ pub(super) fn TimelineView(
     let content_pixels =
         (timeline_scroll_width() - TIMELINE_FIXED_RAILS).max(content_viewport_pixels * zoom);
     let visible_start_seconds =
-        (timeline_scroll_left() / content_pixels * duration_seconds).clamp(0.0, duration_seconds);
+        (timeline_scroll_left() / content_pixels * display_duration_seconds).clamp(0.0, display_duration_seconds);
     let visible_end_seconds = ((timeline_scroll_left() + content_viewport_pixels) / content_pixels
-        * duration_seconds)
-        .clamp(visible_start_seconds, duration_seconds);
-    let ruler_interval = nice_timeline_interval(duration_seconds * 90.0 / content_pixels);
+        * display_duration_seconds)
+        .clamp(visible_start_seconds, display_duration_seconds);
+    let ruler_interval = nice_timeline_interval(display_duration_seconds * 90.0 / content_pixels);
     let first_tick = ((visible_start_seconds / ruler_interval).floor() as i64 - 1).max(0) as u64;
     let last_tick = ((visible_end_seconds / ruler_interval).ceil() as u64 + 1)
-        .min((duration_seconds / ruler_interval).ceil() as u64);
+        .min((display_duration_seconds / ruler_interval).ceil() as u64);
     let show_milliseconds = ruler_interval < 1.0;
     let mut ruler_ticks = Vec::with_capacity((last_tick.saturating_sub(first_tick) + 1) as usize);
     for tick in first_tick..=last_tick {
-        let seconds = (tick as f64 * ruler_interval).min(duration_seconds);
-        let left = seconds * 100.0 / duration_seconds.max(f64::EPSILON);
+        let seconds = (tick as f64 * ruler_interval).min(display_duration_seconds);
+        let left = seconds * 100.0 / display_duration_seconds.max(f64::EPSILON);
+        let playback_seconds=time_map.timeline(seconds*f64::from(ticks_per_second.max(1)))/f64::from(ticks_per_second.max(1));
         let class = if left <= f64::EPSILON {
             "timeline-ruler-tick start"
         } else if left >= 100.0 - f64::EPSILON {
@@ -309,7 +324,7 @@ pub(super) fn TimelineView(
         ruler_ticks.push((
             tick,
             left,
-            fmt_timeline_time(seconds, show_milliseconds),
+            fmt_timeline_time(playback_seconds, show_milliseconds),
             class,
         ));
     }
@@ -323,7 +338,7 @@ pub(super) fn TimelineView(
             ruler_ticks.remove(last_index - 1);
         }
     }
-    let ruler_step_percent = ruler_interval * 100.0 / duration_seconds.max(f64::EPSILON);
+    let ruler_step_percent = ruler_interval * 100.0 / display_duration_seconds.max(f64::EPSILON);
 
     let toolbar_signals = ToolbarSignals {
         timeline_expanded,
@@ -368,14 +383,11 @@ pub(super) fn TimelineView(
     };
     let ruler_signals = RulerSignals {
         scrubbing,
-        resume_after_scrub,
-        playhead_seconds,
-        playing,
+        scrub,
         magnetic_snapping,
     };
     let ruler_model = RulerModel {
-        duration,
-        duration_seconds,
+        time_map:time_map.clone(),
         ticks_per_second,
         frame_rate_numerator,
         frame_rate_denominator,
@@ -394,6 +406,7 @@ pub(super) fn TimelineView(
                 if compact {" compact"}else{""},
             ),
             id: "editor-timeline",
+            "data-timeline-time-map":time_map_wire,
             role:if timeline_expanded(){"dialog"}else{"region"},
             aria_modal:timeline_expanded().then_some("true"),
             aria_label:if timeline_expanded(){"Expanded timeline"}else{"Timeline"},

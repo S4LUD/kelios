@@ -269,6 +269,19 @@ fn legacy_transition_json_keeps_overlap_semantics() {
             .is_none()
     );
 }
+
+#[test]
+fn retired_erase_loads_as_overlap_without_changing_saved_timing() {
+    let mut p=fixture();
+    p.apply_edit(set(1_000_000)).unwrap();
+    let mut saved=serde_json::to_value(&p).unwrap();
+    saved["tracks"][0]["clips"][0]["transition_out"]["kind"]="erase".into();
+    let loaded=decode_manifest(&serde_json::to_vec(&saved).unwrap(),"inserted").unwrap();
+    assert_eq!(loaded,p,"Retiring a style must not drop a clip, gap, source range or project timing");
+    let encoded=serde_json::to_value(&loaded).unwrap();
+    assert_eq!(encoded["tracks"][0]["clips"][0]["transition_out"]["kind"],"fade");
+    assert!(TransitionKind::ALL.iter().all(|kind|kind.key()!="erase"));
+}
 #[test]
 fn invalid_inserted_edit_is_atomic() {
     let mut p = fixture();

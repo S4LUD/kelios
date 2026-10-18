@@ -16,12 +16,12 @@ assert.doesNotMatch(readNativeProposalSources(),/operation.is_video_transition_e
 assert.match(read('crates/kelios-project/src/duration.rs'),/matches!\(self, Self::SetTransition \{ \.\. \} \| Self::SetTransitions \{ \.\. \}\)/);
 assert.match(read('crates/kelios-project/src/edits.rs'),/EditOperation::SetTransitions \{ scope, transition \} =>/);
 assert.match(read('src/app/features/editor/editor_video_adjustments.rs'),/aria_label:"Video adjustment scope"/);
-assert.match(read('src/app/features/editor/editor_transitions.rs'),/aria_label:"Transition scope"/);
 const panel=read('src/app/features/editor/editor_transitions.rs');
 assert(!panel.includes('"Apply transition"'),'Selecting a style must not require a second Apply click');
-assert.match(panel,/kind.set\(value.into\(\)\);apply.call/,'Style selection must submit the edit directly');
-assert.match(panel,/or_else\(\|\|cuts.first\(\)\)/,'Opening the panel without a valid selection must resolve an available cut');
-assert.match(panel,/flush_editor_edits\(\).await;playhead_seconds.set/,'Preview must wait for the selected transition to save');
+assert.match(panel,/if has_cut \{apply.call\(value.into\(\)\);\}/,'Style selection applies directly to a chosen cut');
+assert.match(panel,/find\(\|cut\|cut.from_clip_id==selected\)/,'Only the clicked cut may receive the transition');
+assert.doesNotMatch(panel,/SettingsSelect|"Placement"|"Apply to"|"Video cut"|editor-transition-duration|cuts.first\(\)/,'Do not ask users to configure or silently default a cut');
+assert.doesNotMatch(panel,/Preview cut|Styles apply immediately\.|editor-transition-actions/,'Transition picker must not render the removed preview footer');
 const opening=read('src/app/screens/editor_window.rs').split('let open_transition=')[1].split('use_context_provider')[0];
 assert(opening.includes('preventScroll:true'),'Opening a cut must focus without scrolling the editor');
 assert(!opening.includes('scroll_into_view'),'Opening a cut must not jump the layout');
