@@ -1,7 +1,11 @@
 use super::*;
 
+pub(super) fn shows_project_name(workspace:&str)->bool {
+    workspace.starts_with("editor")&&workspace!="editor-opening"
+}
+
 #[component]
-pub(super) fn WindowChrome(maximizable: bool) -> Element {
+pub(super) fn WindowChrome(maximizable: bool,#[props(default)] project:Option<project_name_editor::ProjectNameState>) -> Element {
     rsx! {
         header {
             class: "app-titlebar",
@@ -14,6 +18,9 @@ pub(super) fn WindowChrome(maximizable: bool) -> Element {
             div { class: "app-titlebar-brand", "data-tauri-drag-region": true,
                 KeliosLogo {}
                 span { "Kelios" }
+            }
+            if let Some(state)=project {
+                project_name_editor::ProjectNameEditor {key:"{state.owner}",state}
             }
             div {
                 class: "app-window-actions",
@@ -44,4 +51,28 @@ fn invoke_window_action(command: &'static str) {
     spawn(async move {
         let _ = invoke(command, JsValue::UNDEFINED).await;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dioxus::dioxus_core::{VirtualDom,Mutation,AttributeValue};
+    fn fixture()->Element {
+        let route=consume_context::<String>();
+        let rename=use_callback(|_:String|{});
+        let project=shows_project_name(&route).then(||project_name_editor::ProjectNameState {
+            owner:"fixture".into(),name:"My recording".into(),busy:false,rename,
+        });
+        rsx!{WindowChrome {maximizable:route.starts_with("editor"),project}}
+    }
+    #[test]
+    fn filename_control_mounts_in_the_real_editor_direct_route() {
+        for (route,visible) in [("editor",true),("editor-direct",true),("editor-opening",false),("projects",false),("recorder",false),("settings",false)] {
+            let mut dom=VirtualDom::new(fixture);dom.provide_root_context(route.to_owned());
+            let mutations=dom.rebuild_to_vec();
+            let input=mutations.edits.iter().any(|edit|matches!(edit,
+                Mutation::SetAttribute {name:"aria-label",value:AttributeValue::Text(value),..} if value=="Rename My recording"));
+            assert_eq!(input,visible,"Project name visibility in {route}");
+        }
+    }
 }

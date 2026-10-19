@@ -3,6 +3,13 @@ name = "kelios-capture"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+caret-diagnostics = []
+
+[[example]]
+name = "caret-diagnostics"
+required-features = ["caret-diagnostics"]
+
 [dependencies]
 anyhow = "1.0.104"
 crossbeam-channel = "0.5.17"
@@ -11,7 +18,7 @@ tracing = "0.1.44"
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-core = "0.62.2"
 windows = { version = "0.62.2", features = ["Graphics_Capture", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_Graphics_DirectComposition", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dwm", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_System_WinRT", "Win32_System_WinRT_Direct3D11",
-    "Win32_System_WinRT_Graphics_Capture", "System", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }
+    "Win32_System_WinRT_Graphics_Capture", "System", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_UI_Accessibility", "Win32_System_Ole", "Win32_System_Variant"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 xcap = { version = "0.9.8", default-features = false }

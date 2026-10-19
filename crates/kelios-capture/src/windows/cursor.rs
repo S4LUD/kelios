@@ -79,6 +79,7 @@ pub(super) fn spawn_cursor_thread(
             let mut previous_keys = [false; 256];
             let mut last_keyboard_poll = Instant::now() - Duration::from_millis(20);
             let mut typing_tracker = caret::TypingTracker::default();
+            let mut caret_reader = caret::CaretReader::default();
             let own_process_id = unsafe { GetCurrentProcessId() };
             while !stop.load(Ordering::Relaxed) {
                 let base_kind = if suppressed.load(Ordering::Acquire) {
@@ -101,8 +102,9 @@ pub(super) fn spawn_cursor_thread(
                     let allowed = foreground_typing_allowed(&target, bounds, own_process_id)
                         && !suppressed.load(Ordering::Acquire)
                         && !drawing_cursor.load(Ordering::Acquire);
+                    if !allowed { caret_reader.clear(); }
                     let (focus, activity) = typing_tracker.update(now, typing, allowed, || {
-                        caret::foreground_caret(&target, bounds)
+                        caret_reader.query(&target, bounds)
                     });
                     cursor.lock().unwrap().typing_focus = focus;
                     if activity {

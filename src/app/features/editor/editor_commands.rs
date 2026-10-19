@@ -12,6 +12,7 @@ mod playback_edits;
 pub(super) use mutation_queue::{
     editor_edits_pending, editor_idle_revision, flush_editor_edits, submit_editor_drag_edit,
     use_editor_mutation_queue, wait_for_editor_edits,
+    rebind_renamed_project,
 };
 // Preserve the named guard path even when callers infer its return type.
 pub(super) use history::{

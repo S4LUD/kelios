@@ -216,10 +216,10 @@ mod project_deletion_export_tests {
 }
 
 #[tauri::command]
-async fn rename_editor_project(name: String, app: tauri::AppHandle) -> OpResult<EditorSession> {
+async fn rename_editor_project(name: String, expected_revision:EditorRevision, app: tauri::AppHandle) -> OpResult<EditorSession> {
     match tauri::async_runtime::spawn_blocking(move || {
         let state: State<AppState> = app.state();
-        rename_editor_project_blocking(name, app.clone(), state)
+        rename_editor_project_blocking(name, expected_revision, app.clone(), state)
     })
     .await
     {

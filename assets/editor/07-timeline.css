@@ -177,6 +177,8 @@ button.timeline-add-button:hover .timeline-add-icon { background: rgba(255, 255,
 
 
 .timeline-clip {
+    --clip-selection-start: 0px;
+    --clip-selection-end: 0px;
     position: absolute;
     top: 5px;
     bottom: 5px;
@@ -199,12 +201,19 @@ button.timeline-add-button:hover .timeline-add-icon { background: rgba(255, 255,
 .timeline-caption-clip { cursor: grab; }
 .timeline-caption-clip.invalid { border-color:#df6579; opacity:.7; }
 .timeline-caption-label { padding: 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.timeline-clip.selected { border-color: rgba(168, 229, 244, 0.92); box-shadow: inset 0 0 0 1px rgba(168, 229, 244, 0.3); }
+/* Paint selection above thumbnails/waveforms, below trim handles. The fixed
+   border box and pointer hit regions never grow when selection changes. */
+.timeline-clip.selected::after { content:""; position:absolute; z-index:3; inset:0 var(--clip-selection-end) 0 var(--clip-selection-start); box-sizing:border-box; border:2px solid #fff; border-radius:inherit; pointer-events:none; }
 .timeline-clip.dragging { z-index: 45; cursor: grabbing; filter: brightness(1.16); opacity: 0.92; }
+/* Lift the entire selected card, including its content and handles, above the
+   cut's transition marker (50), without moving either card or marker. */
+.timeline-clip.selected { z-index:51; border-color:transparent; box-shadow:none; opacity:1; }
 .timeline-clip.muted { opacity: 0.48; }
 .timeline-clip.muted.dragging { opacity: 0.62; }
-.timeline-clip.cut-before { clip-path: inset(0 0 0 2px round 7px); }
-.timeline-clip.cut-after { clip-path: inset(0 2px 0 0 round 7px); }
+.timeline-clip.selected:is(.muted,.dragging) { opacity:1; }
+.timeline-clip.selected.muted > :is(.timeline-clip-frames,.timeline-waveform,.timeline-clip-name,.timeline-element-label,.timeline-caption-label) { opacity:.48; }
+.timeline-clip.cut-before { --clip-selection-start:2px; clip-path: inset(0 0 0 2px round 7px); }
+.timeline-clip.cut-after { --clip-selection-end:2px; clip-path: inset(0 2px 0 0 round 7px); }
 .timeline-clip.cut-before.cut-after { clip-path: inset(0 2px round 7px); }
 
 .timeline-clip-frames { position: absolute !important; z-index: 0 !important; inset: 0; display: flex; padding: 0 !important; pointer-events: none; }
@@ -215,7 +224,7 @@ button.timeline-add-button:hover .timeline-add-icon { background: rgba(255, 255,
 .timeline-element-label svg { flex: 0 0 auto; }
 .timeline-element-label span { overflow: hidden; font-size: var(--type-metadata); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .timeline-clip-resize-handle { position: absolute; z-index: 4; top: 0; bottom: 0; width: 10px; cursor: ew-resize; touch-action: none; }
-.timeline-clip-resize-handle::after { position: absolute; top: 50%; width: 2px; height: 22px; content: ""; background: var(--accent-light); border-radius: 999px; opacity: .82; transform: translateY(-50%); }
+.timeline-clip-resize-handle::after { position: absolute; top: 50%; width: 4px; height: min(22px,calc(100% - 8px)); content: ""; background: #fff; border-radius: 999px; opacity: 1; transform: translateY(-50%); }
 .timeline-clip-resize-handle.start { left: 0; }
 .timeline-clip-resize-handle.end { right: 0; }
 .timeline-clip-resize-handle.start::after { left: 3px; }

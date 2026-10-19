@@ -34,5 +34,5 @@ fn both_panels_show_all_presets_once_in_named_groups_without_scope_or_category_s
             Mutation::SetAttribute {name:"aria-label",value:AttributeValue::Text(label),..} if *label==category)).count(),2);
     }
     assert!(!mutations.edits.iter().any(|edit|matches!(edit,
-        Mutation::SetAttribute {name:"aria-label",value:AttributeValue::Text(label),..} if *label=="Filter scope" || *label=="Filter category")));
+            Mutation::SetAttribute {name:"aria-label",value:AttributeValue::Text(label),..} if *label=="Filter scope" || *label=="Filter category" || *label=="Search filters")));
 }

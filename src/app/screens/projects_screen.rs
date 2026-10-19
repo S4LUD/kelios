@@ -65,13 +65,15 @@ pub(super) fn ProjectsScreen(
                 ProjectSelectionControls { recordings, selected, selecting, busy, loading, error, disabled: recording_active, toolbar_only: true }
             }
             section { class: "project-picker-content", aria_busy: loading(),
-                if loading() && !initialized() {
-                    div { class: "project-picker-empty", "Loading projects…" }
-                } else if recordings.read().is_empty() {
-                    div { class: "project-picker-empty",
-                        Clapperboard { size: 30, stroke_width: 2 }
-                        h2 { "No recordings yet" }
-                        p { "Record something in Kelios and it will appear here automatically." }
+                if recordings.read().is_empty() {
+                    // The header refresh icon is the only loading indicator.
+                    // Do not flash the empty-library message before the first response.
+                    if initialized() {
+                        div { class: "project-picker-empty",
+                            Clapperboard { size: 30, stroke_width: 2 }
+                            h2 { "No recordings yet" }
+                            p { "Record something in Kelios and it will appear here automatically." }
+                        }
                     }
                 } else {
                     div { class: "project-picker-grid",

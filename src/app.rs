@@ -42,6 +42,7 @@ pub fn App() -> Element {
     pro_features::use_pro_ui();
     let workspace_transition = use_signal(|| WorkspaceTransition::Idle);
     let initial_editor_session = use_signal(|| None::<EditorSessionInfo>);
+    let project_header=use_signal(||None::<project_name_editor::ProjectNameState>);
     let mut status = use_signal(StatusInfo::default);
     let mut done = use_signal(|| None::<RecordingDone>);
     let mut error = use_signal(String::new);
@@ -422,7 +423,7 @@ pub fn App() -> Element {
         ProFeatures {}
         PreferencesLoader { state: preferences, error }
         dev_recording_settings::DevRecordingAccessLoader { access: dev_recording_access }
-        WindowChrome { maximizable: window_maximizable }
+        WindowChrome { maximizable: window_maximizable,project:if window_chrome::shows_project_name(&workspace.read()) {project_header()}else{None} }
         WorkspaceSwitcher { workspace, error, transition: workspace_transition, disabled: busy() || (recording && !dev_recording_access()) }
         if matches!(workspace_transition(),WorkspaceTransition::OpeningEditor|WorkspaceTransition::PreparingEditor|WorkspaceTransition::RevealingEditor) {
             workspace_switcher::EditorOpeningShell { revealing:workspace_transition()==WorkspaceTransition::RevealingEditor }
@@ -433,6 +434,7 @@ pub fn App() -> Element {
             } else if workspace.read().starts_with("editor") {
                 EditorWindow {
                     initial_session: initial_editor_session,
+                    project_header,
                     on_projects: move |_| workspace_switcher::transition_main_workspace(false, "projects", workspace, error, workspace_transition),
                 }
             } else if workspace.read().as_str() == "projects" {

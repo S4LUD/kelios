@@ -1,5 +1,16 @@
 use super::*;
-pub(crate) const ALGORITHM_VERSION:u32=4;
+pub(crate) const ALGORITHM_VERSION:u32=7;
+#[path="canvas_follow/motion.rs"]
+mod motion;
+#[cfg(test)]
+#[path="canvas_follow/repair_tests.rs"]
+mod repair_tests;
+#[cfg(test)]
+#[path="canvas_follow/interpolation_tests.rs"]
+mod interpolation_tests;
+#[cfg(test)]
+#[path="canvas_follow/startup_tests.rs"]
+mod startup_tests;
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(rename_all="snake_case")]
@@ -30,18 +41,33 @@ pub struct CanvasFollowPlan {
     #[serde(default,skip_serializing_if="is_zero")]
     pub smoothing_ticks:u64,
     pub points:Vec<CanvasFollowPoint>,
+    /// Version 6 can drive selected repaired-caret segments with a linear
+    /// target ramp. Entries identify the segment's left point, not frames.
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub caret_ramp_starts:Vec<u64>,
 }
 
 impl CanvasFollowPlan {
+    fn valid_ramps(&self)->bool {
+        if self.caret_ramp_starts.is_empty() {return true;}
+        if self.version<6||self.settings.mode==CanvasFollowMode::Mouse
+            ||self.caret_ramp_starts.len()>=self.points.len()
+            ||self.caret_ramp_starts.windows(2).any(|pair|pair[0]>=pair[1]) {return false;}
+        self.caret_ramp_starts.iter().all(|at| {
+            let Ok(index)=self.points.binary_search_by_key(at,|point|point.at_ticks) else {return false;};
+            let Some(right)=self.points.get(index+1).copied() else {return false;};
+            let reached=motion::position_on_segment(self.points[index],Some(right),right.at_ticks,self.smoothing_ticks,true);
+            (reached.0-f64::from(right.x)).abs()<=1.0&&(reached.1-f64::from(right.y)).abs()<=1.0
+        })
+    }
+
     pub fn position_at(&self,ticks:u64)->(f64,f64) {
         if self.points.is_empty() {return (5000.0,5000.0);}
         let index=self.points.partition_point(|point|point.at_ticks<=ticks);
         let left=self.points[index.saturating_sub(1)];
         if matches!(self.version,2..=ALGORITHM_VERSION) {
-            let target=left.target.unwrap_or([left.x,left.y]);
-            let remaining=(-(ticks.saturating_sub(left.at_ticks) as f64)/self.smoothing_ticks.max(1) as f64).exp();
-            let axis=|from:u16,to:u16|(f64::from(to)+(f64::from(from)-f64::from(to))*remaining).round();
-            return (axis(left.x,target[0]),axis(left.y,target[1]));
+            return motion::position_on_segment(left,self.points.get(index).copied(),ticks,self.smoothing_ticks,
+                self.version>=6&&self.caret_ramp_starts.binary_search(&left.at_ticks).is_ok());
         }
         let right=self.points.get(index).copied().unwrap_or(left);
         let progress=if right.at_ticks>left.at_ticks {(ticks.saturating_sub(left.at_ticks) as f64/(right.at_ticks-left.at_ticks) as f64).clamp(0.0,1.0)}else{0.0};
@@ -88,6 +114,9 @@ impl ProjectManifest {
             || plan.points.iter().any(|point|point.x>10_000||point.y>10_000||point.at_ticks>owner.unwrap().duration_ticks
                 || (plan.version>=2)!=point.target.is_some() || point.target.is_some_and(|target|target.iter().any(|value|*value>10_000)))
             || plan.points.windows(2).any(|pair|pair[0].at_ticks>=pair[1].at_ticks) {
+            return Err(ProjectValidationError::InvalidOutputCanvas);
+        }
+        if !plan.valid_ramps() {
             return Err(ProjectValidationError::InvalidOutputCanvas);
         }
         Ok(())

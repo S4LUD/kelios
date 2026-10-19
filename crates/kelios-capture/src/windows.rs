@@ -73,6 +73,8 @@ use windows::{
 
 mod cursor;
 mod caret;
+#[cfg(feature = "caret-diagnostics")]
+pub use caret::diagnostics::run_caret_geometry_probe;
 mod gpu_preview;
 pub use gpu_preview::{GpuPreviewHost, GpuPreviewTile, GpuPreviewPixels, GpuPreviewFeed,GpuMediaCommand,GpuMediaControl};
 mod model;

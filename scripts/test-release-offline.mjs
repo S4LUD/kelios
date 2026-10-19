@@ -39,6 +39,7 @@ const checks = [
   'test-preview-replay.mjs',
   'test-preview-handoff.mjs',
   'test-project-opening.mjs',
+  'test-project-name.mjs',
   'test-dropdown-placement.mjs',
   'test-filter-samples.mjs',
   'test-editor-css-loading.mjs',

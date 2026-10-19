@@ -46,6 +46,31 @@ assert(pin.includes('if open {settings} else {menu.unwrap_or(selection)}'),'A ch
 assert(!read('src/app/features/editor/selection/gestures.rs').includes('actions.settings_open.set(false)'),'Pressing outside the inspector must not dismiss it before a drag');
 assert(!read('src/app/features/editor/caption_timeline.rs').includes('actions.settings_open.set(false)'),'Caption presses must not dismiss a pinned inspector');
 
+// Reading-heavy Creator tools must not inherit 9px sidebar descriptions.
+const creatorCss=read('assets/editor/09-creator.css');
+const creatorUi=read('src/app/features/editor/creator_tools.rs');
+assert(creatorUi.includes('app-dialog-body creator-tools-body'));
+assert(creatorUi.includes('creator-cleanup-intro')&&creatorUi.includes('Nothing is removed automatically.'));
+assert.match(creatorUi,/button \{class:"app-primary-action",disabled:scanning\(\)\|\|cleanup_track\(\).is_empty\(\)/,
+  'Scanning keeps its existing eligibility guard and a clear primary action');
+assert.match(creatorCss,/#creator-tools-dialog \.editor-panel-hint \{[^}]*color:var\(--text-soft\);[^}]*font-size:14px;[^}]*line-height:1\.6;/);
+assert.match(creatorCss,/#creator-tools-dialog \.creator-tools-body \{[^}]*min-height:0;[^}]*overflow-y:auto;/,
+  'Long results and small windows scroll inside the dialog without hiding Close');
+assert.match(creatorCss,/#creator-tools-dialog \.picker-wrap \{ width:100%; max-width:none; \}/);
+const luminance=hex=>{
+  const rgb=hex.match(/../g).map(value=>parseInt(value,16)/255).map(value=>value<=.04045?value/12.92:((value+.055)/1.055)**2.4);
+  return rgb[0]*.2126+rgb[1]*.7152+rgb[2]*.0722;
+};
+const contrast=(a,b)=>{const values=[luminance(a),luminance(b)].sort((a,b)=>b-a);return (values[0]+.05)/(values[1]+.05);};
+const theme=read('assets/styles.css');
+const text=theme.match(/--text-soft:\s*#([0-9a-f]{6})/i)[1];
+const surface=theme.match(/--surface-raised:\s*#([0-9a-f]{6})/i)[1];
+assert(contrast(text,surface)>=4.5,'Creator body copy must have readable contrast on the raised surface');
+for(const selector of ['#creator-tools-dialog button.app-primary-action {','#creator-tools-dialog button.app-primary-action:hover:not(:disabled) {']){
+  const rule=creatorCss.slice(creatorCss.indexOf(selector)).split('}')[0];
+  assert(contrast('ffffff',rule.match(/background:#([0-9a-f]{6})/i)[1])>=4.5,'Primary action labels must remain readable in normal/hover states');
+}
+
 // Optional generated index validates the packager, not merely Rust source order.
 if (process.argv[2]) {
   const indexPath = process.argv[2];

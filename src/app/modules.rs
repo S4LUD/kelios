@@ -38,6 +38,8 @@ mod feedback_settings;
 mod invisible_notes;
 #[path = "components/window_chrome.rs"]
 mod window_chrome;
+#[path = "components/project_name_editor.rs"]
+mod project_name_editor;
 #[path = "components/workspace_switcher.rs"]
 mod workspace_switcher;
 
@@ -58,6 +60,8 @@ mod editor_audio_playback;
 mod editor_camera_playback;
 #[path = "features/editor/editor_commands.rs"]
 mod editor_commands;
+#[path = "features/editor/project_name.rs"]
+mod project_name;
 #[path = "features/editor/editor_export.rs"]
 mod editor_export;
 #[path = "features/editor/editor_playback.rs"]

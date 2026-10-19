@@ -48,7 +48,6 @@ fn adjustment_group(property:VideoAdjustmentProperty)->&'static str {
 
 #[component]
 pub(super) fn FilterPanel(session:Signal<Option<EditorSessionInfo>>,#[props(default)] clip_id:Option<String>,busy:Signal<bool>,error:Signal<String>,can_undo:Signal<bool>,can_redo:Signal<bool>)->Element {
-    let mut query=use_signal(String::new);
     let mut categories=Vec::new();
     for preset in filter_presets() {if !categories.contains(&preset.category.as_str()) {categories.push(preset.category.as_str());}}
     let scope=session.read().as_ref().and_then(|active|enhance_scope(&active.project,clip_id.as_deref()));
@@ -59,18 +58,15 @@ pub(super) fn FilterPanel(session:Signal<Option<EditorSessionInfo>>,#[props(defa
         let clip=match clip_id.as_deref() {Some(id)=>track.clips.iter().find(|clip|clip.id==id),None=>track.clips.first()}?;
         active.asset_paths.iter().find(|path|path.asset_id==clip.asset_id)?.thumbnail_path.as_ref().map(|path|convert_file_src(path))
     });
-    use_filter_gallery(sample_namespace.clone(),thumbnail,query());
+    use_filter_gallery(sample_namespace.clone(),thumbnail);
     rsx! {section {class:"editor-filter-panel",
-        p {class:"editor-panel-hint",if clip_id.is_some() {"Filters apply only to this clip. Fine-tune it with right-click → Enhance."}else{"Filters apply to the whole main video track. For one clip, right-click it and choose Filters."}}
         if scope.is_none(){p {class:"editor-panel-hint","No main video target is available."}}
-        label {class:"editor-filter-search","Search filters",input {r#type:"search",aria_label:"Search filters",placeholder:"Name or style…",value:"{query}",oninput:move |event|query.set(event.value())}}
         if saved.is_some_and(|settings|!filter_presets().iter().any(|preset|preset.settings==settings)){p {class:"editor-panel-hint","Current look: Custom · adjusted in Enhance"}}
         for category in categories {
-        if filter_presets().iter().any(|preset|preset.category==category && preset_catalog::matches(preset,category,&query())) {
         section {key:"{category}",class:"editor-filter-category",aria_label:"{category}",
             h3 {"{category}"}
             div {class:"editor-filter-grid",
-            for preset in filter_presets().iter().filter(|preset|preset.category==category && preset_catalog::matches(preset,category,&query())) {
+            for preset in filter_presets().iter().filter(|preset|preset.category==category) {
                 {let settings=preset.settings;rsx! {
                 button {key:"{preset.id}",r#type:"button",class:if saved==Some(settings){"editor-filter-card selected"}else{"editor-filter-card"},
                     aria_pressed:saved==Some(settings),disabled:busy()||scope.is_none(),title:format!("{} — {}{}",preset.name,preset.description,if preset.best_for.is_empty(){String::new()}else{format!(" · Best for: {}",preset.best_for)}),
@@ -83,11 +79,10 @@ pub(super) fn FilterPanel(session:Signal<Option<EditorSessionInfo>>,#[props(defa
             }
         }
         }
-        }
     }}
 }
 
-fn use_filter_gallery(namespace:String,source:Option<String>,query:String) {
+fn use_filter_gallery(namespace:String,source:Option<String>) {
     let mut evaluator=use_signal(||None::<document::Eval>);
     let mut registered_namespace=use_signal(||None::<String>);
     // Build the immutable LUT catalog once per mounted gallery, not on selection
@@ -97,7 +92,7 @@ fn use_filter_gallery(namespace:String,source:Option<String>,query:String) {
         config["cache_key"]=serde_json::to_value(preset.settings).unwrap_or_default();
         config
     }).collect::<Vec<_>>());
-    use_effect(use_reactive!(|(namespace,source,query)|{
+    use_effect(use_reactive!(|(namespace,source)|{
         let current=evaluator().unwrap_or_else(||{
             let current=document::eval(&format!("{}\n{}",include_str!("../../../../assets/thumbnail-colors.js"),include_str!("../../../../assets/filter-samples.js")));
             evaluator.set(Some(current));current
@@ -109,7 +104,7 @@ fn use_filter_gallery(namespace:String,source:Option<String>,query:String) {
             let _=current.send(serde_json::json!({"catalog":definitions}));
             registered_namespace.set(Some(namespace.clone()));
         }
-        let cards=filter_presets().iter().filter(|preset|preset_catalog::matches(preset,&preset.category,&query))
+        let cards=filter_presets().iter()
             .map(|preset|format!("editor-filter-sample-{namespace}-{}",preset.id)).collect::<Vec<_>>();
         let _=current.send(serde_json::json!({"source":source,"cards":cards}));
     }));

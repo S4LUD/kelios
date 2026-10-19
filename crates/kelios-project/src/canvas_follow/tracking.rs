@@ -15,6 +15,12 @@ impl AxisTracker {
         Self {goal:0.5,tracking:false,last_motion:None,last_position:None,direction:0,turn_anchor:5000,was_pointer:false}
     }
 
+    // Rejected anchor geometry is still keyboard activity. Keep an established
+    // caret track active without changing its position, direction or target.
+    pub fn retain_typing_motion(&mut self,time:u64) {
+        if self.tracking&&!self.was_pointer {self.last_motion=Some(time);}
+    }
+
     pub fn update(&mut self,coordinate:u16,time:u64,tps:u64,extent:f64,current:u16,pointer:bool) {
         if extent>=1.0 {return;}
         let old=self.last_position.unwrap_or(coordinate);

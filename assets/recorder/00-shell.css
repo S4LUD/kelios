@@ -17,6 +17,17 @@
 }
 .app-titlebar-brand { display: flex; height: 100%; align-items: center; gap: 8px; font-weight: 620; }
 .app-titlebar-brand .kelios-logo { display: block; width: 25px; height: 25px; flex: 0 0 auto; }
+.app-project-name { position:absolute; left:50%; transform:translateX(-50%); display:flex; align-items:center; gap:4px; width:max-content; max-width:min(420px,calc(100% - 300px)); min-width:0; height:34px; border:1px solid transparent; border-radius:7px; -webkit-app-region:no-drag; }
+.app-project-name.editing { width:min(420px,calc(100% - 300px)); background:var(--control-surface); border-color:var(--line-strong); }
+.app-project-name button.app-project-name-display { display:inline-flex; align-items:center; justify-content:center; gap:8px; width:auto; min-width:0; max-width:100%; min-height:32px; padding:4px 10px; color:var(--text); background:transparent; border:0; border-radius:6px; box-shadow:none; font:inherit; font-size:14px; line-height:22px; }
+.app-project-name button.app-project-name-display:hover:not(:disabled) { background:rgba(255,255,255,.06); transform:none; filter:none; }
+.app-project-name-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.app-project-name input { flex:1; width:0; min-width:0; height:32px; padding:0 8px; color:var(--text); background:transparent; border:0; outline:none; border-radius:6px; box-shadow:none; text-align:left; font:inherit; font-size:14px; user-select:text; -webkit-app-region:no-drag; }
+.app-project-name input:focus-visible { outline:2px solid var(--focus-ring); outline-offset:-2px; }
+.app-project-name input[readonly] { cursor:progress; }
+.app-project-name-icon { display:grid; width:14px; flex:0 0 14px; place-items:center; color:var(--text-soft); pointer-events:none; }
+.app-project-name button:is(.app-project-name-save,.app-project-name-cancel) { display:grid; place-items:center; width:28px; min-width:28px; height:28px; min-height:28px; padding:0; flex:0 0 28px; color:var(--text); background:transparent; border:0; border-radius:5px; box-shadow:none; }
+.app-project-name button:focus-visible { outline:2px solid var(--focus-ring); outline-offset:-2px; }
 .app-window-actions { display: flex; height: 100%; flex: 0 0 auto; align-items: center; }
 .app-window-actions button { display: grid; width: 40px; min-width: 40px; max-width: 40px; height: 40px; min-height: 40px; max-height: 40px; padding: 0; flex: 0 0 40px; place-items: center; color: inherit; background: transparent; border: 0; border-radius: 10px; box-shadow: none; }
 .app-window-actions button.app-window-maximize > span { grid-area: 1 / 1; display: grid; place-items: center; }

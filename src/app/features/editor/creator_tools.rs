@@ -79,19 +79,23 @@ pub(super) fn CreatorTools(
             if compact {Sparkles {size:18,stroke_width:2} span {"Creator"}}else{"Creator tools" span {class:"editor-pro-badge","Pro"}}
         }
         AppDialog {id:"creator-tools-dialog",title:"Creator tools",close_disabled:applying(),on_close:close,
-            div {class:"app-dialog-body",
+            div {class:"app-dialog-body creator-tools-body",
                 nav {class:"app-segmented-switch",aria_label:"Creator tools",
                     for (value,label) in [("cleanup","Cleanup"),("presets","Presets")] {button {class:if page()==value{"active"}else{""},aria_pressed:page()==value,onclick:move |_|{page.set(value.into());error.set(String::new());notice.set(String::new());},"{label}"}}
                 }
                 if page()=="cleanup" {
-                    p {class:"editor-panel-hint","Find quiet voice gaps locally with RNNoise voice-activity plus amplitude checks. If a transcript exists, also find repeated phrases. Suggestions may be intentional pauses or transcription errors. Nothing is removed automatically."}
+                    section {class:"creator-cleanup-intro",aria_label:"About audio cleanup",
+                        h3 {"Clean up spoken audio"}
+                        p {"Find quiet gaps in your voice track and repeated phrases when a transcript is available."}
+                        p {class:"creator-cleanup-safety","Runs on your device. Suggestions may include intentional pauses or transcript errors. Nothing is removed automatically."}
+                    }
                     label {"Voice track",SettingsSelect {aria_label:"Voice track",selected:cleanup_track,disabled:scanning(),on_change:move |_|{candidates.set(Vec::new());selected.set(Vec::new());},
                         options:session.read().as_ref().map(|s|s.project.tracks.iter().filter(|t|matches!(t.kind,TrackKind::Microphone|TrackKind::Audio|TrackKind::GeneratedVoice)).map(|t|(t.id.clone(),t.name.clone())).collect::<Vec<_>>()).unwrap_or_default()
                     }}
-                    button {disabled:scanning()||cleanup_track().is_empty(),onclick:move |_|{let Some(revision)=session.read().as_ref().and_then(|s|s.edit_revision.clone())else{return;};scanning.set(true);error.set(String::new());selected.set(Vec::new());owner.set(Some(revision.clone()));
+                    button {class:"app-primary-action",disabled:scanning()||cleanup_track().is_empty(),onclick:move |_|{let Some(revision)=session.read().as_ref().and_then(|s|s.edit_revision.clone())else{return;};scanning.set(true);error.set(String::new());selected.set(Vec::new());owner.set(Some(revision.clone()));
                         spawn(async move{let result=caption_call::<Vec<kelios_project::CleanupCandidate>>("get_editor_cleanup",serde_json::json!({"expectedRevision":revision,"trackId":cleanup_track()})).await;if scanning.try_read().is_err(){return;}match result{Ok(c)=>{if c.is_empty(){notice.set("No matching quiet gaps or repeated phrases found.".into());}candidates.set(c);},Err(e)=>error.set(e)}scanning.set(false);});
                     },if scanning(){"Finding suggestions…"}else{"Find suggestions"}}
-                    div {class:"creator-candidate-list",
+                    if !candidates().is_empty() {div {class:"creator-candidate-list",
                         for candidate in candidates() {
                             {
                                 let id=candidate.id.clone();let mark=id.clone();let ticks=candidate.start_ticks;
@@ -101,17 +105,17 @@ pub(super) fn CreatorTools(
                                 }button {onclick:move |_|{playing.set(false);let seconds=ticks as f64/1_000_000.0;playhead_seconds.set(seconds);if let Some(media)=editor_preview_media(){let _=media.pause();}seek_editor_media_to_timeline(seconds,false);open.set(false);},"Preview in editor"}}}
                             }
                         }
-                    }
+                    }}
                     if !selected().is_empty(){p {class:"editor-panel-hint","Remove only the selected ranges across linked tracks. Undo restores the complete edit; original media is never deleted."}
                         button {class:"app-primary-action",disabled:applying(),onclick:move |_|{let Some(revision)=owner()else{return;};applying.set(true);error.set(String::new());
                             spawn(async move{match caption_call::<EditorEditResult>("apply_editor_cleanup",serde_json::json!({"selected":selected(),"expectedRevision":revision})).await{Ok(result)=>{publish.call(result);candidates.set(Vec::new());selected.set(Vec::new());notice.set("Cleanup applied. Undo is available.".into());},Err(e)=>error.set(e)}applying.set(false);});
                         },if applying(){"Applying…"}else{"Remove reviewed ranges"}}
                     }
                 } else {
-                    p {class:"editor-panel-hint","Save the current canvas color/aspect, caption style, cursor size and camera layout as a reusable preset. Presets contain settings, not project media."}
+                    p {class:"editor-panel-hint","Reuse your canvas, caption, cursor and camera styling across projects. Presets save settings, not media."}
                     label {"Preset name",input {value:"{name}",maxlength:"80",placeholder:"My channel",oninput:move|e|name.set(e.value())}}
                     label {"Preferred export quality",SettingsSelect {aria_label:"Preferred export quality",selected:quality,disabled:saving(),options:vec![("standard".into(),"Standard".into()),("high".into(),"High".into()),("original".into(),"Source".into())]}}
-                    button {disabled:saving()||name().trim().is_empty(),onclick:move |_|{let Some(revision)=session.read().as_ref().and_then(|s|s.edit_revision.clone())else{return;};saving.set(true);error.set(String::new());
+                    button {class:"app-primary-action",disabled:saving()||name().trim().is_empty(),onclick:move |_|{let Some(revision)=session.read().as_ref().and_then(|s|s.edit_revision.clone())else{return;};saving.set(true);error.set(String::new());
                         spawn(async move{match caption_call::<String>("save_brand_preset",serde_json::json!({"name":name(),"quality":quality(),"expectedRevision":revision})).await{Ok(_)=>{name.set(String::new());notice.set("Preset saved.".into());refresh.call(());},Err(e)=>error.set(e)}saving.set(false);});
                     },if saving(){"Saving…"}else{"Save preset"}}
                     for preset in presets() {

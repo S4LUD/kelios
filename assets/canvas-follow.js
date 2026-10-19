@@ -2,7 +2,7 @@
 // or RAF: the existing preview clock calls this synchronously at its live time.
 const root=document.getElementById('editor-video-preview');
 let config={},stopped=false,wasFollowing=false;
-const upper=(array,time,key)=>{let low=0,high=array.length;while(low<high){const mid=(low+high)>>>1;if(array[mid][key]<=time)low=mid+1;else high=mid;}return low;};
+const upper=(array,time,key)=>{let low=0,high=array.length;while(low<high){const mid=(low+high)>>>1;if((key?array[mid][key]:array[mid])<=time)low=mid+1;else high=mid;}return low;};
 const clamp=value=>Math.max(0,Math.min(1,value));
 function clipPosition(clip,ticks) {
   const plan=config.plan;if(!clip||clip.asset!==plan?.source_asset_id)return null;
@@ -12,13 +12,18 @@ function clipPosition(clip,ticks) {
   const index=upper(points,source,'at_ticks');
   const a=points[Math.max(0,index-1)],b=points[index]||a;
   const p=b.at_ticks>a.at_ticks?clamp((source-a.at_ticks)/(b.at_ticks-a.at_ticks)):0;
-  const continuous=plan.version>=2&&plan.version<=4;
-  const remaining=continuous?Math.exp(-Math.max(0,source-a.at_ticks)/plan.smoothing_ticks):0;
+  const continuous=plan.version>=2&&plan.version<=7;
+  const elapsed=Math.max(0,source-a.at_ticks),tau=plan.smoothing_ticks;
+  const remaining=continuous?Math.exp(-elapsed/tau):0;
+  const ramps=plan.caret_ramp_starts||[],rampIndex=upper(ramps,a.at_ticks);
+  const ramp=plan.version>=6&&b.at_ticks>a.at_ticks&&rampIndex>0&&ramps[rampIndex-1]===a.at_ticks;
   const aspect=plan.settings.source_aspect_milli/1000;
   const extents=[Math.min(1,config.view_aspect/aspect),Math.min(1,aspect/config.view_aspect)];
   return ['x','y'].map((key,i)=>{
     if(extents[i]>=1)return .5;
-    const center=(continuous?Math.round(a.target[i]+(a[key]-a.target[i])*remaining):a[key]+(b[key]-a[key])*p)/10000;
+    const velocity=ramp?(b.target[i]-a.target[i])/(b.at_ticks-a.at_ticks):0;
+    const center=(ramp?Math.round(a.target[i]+velocity*(elapsed-tau)+(a[key]-a.target[i]+velocity*tau)*remaining)
+      :continuous?Math.round(a.target[i]+(a[key]-a.target[i])*remaining):a[key]+(b[key]-a[key])*p)/10000;
     const framed=.5+(center-.5)*clip.scale/1000+clip[key]/1000;
     return clamp((framed-extents[i]/2)/(1-extents[i]));
   });

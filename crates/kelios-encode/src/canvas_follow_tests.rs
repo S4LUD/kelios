@@ -2,6 +2,55 @@ use super::*;
 use kelios_project::*;
 use std::sync::atomic::{AtomicBool,AtomicU64};
 
+#[test]
+fn repaired_caret_ramps_export_the_same_continuous_source_motion_and_leave_audio_unchanged() {
+    let root=tempfile::tempdir().unwrap();let source=root.path().join("gradient.mp4");
+    let generated=ffmpeg_command().args(["-v","error","-f","lavfi","-i",
+        "nullsrc=size=320x180:rate=30:duration=6,geq=r=255*X/W:g=0:b=255-255*X/W",
+        "-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=6",
+        "-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac"])
+        .arg(&source).output().unwrap();
+    assert!(generated.status.success(),"{}",String::from_utf8_lossy(&generated.stderr));
+    let original=std::fs::read(&source).unwrap();
+    let mut project=ProjectManifest::new("caret-ramp-export",6.0,30);
+    project.add_recording_track(TrackKind::Screen,"gradient.mp4");
+    project.add_recording_track(TrackKind::Audio,"gradient.mp4");
+    project.output_canvas.aspect=OutputAspect::Portrait;project.output_canvas.framing.fit=CanvasFit::Fill;
+    project.interactions=(0..300).map(|index|InteractionEvent {at_ticks:index*20_000,
+        kind:InteractionKind::CaretActivity,x:6040,y:8526,cursor:CursorAppearance::IBeam}).collect();
+    // A first usable caret before 500 ms must still enable repair in export.
+    for (at,x) in [(400_000,7200),(2_000_000,7800),(3_200_000,8400),(4_400_000,8000),(5_200_000,7600)] {
+        let event=project.interactions.iter_mut().find(|event|event.at_ticks==at).unwrap();event.x=x;event.y=8040;
+    }
+    let assets=vec![("asset-screen".into(),source.clone()),("asset-audio".into(),source.clone())];
+    let export=|project:&ProjectManifest,name:&str| {
+        let output=root.path().join(name);
+        export_editor_project(EditorExportRequest {project:project.clone(),assets:assets.clone(),destination:output.clone(),quality:EditorExportQuality::Original},
+            EditorExportControl {cancel:Arc::new(AtomicBool::new(false)),progress_milli:Arc::new(AtomicU64::new(0))}).unwrap();output
+    };
+    project.apply_edit(EditOperation::SetTrackSpeed {track_id:"track-screen".into(),speed_milli:3000}).unwrap();
+    let baseline=export(&project,"manual.mp4");
+    let before=project.clone();
+    project.apply_edit(EditOperation::SetCanvasFollow {settings:Some(CanvasFollowSettings {mode:CanvasFollowMode::Smart,source_aspect_milli:1778})}).unwrap();
+    assert!(project.canvas_follow.as_ref().unwrap().caret_ramp_starts.contains(&400_000));
+    let output=export(&project,"ramp.mp4");let probe=probe_media(&output).unwrap();
+    let (width,height)=(probe.width.unwrap(),probe.height.unwrap());
+    let extent=(9.0/16.0)/(320.0/180.0);
+    for source_time in [1.3,1.9,2.7,5.6] {
+        let time=source_time/3.0;let pixels=decode(&output,Some(time));
+        let center=&pixels[((height/2*width+width/2)*3) as usize..][..3];
+        // Seeking selects the next actual encoded frame, not arbitrary time.
+        let frame_time=(time*30.0-1e-6).ceil()/30.0;
+        let pan=project.canvas_follow_position_at((frame_time*1e6).round() as u64).unwrap().0;
+        let expected=(255.0*(extent/2.0+(1.0-extent)*pan)).round();
+        assert!((f64::from(center[0])-expected).abs()<9.0,
+            "Exported ramp must agree with source-clock framing at {source_time}: {center:?}, expected {expected}");
+    }
+    assert_eq!(decode(&output,None),decode(&baseline,None),"Caret interpolation must not change imported audio");
+    assert_eq!(project.interactions,before.interactions);assert_eq!(project.tracks,before.tracks);
+    assert_eq!(project.duration_ticks,before.duration_ticks);assert_eq!(std::fs::read(source).unwrap(),original);
+}
+
 fn event(at_ticks:u64,x:u16)->InteractionEvent {
     InteractionEvent {at_ticks,kind:InteractionKind::CursorMove,x,y:5000,cursor:CursorAppearance::Arrow}
 }

@@ -60,6 +60,26 @@ fn typing_falls_back_to_recorded_pointer_and_unsupported_inputs_fail_closed() {
 }
 
 #[test]
+fn moving_caret_follows_both_directions_with_a_parked_mouse_without_retiming_media() {
+    for mode in [CanvasFollowMode::Typing,CanvasFollowMode::Smart] {
+        let mut project=fixture();
+        project.interactions=vec![event(0.0,InteractionKind::CursorMove,1500,5000),
+            event(1.0,InteractionKind::TypingActivity,1500,5000),
+            event(1.1,InteractionKind::CaretActivity,8500,5000),
+            event(3.0,InteractionKind::CaretActivity,1500,5000),
+            event(5.0,InteractionKind::CaretActivity,8500,5000)];
+        let before=project.clone();
+        enable(&mut project,mode);
+        assert!(project.canvas_follow_position_at(2_500_000).unwrap().0>0.98);
+        assert!(project.canvas_follow_position_at(4_500_000).unwrap().0<0.02);
+        assert!(project.canvas_follow_position_at(6_500_000).unwrap().0>0.98);
+        assert_eq!(project.interactions,before.interactions);
+        assert_eq!(project.tracks,before.tracks,"Framing must not edit source clips or imported audio");
+        assert_eq!(project.duration_ticks,before.duration_ticks);
+    }
+}
+
+#[test]
 fn splits_speed_seeks_and_unrelated_clips_keep_their_own_source_clocks() {
     let mut project=fixture();enable(&mut project,CanvasFollowMode::Mouse);
     let plan=project.canvas_follow.clone();let metadata=project.interactions.clone();let before=project.clone();
@@ -125,7 +145,7 @@ fn motion_is_event_driven_and_advances_at_high_refresh_without_a_sampling_grid()
         event(1.003,InteractionKind::CursorMove,8500,5000)];
     enable(&mut project,CanvasFollowMode::Mouse);
     let plan=project.canvas_follow.as_ref().unwrap();
-    assert_eq!(plan.version,4);assert_eq!(plan.points.len(),2);
+    assert_eq!(plan.version,7);assert_eq!(plan.points.len(),2);
     assert_eq!(plan.points[1].at_ticks,1_003_000,"Never round metadata onto a 100 ms grid");
     assert_eq!(plan.position_at(1_003_000),(5000.0,5000.0));
     let mut previous=5000.0;
@@ -145,7 +165,7 @@ fn motion_is_event_driven_and_advances_at_high_refresh_without_a_sampling_grid()
 #[test]
 fn old_enabled_sampling_plans_upgrade_when_original_metadata_is_available() {
     let mut project=fixture();enable(&mut project,CanvasFollowMode::Smart);
-    for version in [1,2,3] {
+    for version in [1,2,3,4,5,6] {
         let mut value=serde_json::to_value(&project).unwrap();value["schema_version"]=26.into();
         value["canvas_follow"]["version"]=version.into();
         if version==1 {

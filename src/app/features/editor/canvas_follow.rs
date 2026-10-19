@@ -31,8 +31,25 @@ pub(super) fn FollowControls(
         } else {
             p {class:"editor-panel-hint","Requires original Kelios recording clips with mouse or typing-position data. Imported videos without that data use manual framing."}
         }
+        if mode.is_some_and(|value|matches!(value,CanvasFollowMode::Typing|CanvasFollowMode::Smart)) {
+            if let Some(note)=typing_tracking_note(&active.project) {
+                p {class:"editor-panel-hint",role:"status","{note}"}
+            }
+        }
         p {class:"editor-panel-hint","Typing depends on recorded caret support; otherwise it follows the recorded typing-pointer position. Smart Zoom is suspended while following; its saved settings are kept. Other imported clips keep their manual position."}
     }}
+}
+
+fn typing_tracking_note(project:&ProjectManifest)->Option<&'static str> {
+    use kelios_project::InteractionKind;
+    let caret=project.interactions.iter().any(|event|event.kind==InteractionKind::CaretActivity);
+    let fallback=project.interactions.iter().any(|event|event.kind==InteractionKind::TypingActivity);
+    match (caret,fallback) {
+        (false,true)=>Some("Caret positions were unavailable in this recording. Typing follows the recorded mouse position, so a stationary mouse cannot follow moving text."),
+        (true,true)=>Some("Some typing has no recorded caret position and uses the recorded mouse position instead."),
+        (false,false)=>Some("This recording has no typing-position data. Smart can follow recorded mouse activity only."),
+        (true,false)=>None,
+    }
 }
 
 #[component]
@@ -72,6 +89,18 @@ mod tests {
     use super::*;
     use dioxus::dioxus_core::{AttributeValue,Mutation,VirtualDom};
     use kelios_project::{InteractionEvent,InteractionKind,CursorAppearance};
+
+    #[test]
+    fn typing_support_note_distinguishes_missing_fallback_mixed_and_caret_only_recordings() {
+        let mut project=ProjectManifest::new("typing-support",5.0,30);
+        assert!(typing_tracking_note(&project).unwrap().contains("no typing-position data"));
+        project.interactions.push(InteractionEvent {at_ticks:0,kind:InteractionKind::TypingActivity,x:5000,y:5000,cursor:CursorAppearance::IBeam});
+        assert!(typing_tracking_note(&project).unwrap().contains("stationary mouse"));
+        project.interactions.push(InteractionEvent {at_ticks:1,kind:InteractionKind::CaretActivity,x:6000,y:5000,cursor:CursorAppearance::IBeam});
+        assert!(typing_tracking_note(&project).unwrap().contains("Some typing"));
+        project.interactions.remove(0);
+        assert!(typing_tracking_note(&project).is_none());
+    }
 
     fn fixture()->Element {
         let project=consume_context::<ProjectManifest>();

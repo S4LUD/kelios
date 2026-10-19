@@ -15,6 +15,35 @@
 .app-dialog :where(button:not(.dropdown-option):not(.custom-picker-trigger):not(.custom-picker-dismiss):not(.license-dialog-close):not(.app-primary-action)):hover { color:var(--text); background:var(--control-surface-hover); filter:none; transform:none; }
 .app-dialog button:disabled { opacity:.5; cursor:default; }
 
+/* Creator tools is a reading/review dialog, not a compact sidebar hint. */
+#creator-tools-dialog { width:min(560px,calc(100vw - 32px)); }
+#creator-tools-dialog[open] { display:flex; flex-direction:column; overflow:hidden; }
+#creator-tools-dialog > :is(header,footer) { flex:0 0 auto; }
+#creator-tools-dialog .creator-tools-body { min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:24px; gap:20px; font-size:14px; line-height:1.6; }
+#creator-tools-dialog .editor-panel-hint { margin:0; color:var(--text-soft); font-size:14px; line-height:1.6; }
+#creator-tools-dialog .creator-cleanup-intro { display:grid; gap:10px; }
+#creator-tools-dialog .creator-cleanup-intro h3 { margin:0; color:var(--text); font-size:16px; font-weight:600; line-height:1.4; }
+#creator-tools-dialog .creator-cleanup-intro p { margin:0; color:var(--text-soft); font-size:14px; line-height:1.6; }
+#creator-tools-dialog .creator-cleanup-intro .creator-cleanup-safety { color:var(--text); }
+#creator-tools-dialog .creator-tools-body > label { color:var(--text); font-size:14px; gap:10px; }
+#creator-tools-dialog .picker-wrap { width:100%; max-width:none; }
+#creator-tools-dialog :is(.custom-picker-trigger,input:not([type=checkbox]):not([type=range])) { min-height:42px; font-size:14px; }
+#creator-tools-dialog .app-segmented-switch { height:auto; min-height:42px; }
+#creator-tools-dialog .app-segmented-switch > button { flex:1; min-width:0; min-height:34px; height:auto; color:var(--text-soft); font-size:14px; border:0; background:transparent; }
+#creator-tools-dialog .app-segmented-switch > button.active { color:var(--text); background:rgba(127,159,255,.2); }
+#creator-tools-dialog button.app-primary-action { display:inline-flex; align-items:center; justify-content:center; gap:8px; min-height:42px; padding:10px 16px; color:#fff; background:#466bd6; border:0; border-radius:8px; box-shadow:none; font-size:14px; font-weight:600; line-height:22px; }
+#creator-tools-dialog button.app-primary-action:hover:not(:disabled) { background:#4c70dc; transform:none; filter:none; }
+#creator-tools-dialog .creator-tools-body > [role=alert] { font-size:14px; line-height:1.6; }
+#creator-tools-dialog .creator-tools-body > [role=status] { margin:0; color:var(--text); font-size:14px; line-height:1.6; }
+#creator-tools-dialog .creator-candidate-list { max-height:none; overflow:visible; }
+#creator-tools-dialog .creator-consent { color:var(--text); font-size:14px; }
+#creator-tools-dialog .creator-candidate :is(p,small) { font-size:14px; line-height:1.6; overflow-wrap:anywhere; }
+#creator-tools-dialog .creator-candidate small { color:var(--text-soft); opacity:1; }
+#creator-tools-dialog :is(.creator-candidate,.creator-preset-row,.creator-preset-preview,footer) > button:not(.app-primary-action) { min-height:38px; color:var(--text); font-size:14px; }
+#creator-tools-dialog .creator-preset-row { flex-wrap:wrap; }
+#creator-tools-dialog .creator-preset-row strong { min-width:120px; }
+@media (max-width:480px) { #creator-tools-dialog .creator-tools-body { padding:20px; } }
+
 /* Voice creation reuses dialog chrome, segmented choices and text fields. */
 .voiceover-intro { display:flex; align-items:center; gap:12px; }
 .voiceover-voice-controls { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; }

@@ -183,6 +183,7 @@ pub(super) fn AlertModal(title: String, message: String, on_close: EventHandler<
 #[component]
 pub(super) fn EditorWindow(
     initial_session: Signal<Option<EditorSessionInfo>>,
+    project_header:Signal<Option<project_name_editor::ProjectNameState>>,
     on_projects: EventHandler<()>,
 ) -> Element {
     let mut session = use_signal(move || initial_session.read().clone());
@@ -253,6 +254,7 @@ pub(super) fn EditorWindow(
     });
     editor_audio_playback::use_editor_audio_graph(error);
     editor_commands::use_editor_mutation_queue(session, error, can_undo, can_redo, preview_playing, preview_time);
+    project_name::use_project_name_header(project_header,session,edit_busy,error,can_undo,can_redo,preview_playing,preview_time);
     let visual_draft=use_signal(||None::<element_editor::ElementVisualDraft>);
     let mut visual_owner=use_signal(String::new);
     use_context_provider(move ||element_editor::ElementVisualPreview{draft:visual_draft});

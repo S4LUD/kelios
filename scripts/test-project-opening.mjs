@@ -37,7 +37,14 @@ assert.match(projectCss,/\.projects-selection-reveal\s*\{[^}]*grid-template-rows
 assert.match(projectCss,/\.projects-selection-reveal\[data-open="true"\]\s*\{[^}]*grid-template-rows:\s*1fr/);
 assert(!projectCss.includes('.projects-workspace-header.has-selection .projects-workspace-actions'),
   'Selection must not reparent/reorder actions inside a wrapping title row');
-assert(projects.includes('if loading() && !initialized()'),'Refresh must not replace an existing library with a loading placeholder');
+assert(!projects.includes('Loading projects'), 'Projects loading feedback belongs only in the refresh icon');
+assert.match(projects,/if recordings.read\(\).is_empty\(\)\s*\{[\s\S]*if initialized\(\)\s*\{[\s\S]*No recordings yet/,
+  'The empty-library message must wait for the first response');
+assert.match(projects,/class: "projects-refresh", "data-refreshing": loading\(\).to_string\(\)/);
+assert.match(projects,/class: "project-picker-content", aria_busy: loading\(\)/);
+assert.match(projectCss,/\.projects-refresh\[data-refreshing="true"\] svg\s*\{[^}]*animation:/);
+assert(!/if (?:!?loading\(\)|!?initialized\(\))[^\n]*\{\s*div \{ class: "project-picker-grid"/.test(projects),
+  'Refreshing must keep existing library cards mounted');
 assert(projects.includes('if *recordings.peek() != entries'),'Identical refresh results must preserve the card list');
 assert(projects.indexOf('recordings.set(entries)')<projects.indexOf('sleep_ms(project_refresh_feedback_delay'),
   'Publish data before waiting for minimum button feedback');

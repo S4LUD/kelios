@@ -4,6 +4,41 @@ use windows::Win32::{
     UI::WindowsAndMessaging::{GUITHREADINFO, GetGUIThreadInfo},
 };
 
+mod accessibility;
+mod caret_worker;
+mod selection;
+#[cfg(feature = "caret-diagnostics")]
+pub(super) mod diagnostics;
+#[cfg(feature = "caret-diagnostics")]
+mod legacy_caret;
+
+const TYPING_RECENCY_MS: u64 = 500;
+
+#[derive(Default)]
+pub(super) struct CaretReader {
+    fallback: caret_worker::CaretWorker,
+    selection: selection::CaretSelection,
+}
+
+impl CaretReader {
+    pub(super) fn clear(&mut self) {
+        self.fallback.clear();
+        self.selection = Default::default();
+    }
+
+    pub(super) fn query(&mut self, target: &CaptureTarget, bounds: CaptureRect) -> Option<(f32, f32)> {
+        let Some(key) = caret_worker::FocusKey::current(target, bounds) else {
+            self.clear();
+            return None;
+        };
+        // Native caret rectangles can belong to a hidden/internal text input.
+        // Keep probing the focused provider even while native geometry exists.
+        let native = foreground_caret(target, bounds);
+        let accessible = self.fallback.query(key);
+        self.selection.select(key, native, accessible, Instant::now())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct TypingTracker {
     last_typing_ms: u64,
@@ -28,7 +63,7 @@ impl TypingTracker {
         }
         // The caret may be published just after the keyboard poll. Briefly
         // follow geometry updates after input, but never track an idle caret.
-        let recent = self.last_typing_ms > 0 && now.saturating_sub(self.last_typing_ms) <= 500;
+        let recent = self.last_typing_ms > 0 && now.saturating_sub(self.last_typing_ms) <= TYPING_RECENCY_MS;
         let focus = if recent { query() } else { None };
         let moved = focus.is_some() && focus != self.focus;
         self.focus = focus;

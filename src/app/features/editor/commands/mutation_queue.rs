@@ -180,6 +180,14 @@ pub(crate) fn editor_edits_pending() -> bool {
     })
 }
 
+pub(crate) fn rebind_renamed_project(from:&str,to:&str,session_id:Option<String>) {
+    if let Some(mut queue)=try_consume_context::<EditorMutationQueue>() {
+        for request in queue.pending.write().iter_mut() {
+            if request.output_path==from&&request.session_id==session_id {request.output_path=to.to_owned();}
+        }
+    }
+}
+
 // Imports/history replacement wait for the in-flight write without locking
 // unrelated ordinary controls or dropping the actions queued behind them.
 pub(crate) struct EditorTransactionGuard(Option<EditorMutationQueue>);

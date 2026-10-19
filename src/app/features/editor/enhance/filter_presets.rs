@@ -81,12 +81,6 @@ pub(super) fn presets()-> &'static [FilterPreset] {
     })
 }
 
-pub(super) fn matches(preset:&FilterPreset,category:&str,query:&str)->bool {
-    if preset.id=="original" {return true;}
-    (category=="all" || preset.category==category) && format!("{} {} {} {}",preset.name,preset.category,preset.description,preset.best_for)
-        .to_lowercase().contains(&query.trim().to_lowercase())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,11 +129,9 @@ mod tests {
         }
     }
     #[test]
-    fn category_and_search_keep_original_available_for_reset() {
+    fn original_remains_available_for_reset_in_essentials() {
         let all=presets();
-        assert!(matches(&all[0],"Cinematic","not-a-preset"));
-        assert_eq!(all.iter().filter(|preset|matches(preset,"Cinematic","")).count(),9);
-        assert_eq!(all.iter().filter(|preset|matches(preset,"all","  TEAL & EMBER  ")).count(),2);
-        assert!(!matches(&all[6],"Black & White",""));
+        assert_eq!(all[0].id,"original");assert_eq!(all[0].category,"Essentials");
+        assert!(all[0].settings.neutral());
     }
 }

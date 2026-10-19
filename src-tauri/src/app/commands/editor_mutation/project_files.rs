@@ -38,6 +38,7 @@ pub(super) fn validated_editor_name(name: &str) -> Result<String, String> {
 
 pub(super) fn rename_editor_project_blocking(
     name: String,
+    expected_revision:EditorRevision,
     app: tauri::AppHandle,
     state: State<AppState>,
 ) -> OpResult<EditorSession> {
@@ -50,6 +51,12 @@ pub(super) fn rename_editor_project_blocking(
         Some(session) => session,
         None => return OpResult::err("no editor project is open"),
     };
+    if expected_revision!=current.edit_revision {
+        return OpResult::err("The project changed before its name could be saved. Try again.");
+    }
+    if state.14.lock().unwrap().as_ref().is_some_and(|task|task.outcome.lock().unwrap().is_none()) {
+        return OpResult::err("Finish or cancel the export before renaming a project.");
+    }
     let revision = match current.edit_revision.next() {
         Ok(revision) => revision,
         Err(error) => return OpResult::err(error),
@@ -59,7 +66,7 @@ pub(super) fn rename_editor_project_blocking(
         Err(error) => return OpResult::err(format!("could not open recordings folder: {error}")),
     };
     let source = match std::path::PathBuf::from(&current.output_path).canonicalize() {
-        Ok(path) if path.starts_with(&recordings_root) => path,
+        Ok(path) if path!=recordings_root&&path.starts_with(&recordings_root) => path,
         Ok(_) => return OpResult::err("project is outside the Kelios recordings folder"),
         Err(error) => return OpResult::err(format!("project is unavailable: {error}")),
     };
@@ -88,7 +95,7 @@ pub(super) fn rename_editor_project_blocking(
             return OpResult::err(error);
         }
         let session = make_revised_editor_session(&app, source, project, revision);
-        state.12.lock().unwrap().reset(&session.output_path);
+        state.12.lock().unwrap().rename_project(&current.output_path,&session.output_path,&name,None);
         *state.10.lock().unwrap() = Some(session.clone());
         return OpResult::ok(session);
     }
@@ -99,6 +106,7 @@ pub(super) fn rename_editor_project_blocking(
         return OpResult::err(error);
     }
 
+    let mut asset_rename=None;
     if !source.is_dir() {
         let Some(filename) = destination
             .file_name()
@@ -106,6 +114,7 @@ pub(super) fn rename_editor_project_blocking(
         else {
             return OpResult::err("new recording filename is not valid Unicode");
         };
+        asset_rename=source.file_name().and_then(|name|name.to_str()).map(|old|(old.to_owned(),filename.to_owned()));
         for asset in &mut project.assets {
             if asset.relative_path
                 == source
@@ -126,7 +135,7 @@ pub(super) fn rename_editor_project_blocking(
     }
 
     let session = make_revised_editor_session(&app, destination, project, revision);
-    state.12.lock().unwrap().reset(&session.output_path);
+    state.12.lock().unwrap().rename_project(&current.output_path,&session.output_path,&name,asset_rename.as_ref().map(|(old,new)|(old.as_str(),new.as_str())));
     *state.10.lock().unwrap() = Some(session.clone());
     OpResult::ok(session)
 }
