@@ -1,5 +1,7 @@
 use super::*;
 use super::editor_timeline_support::TimelineTimeMap;
+#[path = "captions/drag_commit.rs"]
+mod drag_commit;
 fn caption_selection_id(segment: &str) -> String {
     format!("caption-segment:{segment}")
 }
@@ -20,6 +22,10 @@ struct CaptionDrag {
     revision: Option<EditorRevisionInfo>,
     snap: Option<u64>,
     valid: bool,
+    committing: bool,
+    owner: String,
+    native: Option<String>,
+    project: std::rc::Rc<ProjectManifest>,
 }
 fn caption_time(value: u64, ticks: f64) -> String {
     fmt_timeline_time(value as f64 / ticks, true)
@@ -62,6 +68,24 @@ pub(super) fn CaptionTimeline(
 ) -> Element {
     let mut dragging = use_signal(|| None::<CaptionDrag>);
     let mut suppress_click = use_signal(|| false);
+    let saving = use_signal(|| false);
+    let project_snapshot = std::rc::Rc::new(project.clone());
+    use_effect(move || {
+        let current = session.read();
+        let stale = dragging.peek().as_ref().is_some_and(|drag| {
+            !drag.owns_session(current.as_ref())
+                || (!drag.committing && !drag.matches_project(current.as_ref()))
+        });
+        if stale {
+            dragging.set(None);
+        }
+    });
+    use_drop(move || {
+        if *saving.peek() {
+            let mut busy = busy;
+            busy.set(false);
+        }
+    });
     let duration = project.duration_ticks.max(1) as f64;
     let time_map=std::rc::Rc::new(TimelineTimeMap::new(&project));
     let ticks = f64::from(project.timebase.ticks_per_second.max(1));
@@ -91,7 +115,9 @@ pub(super) fn CaptionTimeline(
                             let upper=transcript.segments.iter().filter(|s|s.start_ticks>=end && s.id!=segment.id).map(|s|s.start_ticks).min().unwrap_or(project.duration_ticks);
                             let arm_id=id.clone();
                             let drag_id=segment.id.clone();
+                            let drag_project=project_snapshot.clone();
                             let arm=move |event:PointerEvent,mode:u8| {
+                                if dragging.peek().as_ref().is_some_and(|drag|drag.committing) {return;}
                                 let transform=match mode {0=>kelios_project::SelectionTransform::Move,1=>kelios_project::SelectionTransform::TrimStart,_=>kelios_project::SelectionTransform::TrimEnd};
                                 if timeline_selection::arm(&arm_id,&arm_id,&event,transform) {return;}
                                 if busy() || event.data().trigger_button()!=Some(dioxus::html::input_data::MouseButton::Primary) {return;}
@@ -99,13 +125,16 @@ pub(super) fn CaptionTimeline(
                                 let Some(lane)=document.get_element_by_id(&lane_id) else {return;};
                                 let Some(button)=document.get_element_by_id(&arm_id).and_then(|e|e.dyn_into::<web_sys::HtmlElement>().ok()) else {return;};
                                 let width=lane.get_bounding_client_rect().width();if width<=0.0 {return;}
+                                let Some(current)=session.peek().clone() else {return;};
+                                if current.project!=*drag_project {return;}
                                 event.prevent_default();event.stop_propagation();
                                 suppress_click.set(false);
                                 let _=button.set_pointer_capture(event.data().pointer_id());
                                 on_select.call(arm_id.clone());
                                 dragging.set(Some(CaptionDrag{id:drag_id.clone(),pointer:event.data().pointer_id(),x:event.data().client_coordinates().x,width,
                                     mode,active:false,start,end,next_start:start,next_end:end,lower,upper,
-                                    revision:session.read().as_ref().and_then(|s|s.edit_revision.clone()),snap:None,valid:true}));
+                                    revision:current.edit_revision.clone(),snap:None,valid:true,committing:false,
+                                    owner:current.output_path.clone(),native:current.native_session_id(),project:drag_project.clone()}));
                             };
                             let mut arm_move=arm.clone();let mut arm_start=arm.clone();let mut arm_end=arm;
                             let pointer_id=segment.id.clone();let release_id=id.clone();
@@ -155,8 +184,8 @@ pub(super) fn CaptionTimeline(
                                     onpointermove:move |event| {
                                         if timeline_selection::move_pointer(&event) {return;}
                                         let Some(mut drag)=dragging() else {return;};
-                                        if drag.id!=pointer_id || drag.pointer!=event.data().pointer_id() {return;}
-                                        if session.read().as_ref().and_then(|s|s.edit_revision.clone())!=drag.revision {dragging.set(None);return;}
+                                        if drag.committing || drag.id!=pointer_id || drag.pointer!=event.data().pointer_id() {return;}
+                                        if !drag.matches_project(session.peek().as_ref()) {dragging.set(None);return;}
                                         let delta=event.data().client_coordinates().x-drag.x;
                                         if !drag.active && delta.abs()<4.0 {return;}
                                         drag.active=true;event.prevent_default();event.stop_propagation();
@@ -185,19 +214,23 @@ pub(super) fn CaptionTimeline(
                                     onpointerup:move |event| {
                                         if timeline_selection::finish(&event,true) {return;}
                                         let Some(drag)=dragging() else {return;};
-                                        if drag.pointer!=event.data().pointer_id() {return;}
-                                        dragging.set(None);
+                                        if drag.committing || drag.id!=release_id.strip_prefix("caption-segment:").unwrap_or_default() || drag.pointer!=event.data().pointer_id() {return;}
+                                        // Install pending-save state before releasing pointer capture:
+                                        // lostpointercapture must not erase the dropped position.
+                                        let save=drag.active && drag.valid && drag.matches_project(session.peek().as_ref())
+                                            && (drag.start,drag.end)!=(drag.next_start,drag.next_end);
+                                        if save {
+                                            drag_commit::submit(dragging,saving,session,busy,error,can_undo,can_redo);
+                                        } else {
+                                            dragging.set(None);
+                                        }
                                         if let Some(button)=web_sys::window().and_then(|w|w.document()).and_then(|d|d.get_element_by_id(&release_id)).and_then(|e|e.dyn_into::<web_sys::HtmlElement>().ok()) {let _=button.release_pointer_capture(drag.pointer);}
                                         if !drag.active {return;}
                                         event.stop_propagation();suppress_click.set(true);
                                         if !drag.valid {let mut error=error;error.set("Drop the caption in an empty space.".into());return;}
-                                        if session.read().as_ref().and_then(|s|s.edit_revision.clone())!=drag.revision {return;}
-                                        if (drag.start,drag.end)!=(drag.next_start,drag.next_end) {
-                                            submit_editor_edit(EditOperation::SetCaptionTiming{segment_id:drag.id,start_ticks:drag.next_start,end_ticks:drag.next_end},session,busy,error,can_undo,can_redo);
-                                        }
                                     },
-                                    onpointercancel:move |event|{if timeline_selection::finish(&event,false) {return;} if dragging.read().as_ref().is_some_and(|d|d.id==cancel_id) {dragging.set(None);}},
-                                    onlostpointercapture:move |event|{if timeline_selection::finish(&event,false) {return;} if dragging.read().as_ref().is_some_and(|d|d.id==lost_id) {dragging.set(None);}},
+                                    onpointercancel:move |event|{if timeline_selection::finish(&event,false) {return;} if dragging.read().as_ref().is_some_and(|d|!d.committing && d.id==cancel_id && d.pointer==event.data().pointer_id()) {dragging.set(None);}},
+                                    onlostpointercapture:move |event|{if timeline_selection::finish(&event,false) {return;} if dragging.read().as_ref().is_some_and(|d|!d.committing && d.id==lost_id && d.pointer==event.data().pointer_id()) {dragging.set(None);}},
                                     ondoubleclick:move |event| {event.stop_propagation();choose_edit(true,None);},
                                     oncontextmenu:move |event| {event.prevent_default();event.stop_propagation();
                                         let point=event.data().client_coordinates();choose_menu(false,Some((point.x,point.y)));

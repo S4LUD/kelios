@@ -74,7 +74,7 @@ pub fn client() -> Result<Client, AiError> {
         .timeout(Duration::from_secs(120))
         .tls_backend_rustls()
         .tls_sslkeylogfile(false)
-        .user_agent("Kelios/0.1.0")
+        .user_agent(concat!("Kelios/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|_| AiError::Connection)
 }

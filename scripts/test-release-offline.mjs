@@ -17,6 +17,7 @@ const checks = [
   'test-single-instance.mjs',
   'test-floating-toolbar-bounds.mjs',
   'test-local-captions.mjs',
+  'test-caption-drag-handoff.mjs',
   'test-audio-scheduling.mjs',
   'test-recorded-audio.mjs',
   'test-timeline-selection.mjs',

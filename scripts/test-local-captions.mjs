@@ -23,7 +23,7 @@ assert(timeline.includes('transcript.segments'));
 assert(timeline.includes('ondoubleclick'));
 assert(timeline.includes('oncontextmenu'));
 assert(timeline.includes('UpdateCaption'));
-assert(timeline.includes('SetCaptionTiming'));
+assert(source('src/app/features/editor/captions/drag_commit.rs').includes('SetCaptionTiming'));
 assert(timeline.includes('timeline-clip-resize-handle start'));
 assert(timeline.includes('timeline-clip-resize-handle end'));
 assert(timeline.includes('let selected=selected_clip==id || timeline_selection::selected(&id);'));
