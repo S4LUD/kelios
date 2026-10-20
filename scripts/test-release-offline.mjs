@@ -13,6 +13,7 @@ const checks = [
   'test-workspace-sizing.mjs', 'test-drawing-preview-policy.mjs',
   'test-drawing-preview-timing.mjs',
   'test-lockfile-audit.mjs',
+  'test-build-workflows.mjs',
   'test-single-instance.mjs',
   'test-floating-toolbar-bounds.mjs',
   'test-local-captions.mjs',

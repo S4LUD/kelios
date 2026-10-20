@@ -61,9 +61,10 @@ actual binary license output, and retains a source package containing:
 - the unsigned sidecar's hash (signing changes file bytes);
 - hashes of all supplied source-package files.
 
-The release workflow uploads and publishes a source archive for **each**
-macOS architecture alongside its DMG; missing architecture-specific source
-artifacts stop publication. Official 9.0.1 source was downloaded locally and
+The manual macOS build workflow uploads a source archive for **each**
+architecture alongside its DMG as Actions artifacts; missing architecture-specific
+source artifacts stop upload. It does not create GitHub Releases or tags.
+Official 9.0.1 source was downloaded locally and
 matches the pre-existing pin
 `cf38e0e28c7e5605942c4a77755349b0145804a397af37eb1fb4c77cb237f635`.
 No macOS build/sign/notarization or GitHub workflow was executed on this Windows
@@ -78,9 +79,10 @@ and fail-closed publication behavior, plus macOS source/publish wiring guards.
 `node scripts/verify-ffmpeg-distribution.mjs --audit` reports verified provenance
 but publicationReady=false. `--release` deliberately exits 1 for the current
 Windows source gap; even a changed manifest flag cannot fabricate certification.
-Run this check before a Windows public release. No Windows public-release
-workflow currently exists to wire it into; it is not a claim of automatic
-enforcement across arbitrary external publishing tools.
+Run this check before a Windows public release. The manual Windows installer
+build also requires it before an explicitly requested artifact upload; uploads
+are off by default. No GitHub-release publisher exists. This does not enforce
+approval across arbitrary external publishing tools.
 
 New resource files require a new package build before they appear in an
 installer. Earlier QA installer hashes remain historical and must not be

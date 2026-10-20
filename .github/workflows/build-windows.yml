@@ -1,0 +1,109 @@
+name: Build Windows installer (no release)
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload_artifact:
+        description: Upload installer only if the distribution gate passes
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-installer-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-installer
+
+      - name: Prepare checksum-verified FFmpeg for build verification
+        shell: pwsh
+        run: |
+          ./scripts/prepare-windows-ci-ffmpeg.ps1
+          node scripts/verify-ffmpeg-distribution.mjs --audit
+          if ($LASTEXITCODE -ne 0) { throw 'FFmpeg provenance check failed' }
+
+      - name: Cache verified offline speech packs
+        uses: actions/cache@v5.1.0
+        with:
+          path: |
+            src-tauri/resources/speech
+            src-tauri/resources/voice
+          key: windows-local-speech-${{ hashFiles('scripts/local-*.lock.json', 'scripts/prepare-local-*.ps1', 'docs/local-speech.md', 'docs/local-voice.md') }}
+
+      - name: Prepare offline models and notices
+        shell: pwsh
+        run: |
+          ./scripts/prepare-local-speech.ps1
+          ./scripts/prepare-local-voice.ps1
+          node scripts/verify-deepfilternet-distribution.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Microphone model verification failed' }
+
+      - name: Verify locked workspace
+        shell: pwsh
+        run: |
+          cargo test --workspace --locked
+          if ($LASTEXITCODE -ne 0) { throw 'Workspace tests failed' }
+          node scripts/test-release-offline.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Offline regressions failed' }
+
+      - name: Install pinned build CLIs
+        shell: pwsh
+        run: |
+          cargo install dioxus-cli --version 0.7.10 --locked
+          if ($LASTEXITCODE -ne 0) { throw 'Dioxus CLI installation failed' }
+          cargo install tauri-cli --version 2.9.6 --locked
+          if ($LASTEXITCODE -ne 0) { throw 'Tauri CLI installation failed' }
+
+      - name: Build optimized Windows NSIS installer
+        run: cargo tauri build --bundles nsis --ci -- --locked
+
+      - name: Verify installer and record checksum
+        shell: pwsh
+        run: |
+          $installers = @(Get-ChildItem -LiteralPath target/release/bundle/nsis -Filter '*.exe' -File)
+          if ($installers.Count -ne 1 -or $installers[0].Length -eq 0) {
+            throw 'Expected exactly one nonempty Windows installer'
+          }
+          $installer = $installers[0]
+          $hash = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($installer.Name)" | Set-Content -LiteralPath target/release/bundle/nsis/SHA256SUMS.txt
+          "Built Windows installer from $env:GITHUB_SHA. SHA-256: $hash" >> $env:GITHUB_STEP_SUMMARY
+          'Build verification only; this does not establish signing, installed-app acceptance or distribution approval.' >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Explain build-only output
+        if: ${{ !inputs.upload_artifact }}
+        shell: pwsh
+        run: |
+          'No installer uploaded. Windows corresponding-source distribution approval remains required; no GitHub Release or tag was created.' >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Require distribution approval before uploading binaries
+        if: ${{ inputs.upload_artifact }}
+        run: node scripts/verify-ffmpeg-distribution.mjs --release
+
+      - name: Upload approved installer as an Actions artifact only
+        if: ${{ inputs.upload_artifact }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: kelios-windows-x64-${{ github.sha }}
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/nsis/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

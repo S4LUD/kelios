@@ -198,13 +198,25 @@ Release builds use link-time optimization and can take several minutes. Build
 artifacts are written beneath `target/release/` and platform installers beneath
 `target/release/bundle/`.
 
-### Production macOS release
+### GitHub Actions builds (no GitHub Releases)
 
-The `Release macOS` GitHub Actions workflow builds separate Apple Silicon and
-Intel DMGs from a `v*` tag or a manual dispatch. It builds FFmpeg from pinned
+The `Rust` workflow runs checks on pushes and pull requests to `main`.
+For a Windows installer build, choose **Actions → Build Windows installer
+(no release) → Run workflow**. It prepares verified offline resources, runs
+tests, and builds an optimized NSIS installer. The job records the checksum.
+Uploads are off by default: the current Windows FFmpeg source-closure gate
+still blocks distributing installer binaries, including Actions artifacts.
+Enabling `upload_artifact` must pass that gate before any installer is uploaded.
+These workflows create no tags or GitHub Releases and do not run on tag pushes.
+
+### Signed macOS build artifacts
+
+The `Build macOS installers (no release)` workflow manually builds separate
+Apple Silicon and Intel DMGs. It builds FFmpeg from pinned
 official source, rejects package-manager-linked sidecars, signs with the
 hardened runtime, submits to Apple for notarization, validates the staple and
-Gatekeeper assessment, and publishes both architectures for tagged releases.
+Gatekeeper assessment, and uploads installers plus matching source archives as
+workflow artifacts only. There is no automatic release-publishing job.
 
 Configure the protected `production` GitHub environment with these secrets:
 
@@ -214,9 +226,8 @@ Configure the protected `production` GitHub environment with these secrets:
 - `APPLE_PASSWORD`: app-specific password for that Apple ID
 - `APPLE_TEAM_ID`: Apple Developer Team ID
 
-The tag must exactly match the configured application version. For example,
-version `0.1.0` must be released with tag `v0.1.0`. A release intentionally
-fails instead of emitting an unsigned or unnotarized customer artifact when
+The signed macOS build intentionally fails instead of emitting an unsigned or
+unnotarized customer artifact when
 any credential or verification is missing.
 
 ## Architecture

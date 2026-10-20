@@ -23,6 +23,7 @@ assert(mac.includes('cp "$archive" "$source_bundle_dir/ffmpeg-$FFMPEG_VERSION.ta
 assert(mac.includes('FFmpeg-unsigned-binary-SHA256.txt')&&mac.includes('SHA256SUMS.txt'));
 const workflow=readFileSync(new URL('.github/workflows/release-macos.yml',root),'utf8');
 assert(workflow.includes('target/ffmpeg-source/*.tar.gz'));
-assert(workflow.includes('artifacts/*-source.tar.gz --generate-notes'));
-assert(workflow.includes('for target in aarch64-apple-darwin x86_64-apple-darwin'));
+assert(workflow.includes('sources=(target/ffmpeg-source/ffmpeg-*-${{ matrix.target }}-source.tar.gz)'));
+assert(workflow.includes('"${#sources[@]}" -ne 1'));
+assert(!workflow.includes('gh release create'),'macOS builds must not publish GitHub Releases');
 console.log('FFmpeg provenance/license guards passed; Windows publication correctly refused pending complete source materials. macOS checks are source-level only.');

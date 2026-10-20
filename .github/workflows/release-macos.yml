@@ -1,10 +1,10 @@
-name: Release macOS
+name: Build macOS installers (no release)
 
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - "v*"
+
+permissions:
+  contents: read
 
 jobs:
   security:
@@ -49,16 +49,6 @@ jobs:
 
     steps:
       - uses: actions/checkout@v6
-
-      - name: Validate release tag version
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        run: |
-          expected="v$(python3 -c 'import json; print(json.load(open("src-tauri/tauri.conf.json"))["version"])')"
-          if [[ "$GITHUB_REF_NAME" != "$expected" ]]; then
-            echo "Tag $GITHUB_REF_NAME does not match application version $expected" >&2
-            exit 1
-          fi
 
       - name: Require production signing secrets
         shell: bash
@@ -108,6 +98,12 @@ jobs:
           codesign -dvv "$app" 2>&1 | grep -q 'flags=.*runtime'
           spctl --assess --type execute --verbose=4 "$app"
           xcrun stapler validate "${dmgs[0]}"
+          # Keep matching source materials beside each installer artifact.
+          sources=(target/ffmpeg-source/ffmpeg-*-${{ matrix.target }}-source.tar.gz)
+          if [[ "${#sources[@]}" -ne 1 ]]; then
+            echo "Expected exactly one matching FFmpeg source archive" >&2
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@v7
         with:
@@ -116,29 +112,3 @@ jobs:
             target/${{ matrix.target }}/release/bundle/dmg/*.dmg
             target/ffmpeg-source/*.tar.gz
           if-no-files-found: error
-
-  publish:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: kelios-macos-*
-          path: artifacts
-          merge-multiple: true
-      - name: Publish GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # Missing source artifacts must stop publication, not silently emit
-          # a binary-only release. Sources share the release/download location.
-          shopt -s nullglob
-          for target in aarch64-apple-darwin x86_64-apple-darwin; do
-            sources=(artifacts/ffmpeg-*-$target-source.tar.gz)
-            test "${#sources[@]}" -eq 1
-            test -f "${sources[0]}"
-          done
-          gh release create "$GITHUB_REF_NAME" artifacts/*.dmg artifacts/*-source.tar.gz --generate-notes --verify-tag
