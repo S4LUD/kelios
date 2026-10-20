@@ -234,6 +234,7 @@ pub(super) fn Bubble() -> Element {
     let mut shape = use_signal(|| String::from("circle"));
     let mut shape_busy = use_signal(|| false);
     let mut menu_open = use_signal(|| false);
+    let mut zoom_mode = use_signal(|| false);
 
     use_future(move || async move {
         loop {
@@ -302,6 +303,8 @@ pub(super) fn Bubble() -> Element {
                 class: "bubble-controller",
                 div {
                     class: if menu_open() { "bubble-control-pill open" } else { "bubble-control-pill" },
+                    super::camera_zoom::CameraZoomControl {compact:true,visible:menu_open()&&zoom_mode()}
+                    if !zoom_mode() {
                     button {
                         class: "bubble-control-button",
                         title: "Make camera smaller",
@@ -374,6 +377,10 @@ pub(super) fn Bubble() -> Element {
                             let _ = invoke("resize_camera_bubble", args).await;
                         },
                         Plus { class: "bubble-control-icon", size: 14, stroke_width: 3 }
+                    }
+                    }
+                    button {class:"bubble-control-button",r#type:"button",aria_label:if zoom_mode(){"Show bubble size and shape controls"}else{"Show camera image zoom controls"},title:if zoom_mode(){"Bubble size and shape"}else{"Camera image zoom (preview and recording)"},aria_pressed:zoom_mode(),tabindex:if menu_open(){"0"}else{"-1"},onclick:move |_|zoom_mode.toggle(),
+                        if zoom_mode(){Camera {class:"bubble-control-icon",size:14}}else{lucide_dioxus::ScanSearch {class:"bubble-control-icon",size:14}}
                     }
                     button {
                         class: if menu_open() { "bubble-menu-button open" } else { "bubble-menu-button" },

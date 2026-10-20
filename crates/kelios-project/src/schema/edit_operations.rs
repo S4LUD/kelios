@@ -13,6 +13,7 @@ pub enum SelectionTransform {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EditOperation {
+    SetReelsLayout { layout: ReelsLayout },
     SetScopedVideoAdjustment {
         scope: VideoFilterScope,
         property: VideoAdjustmentProperty,

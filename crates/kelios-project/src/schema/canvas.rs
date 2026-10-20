@@ -88,6 +88,8 @@ impl Default for CanvasAmbient {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputCanvas {
+    #[serde(default,skip_serializing_if="ReelsLayout::is_standard")]
+    pub reels: ReelsLayout,
     pub aspect: OutputAspect,
     /// Opaque sRGB value in 0xRRGGBB form.
     pub background_rgb: u32,
@@ -102,6 +104,7 @@ pub struct OutputCanvas {
 impl Default for OutputCanvas {
     fn default() -> Self {
         Self {
+            reels: ReelsLayout::Standard,
             aspect: OutputAspect::Source,
             background_rgb: 0x080910,
             padding_percent: 0,
@@ -115,6 +118,8 @@ impl OutputCanvas {
     /// Frame the composed source without stretching it. Fill clips the excess
     /// at the viewport; position chooses the visible portion, not a source trim.
     pub fn placement(self, source: (f64,f64), canvas: (f64,f64)) -> CanvasPlacement {
+        let settings=self.effective();
+        if settings!=self {return settings.placement(source,canvas);}
         let (sw,sh)=(source.0.max(0.000_001),source.1.max(0.000_001));
         let padding=canvas.0.min(canvas.1)*f64::from(self.padding_percent)/100.0;
         let (width,height)=((canvas.0-2.0*padding).max(1.0),(canvas.1-2.0*padding).max(1.0));
@@ -129,6 +134,8 @@ impl OutputCanvas {
     }
 
     pub fn dimensions(self, source_width: u32, source_height: u32) -> (u32, u32) {
+        let settings=self.effective();
+        if settings!=self {return settings.dimensions(source_width,source_height);}
         // Canvas changes add space around the selected export resolution; they
         // must not silently shrink the recording to make the new frame fit.
         let width = f64::from(source_width.max(2) & !1);
@@ -155,6 +162,8 @@ impl OutputCanvas {
     }
 
     pub fn content_bounds(self, canvas_width: u32, canvas_height: u32) -> (u32, u32) {
+        let settings=self.effective();
+        if settings!=self {return settings.content_bounds(canvas_width,canvas_height);}
         let inset = canvas_width.min(canvas_height) * u32::from(self.padding_percent) / 100;
         (
             canvas_width.saturating_sub(inset * 2).max(2) & !1,

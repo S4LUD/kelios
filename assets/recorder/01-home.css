@@ -68,6 +68,12 @@ button.recorder-start-orb:hover .recorder-orb-core { filter: brightness(1.12) sa
 
 .recorder-mode-bar { position: relative; display: flex; margin-bottom: 8px; align-items: center; justify-content: space-between; gap: 10px; }
 .recorder-mode-bar.menu-open { z-index: 120; }
+/* Workspace navigation is outside the fixed stage's stacking context. Hide it
+   while camera settings own the recorder; a child z-index cannot cover it. */
+body:has(.recorder-mode-bar.camera-menu-open) .workspace-switcher { visibility:hidden; pointer-events:none; }
+/* The native-style header is outside the recorder's fixed stacking context.
+   Continue the same scrim over it without intercepting window controls/drag. */
+body:has(.recorder-mode-bar.camera-menu-open) .app-titlebar::after { position:absolute; z-index:3; inset:0; background:rgba(5,7,12,.56); content:""; pointer-events:none; }
 button.recorder-mode { position: relative; display: grid; width: 60px; min-width: 60px; max-width: 60px; height: 60px; min-height: 60px; max-height: 60px; padding: 0; overflow: visible; flex: 0 0 60px; place-items: center; aspect-ratio: 1; color: #68718f; background: var(--control-surface); border: 1px solid rgba(255,255,255,.82); border-radius: 50%; box-shadow: 0 9px 22px rgba(22, 28, 48, .16); transition: color 160ms ease-out, background-color 160ms ease-out, box-shadow 160ms ease-out; }
 button.recorder-mode::before { position: absolute; inset: -5px; content: ""; border: 1px solid rgba(82, 126, 236, .18); border-radius: 50%; opacity: 0; pointer-events: none; }
 button.recorder-mode > svg { position: relative; z-index: 1; }
@@ -76,11 +82,14 @@ button.recorder-mode:hover::before { animation: recorder-hover-ripple 1.4s ease-
 button.recorder-mode.active { color: #4c78ee; background: rgba(239, 247, 255, .88); }
 button.recorder-mode.active::after { position: absolute; bottom: -10px; width: 28px; height: 3px; content: ""; background: #628cf7; border-radius: 99px; }
 .recorder-source-mode { position: relative; z-index: 122; width: 60px; height: 60px; flex: 0 0 60px; }
+.recorder-source-mode.menu-expanded { z-index:124; }
 button.recorder-source-chevron { position: absolute; z-index: 2; top: -5px; right: -5px; display: grid; width: 22px; min-width: 22px; max-width: 22px; height: 22px; min-height: 22px; padding: 0; place-items: center; color: #68718f; background: rgba(255,255,255,.94); border: 0; border-radius: 50%; box-shadow: 0 4px 12px rgba(22,28,48,.18); }
 button.recorder-source-chevron:hover,
 button.recorder-source-chevron.active { color: #4268ce; background: #fff; filter: none; transform: none; }
 button.recorder-source-menu-dismiss { position: fixed; z-index: 121; inset: 0; width: 100%; height: 100%; min-height: 0; padding: 0; background: transparent; border: 0; border-radius: 0; box-shadow: none; cursor: default; }
 button.recorder-source-menu-dismiss:hover { background: transparent; filter: none; transform: none; }
+button.recorder-source-menu-dismiss.camera-appearance-dismiss,
+button.recorder-source-menu-dismiss.camera-appearance-dismiss:hover { z-index:123; top:58px; height:calc(100% - 58px); background:rgba(5,7,12,.56); }
 .recorder-source-menu { position:absolute; z-index:123; right:-5px; bottom:calc(100% + 11px); width:272px; max-width:calc(100vw - 40px); max-height:252px; transform-origin:right bottom; animation:recorder-source-menu-in 140ms cubic-bezier(.2,.8,.2,1) both; }
 .recorder-source-menu > strong { padding: 7px 10px 9px; font-size: 13px; font-weight: 650; line-height: 1.2; }
 .recorder-source-menu > small { padding: 6px 10px 10px; color: #737d9f; font-size: 11px; line-height: 1.45; }

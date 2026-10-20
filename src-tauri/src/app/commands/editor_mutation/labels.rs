@@ -107,6 +107,7 @@ pub(super) fn editor_edit_label(operation: &EditOperation) -> String {
             }
         ),
         EditOperation::SetOutputCanvas { .. }
+        | EditOperation::SetReelsLayout { .. }
         | EditOperation::PatchOutputCanvas { .. }
         | EditOperation::SetCanvasPattern { .. }
         | EditOperation::SetCanvasFraming { .. }

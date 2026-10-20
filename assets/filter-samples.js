@@ -1,6 +1,6 @@
 // One service per WebView. Panels subscribe once, not once per card.
 const sampleService=globalThis.__keliosFilterSamples ??= (()=>{
-  const clients=new Map(),queue=new Set(),sources=new Map(),samples=new Map();
+  const clients=new Map(),queue=new Set(),sources=new Map(),samples=new Map(),tables=new Map();
   const sourceBudget=4*1024*1024,sampleBudget=16*1024*1024;
   let running=false;
   const stats={decodes:0,cacheHits:0,completed:0,slices:0,maxSliceMs:0,errors:0};
@@ -13,18 +13,33 @@ const sampleService=globalThis.__keliosFilterSamples ??= (()=>{
   }
   const current=entry=>clients.get(entry.owner)?.entries.get(entry.id)===entry;
   const usable=entry=>current(entry)&&entry.visible;
+  function state(entry,value){
+    entry.canvas.setAttribute?.('data-sample-state',value);
+    entry.canvas.closest?.('.editor-filter-card')?.setAttribute('aria-busy',String(value.startsWith('loading')));
+  }
   function paint(entry,pixels){
     if(!usable(entry))return;
-    const ctx=entry.canvas.getContext('2d');if(!ctx)return;
+    const ctx=entry.canvas.getContext('2d');if(!ctx){entry.done=true;state(entry,'error');return;}
     const image=ctx.createImageData(entry.width,entry.height);image.data.set(pixels);
-    ctx.putImageData(image,0,0);entry.done=true;
+    ctx.putImageData(image,0,0);entry.done=true;state(entry,'ready');
   }
-  function fallback(entry){
+  function fallback(entry,label='No thumbnail'){
     if(!usable(entry))return;
-    const ctx=entry.canvas.getContext('2d');if(!ctx)return;
+    const ctx=entry.canvas.getContext('2d');if(!ctx){entry.done=true;state(entry,'error');return;}
     ctx.fillStyle='#283046';ctx.fillRect(0,0,entry.width,entry.height);
     ctx.fillStyle='#b5bed1';ctx.font='12px sans-serif';ctx.textAlign='center';
-    ctx.fillText('No thumbnail',entry.width/2,entry.height/2+4);entry.done=true;
+    ctx.fillText(label,entry.width/2,entry.height/2+4);entry.done=true;state(entry,'error');
+  }
+  async function settings(entry){
+    if(!entry.config.enabled || entry.config.lut?.length)return entry.config;
+    const key=JSON.stringify(entry.config.cache_key);
+    const cached=tables.get(key);if(cached)return touch(tables,key,cached);
+    const prepared=await entry.prepare?.(entry.id,entry.config.preset_id);
+    if(prepared?.lut?.length!==17*17*17*4)return null;
+    const result={...prepared,lut:Uint8ClampedArray.from(prepared.lut)};
+    touch(tables,key,result);
+    if(tables.size>128)tables.delete(tables.keys().next().value);
+    return result;
   }
   function pruneLoads(){
     for(const [key,record] of sources){
@@ -81,12 +96,14 @@ const sampleService=globalThis.__keliosFilterSamples ??= (()=>{
       if(!entry.source){fallback(entry);continue;}
       const pixels=await load(entry);if(!usable(entry))continue;
       if(!pixels){fallback(entry);continue;}
-      const output=entry.config.enabled?new Uint8ClampedArray(pixels.length):pixels;
-      if(entry.config.enabled){
+      const config=await settings(entry);if(!usable(entry))continue;
+      if(!config){fallback(entry,'Preview unavailable');continue;}
+      const output=config.enabled?new Uint8ClampedArray(pixels.length):pixels;
+      if(config.enabled){
         for(let row=0;row<entry.height && usable(entry);){
           const start=now();
           do{
-            thumbnailStageRows(pixels,entry.width,entry.height,entry.config,output,row,Math.min(row+2,entry.height));
+            thumbnailStageRows(pixels,entry.width,entry.height,config,output,row,Math.min(row+2,entry.height));
             row+=2;
           }while(row<entry.height && now()-start<4);
           stats.maxSliceMs=Math.max(stats.maxSliceMs,now()-start);stats.slices++;
@@ -105,7 +122,9 @@ const sampleService=globalThis.__keliosFilterSamples ??= (()=>{
   const observer=typeof IntersectionObserver==='function'?new IntersectionObserver(entries=>{
     for(const change of entries)for(const client of clients.values()){
       const entry=client.byCanvas.get(change.target);if(!entry)continue;
-      entry.visible=change.isIntersecting;schedule(entry);
+      entry.visible=change.isIntersecting;
+      if(!entry.done)state(entry,entry.visible?'loading-visible':'loading');
+      schedule(entry);
     }
   },{rootMargin:'80px'}):null;
   function detach(owner){
@@ -125,7 +144,8 @@ const sampleService=globalThis.__keliosFilterSamples ??= (()=>{
         const key=JSON.stringify([sourceKey,card.cache_key]);
         const previous=old?.entries.get(card.id);
         const entry=previous?.canvas===canvas&&previous.key===key?previous:
-          {owner,id:card.id,canvas,width,height,source:config.source,sourceKey,key,config:card,visible:!observer,done:false};
+          {owner,id:card.id,canvas,width,height,source:config.source,sourceKey,key,config:card,prepare:config.prepare,visible:!observer,done:false};
+        if(entry!==previous)state(entry,entry.visible?'loading-visible':'loading');
         entries.set(card.id,entry);byCanvas.set(canvas,entry);
       }
       clients.set(owner,{entries,byCanvas});
@@ -133,16 +153,30 @@ const sampleService=globalThis.__keliosFilterSamples ??= (()=>{
       for(const entry of entries.values()){if(old?.entries.get(entry.id)!==entry)observer?.observe(entry.canvas);schedule(entry);}
       pruneLoads();
     },detach,
-    diagnostics(){return {...stats,clients:clients.size,queued:queue.size,samples:samples.size,
+    diagnostics(){return {...stats,clients:clients.size,queued:queue.size,samples:samples.size,tables:tables.size,
       sourceBytes:[...sources.values()].reduce((sum,value)=>sum+(value.pixels?.byteLength??0),0),
       sampleBytes:[...samples.values()].reduce((sum,value)=>sum+value.pixels.byteLength,0)};}
   };
 })();
 const sampleOwner=Symbol('filter-gallery');
 let sampleCatalog=new Map();
+const pendingTables=new Map();
+let tableRequestSequence=0;
+function cancelTables(){for(const pending of pendingTables.values()){clearTimeout(pending.deadline);pending.resolve(null);}pendingTables.clear();}
+function prepareTable(id,preset_id){
+  return new Promise(resolve=>{
+    const token=String(++tableRequestSequence);
+    const deadline=setTimeout(()=>{clearTimeout(deadline);pendingTables.delete(token);resolve(null);},15000);
+    pendingTables.set(token,{resolve,deadline});
+    try{dioxus.send({prepare:token,preset_id});}catch{clearTimeout(deadline);pendingTables.delete(token);resolve(null);}
+  });
+}
 try{while(true){
   const config=await dioxus.recv();if(config.stop)break;
-  if(config.catalog){sampleCatalog=new Map(config.catalog.map(card=>[card.id,card]));continue;}
-  sampleService.update(sampleOwner,{...config,cards:config.cards.map(id=>sampleCatalog.get(id)).filter(Boolean)});
+  if(config.prepared){
+    const pending=pendingTables.get(config.prepared);if(pending){clearTimeout(pending.deadline);pendingTables.delete(config.prepared);pending.resolve(config.config);}continue;
+  }
+  if(config.catalog){cancelTables();sampleCatalog=new Map(config.catalog.map(card=>[card.id,card]));continue;}
+  sampleService.update(sampleOwner,{...config,prepare:prepareTable,cards:config.cards.map(id=>sampleCatalog.get(id)).filter(Boolean)});
 }}
-finally{sampleService.detach(sampleOwner);}
+finally{sampleService.detach(sampleOwner);cancelTables();}

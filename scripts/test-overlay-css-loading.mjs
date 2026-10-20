@@ -26,6 +26,59 @@ files.forEach((name, index) => {
   assert.doesNotMatch(css, /@import\b|data-theme="light"|color-scheme:\s*light/);
 });
 
+// Camera Appearance must not inherit dropdown spacing, the 320px dropdown cap,
+// or the application-wide flex:1 button rule on its close button.
+const camera = read('src/app/features/recorder/camera_controls.rs');
+const cameraViews = read('src/app/features/recorder/camera_appearance_views.rs');
+const cameraCss = read('assets/overlays/02-floating-controls.css');
+const cameraRoot = camera.match(/id:\s*"camera-appearance-panel"\s*,\s*class:\s*"([^"]+)"/);
+assert(cameraRoot, 'Camera Appearance needs its dedicated layout root');
+assert(!cameraRoot[1].split(/\s+/).includes('dropdown-menu'),
+  'Shared dropdown rules must not override Camera Appearance');
+assert.match(cameraCss, /#camera-appearance-panel\s*\{[^}]*max-height:var\(--camera-popup-max-height,560px\)/);
+assert.match(cameraCss, /#camera-appearance-panel\s*\{[^}]*background:var\(--surface-raised\)/,
+  'An opaque surface keeps desktop text from showing through the panel');
+assert.match(cameraCss, /\.camera-appearance-menu \.camera-panel-close\s*\{[^}]*flex:0 0 30px/,
+  'The close button must not stretch');
+assert.match(cameraViews, /class:"camera-background-grid"/);
+assert.match(cameraViews, /role:"switch",aria_labelledby:"camera-mirror-label",aria_checked:/);
+assert.doesNotMatch(camera, /Soft person cutout\.|Applied to camera recording, not screen video\./,
+  'Do not restore the repeated panel footnotes');
+const modes = read('src/app/features/recorder/recorder_modes.rs');
+const overlays = read('src/app/screens/overlays.rs');
+assert.doesNotMatch(camera,/camera-source-disclosure|list_cameras|change_camera_source/,
+  'Appearance panel must not fetch or render camera source controls');
+assert.doesNotMatch(modes,/recorder-camera-source|title: "Camera source"/,
+  'Recorder appearance panel must not inject a camera source section');
+assert.match(modes, /super::camera_controls::CameraAppearancePanel\s*\{/,
+  'Recorder camera control must expose the shared appearance panel');
+assert.match(modes, /keep_mounted:\s*true/,
+  'Closing recorder appearance must not cancel pending picture saves');
+assert.match(camera, /if !embedded \{ super::overlays::set_transparent_document_background\(\); \}/,
+  'Embedded camera appearance must not make the recorder document transparent');
+assert.doesNotMatch(overlays, /set_camera_controls_menu|bubble-control-icon[^\n]*Palette/,
+  'Camera preview toolbar must not retain the moved appearance button');
+assert.match(cameraCss, /\.recorder-camera-appearance-shell\s*\{[^}]*--camera-popup-max-height:calc\(100vh - 96px\)/,
+  'Embedded camera appearance must fit the recorder viewport');
+assert.match(cameraCss, /#camera-appearance-panel\s*\{[^}]*--surface-raised:#[0-9a-f]{6};/i,
+  'Camera surface must define an opaque local color, not inherit recorder translucency');
+const homeCss=read('assets/recorder/01-home.css');
+assert.match(homeCss,/body:has\(\.recorder-mode-bar\.camera-menu-open\) \.workspace-switcher\s*\{[^}]*visibility:hidden;[^}]*pointer-events:none/,
+  'Hide workspace navigation outside the recorder stacking context while camera settings are open');
+assert.match(modes, /recorder-mode-bar menu-open camera-menu-open/);
+assert.match(modes, /recorder-source-mode menu-expanded/,
+  'The expanded source must layer above later sibling controls');
+assert.match(homeCss, /button\.recorder-source-menu-dismiss\.camera-appearance-dismiss:hover\s*\{[^}]*background:rgba\(5,7,12,\.56\)/,
+  'Outside-click dismissal must dim the busy recorder behind the panel');
+assert.match(homeCss,/body:has\(\.recorder-mode-bar\.camera-menu-open\) \.app-titlebar::after\s*\{[^}]*inset:0;[^}]*background:rgba\(5,7,12,\.56\);[^}]*pointer-events:none/,
+  'The header needs the same scrim without disabling window controls or drag');
+assert.match(cameraCss,/\.camera-bg-scene\.scene-color::before\s*\{[^}]*width:22px;[^}]*height:22px;[^}]*background:var\(--camera-sample-color/,
+  'Selected camera color should be represented by a small swatch');
+assert.doesNotMatch(cameraCss,/\.camera-bg-scene\.scene-color\s*\{[^}]*background:var\(--camera-sample-color/,
+  'Do not fill the entire thumbnail with the selected color');
+const config = JSON.parse(read('src-tauri/tauri.conf.json'));
+assert.equal(config.app.windows.find(window => window.label === 'camera-controls-menu').width, 352);
+
 // Optional generated index verifies the packager's order and asset availability.
 if (process.argv[2]) {
   const indexPath = process.argv[2];

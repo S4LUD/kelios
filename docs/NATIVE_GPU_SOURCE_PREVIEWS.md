@@ -45,7 +45,7 @@ Offline bridge, drawing-timing/policy and WebGL lifecycle checks are in
 They do not establish actual GPU pixel parity, device-loss recovery, audio sync
 or smoothness on every machine. Real picker/camera/live/editor acceptance,
 fullscreen, clipping, DPI, source loss and repeated teardown remain in the
-[active checklist](AI_EDITING_PRODUCTION_PLAN.md).
+[active checklist](release-checklist.md).
 
 Release capture exclusion must not be disabled merely to produce test screenshots.
 

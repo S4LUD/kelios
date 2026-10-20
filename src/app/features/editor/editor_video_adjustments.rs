@@ -59,7 +59,7 @@ pub(super) fn FilterPanel(session:Signal<Option<EditorSessionInfo>>,#[props(defa
         active.asset_paths.iter().find(|path|path.asset_id==clip.asset_id)?.thumbnail_path.as_ref().map(|path|convert_file_src(path))
     });
     use_filter_gallery(sample_namespace.clone(),thumbnail);
-    rsx! {section {class:"editor-filter-panel",
+    rsx! {section {class:"editor-filter-panel","data-filter-loading":"progressive-skeletons",
         if scope.is_none(){p {class:"editor-panel-hint","No main video target is available."}}
         if saved.is_some_and(|settings|!filter_presets().iter().any(|preset|preset.settings==settings)){p {class:"editor-panel-hint","Current look: Custom · adjusted in Enhance"}}
         for category in categories {
@@ -69,9 +69,12 @@ pub(super) fn FilterPanel(session:Signal<Option<EditorSessionInfo>>,#[props(defa
             for preset in filter_presets().iter().filter(|preset|preset.category==category) {
                 {let settings=preset.settings;rsx! {
                 button {key:"{preset.id}",r#type:"button",class:if saved==Some(settings){"editor-filter-card selected"}else{"editor-filter-card"},
-                    aria_pressed:saved==Some(settings),disabled:busy()||scope.is_none(),title:format!("{} — {}{}",preset.name,preset.description,if preset.best_for.is_empty(){String::new()}else{format!(" · Best for: {}",preset.best_for)}),
+                    aria_pressed:saved==Some(settings),aria_busy:"true",disabled:busy()||scope.is_none(),title:format!("{} — {}{}",preset.name,preset.description,if preset.best_for.is_empty(){String::new()}else{format!(" · Best for: {}",preset.best_for)}),
                     onclick:{let scope=scope.clone();move |_|{if let Some(scope)=scope.clone(){submit_editor_edit(EditOperation::SetScopedVideoAdjustments {scope,settings},session,busy,error,can_undo,can_redo);}}},
-                    canvas {id:format!("editor-filter-sample-{sample_namespace}-{}",preset.id),width:"192",height:"108",aria_hidden:"true"}
+                    div {class:"editor-filter-sample-frame",
+                        canvas {id:format!("editor-filter-sample-{sample_namespace}-{}",preset.id),width:"192",height:"108","data-sample-state":"loading",aria_hidden:"true"}
+                        span {class:"editor-filter-skeleton",aria_hidden:"true"}
+                    }
                     span {"{preset.name}"}
                     if saved==Some(settings){Check {class:"editor-filter-check",size:14}}
                 }}}
@@ -85,13 +88,9 @@ pub(super) fn FilterPanel(session:Signal<Option<EditorSessionInfo>>,#[props(defa
 fn use_filter_gallery(namespace:String,source:Option<String>) {
     let mut evaluator=use_signal(||None::<document::Eval>);
     let mut registered_namespace=use_signal(||None::<String>);
-    // Build the immutable LUT catalog once per mounted gallery, not on selection
-    // changes or for every card component. Searching only changes subscriptions.
-    let catalog=use_hook(||filter_presets().iter().map(|preset|{
-        let mut config=adjustment_config(preset.settings);
-        config["cache_key"]=serde_json::to_value(preset.settings).unwrap_or_default();
-        config
-    }).collect::<Vec<_>>());
+    // Only cheap descriptors at mount. Color tables are requested by visible
+    // cards after first paint, never synchronously built for all 70 presets.
+    let catalog=use_hook(||filter_presets().iter().map(filter_sample_descriptor).collect::<Vec<_>>());
     use_effect(use_reactive!(|(namespace,source)|{
         let current=evaluator().unwrap_or_else(||{
             let current=document::eval(&format!("{}\n{}",include_str!("../../../../assets/thumbnail-colors.js"),include_str!("../../../../assets/filter-samples.js")));
@@ -108,7 +107,28 @@ fn use_filter_gallery(namespace:String,source:Option<String>) {
             .map(|preset|format!("editor-filter-sample-{namespace}-{}",preset.id)).collect::<Vec<_>>();
         let _=current.send(serde_json::json!({"source":source,"cards":cards}));
     }));
+    use_future(move ||async move {
+        loop {
+            let Some(mut current)=evaluator() else {next_animation_frame().await;continue;};
+            while let Ok(request)=current.recv::<FilterSampleRequest>().await {
+                // Two frame boundaries allow the panel/skeletons to paint
+                // before synchronous Rust LUT math runs for this one card.
+                next_animation_frame().await;next_animation_frame().await;
+                let config=filter_presets().iter().find(|p|p.id==request.preset_id)
+                    .map(|preset|adjustment_config(preset.settings));
+                if current.send(serde_json::json!({"prepared":request.prepare,"config":config})).is_err() {break;}
+            }
+            break;
+        }
+    });
     use_drop(move ||{if let Some(current)=evaluator(){let _=current.send(serde_json::json!({"stop":true}));}});
+}
+
+#[derive(serde::Deserialize)]
+struct FilterSampleRequest {prepare:String,preset_id:String}
+
+fn filter_sample_descriptor(preset:&preset_catalog::FilterPreset)->serde_json::Value {
+    serde_json::json!({"preset_id":preset.id,"enabled":!preset.settings.neutral(),"cache_key":preset.settings})
 }
 
 #[component]

@@ -214,7 +214,7 @@ impl ProjectManifest {
     }
 
     pub fn timeline_auto_zoom(&self) -> Option<AutoZoomPlan> {
-        if self.canvas_follow_active() {return None;}
+        if self.canvas_owns_motion() {return None;}
         self.edited_timeline_auto_zoom()
     }
 

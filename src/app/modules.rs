@@ -86,6 +86,8 @@ mod timeline_thumbnails;
 mod canvas_background;
 #[path = "features/editor/canvas_framing.rs"]
 mod canvas_framing;
+#[path = "features/editor/canvas_reels.rs"]
+mod canvas_reels;
 #[path = "features/editor/canvas_follow.rs"]
 mod canvas_follow;
 #[path = "features/editor/caption_timeline.rs"]
@@ -120,6 +122,12 @@ mod recorder_modes;
 mod recorder_overview;
 #[path = "features/recorder/recording_controls.rs"]
 mod recording_controls;
+#[path = "features/recorder/camera_controls.rs"]
+mod camera_controls;
+#[path = "features/recorder/camera_appearance_views.rs"]
+mod camera_appearance_views;
+#[path = "features/recorder/camera_zoom.rs"]
+mod camera_zoom;
 #[path = "features/recorder/recording_settings.rs"]
 mod recording_settings;
 

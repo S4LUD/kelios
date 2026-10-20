@@ -2,6 +2,7 @@ import {readEditorCssSources} from './read-editor-css-sources.mjs';
 import {readEditorPanelSources} from './read-editor-panel-sources.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {resolve} from 'node:path';
 const colors=readFileSync(new URL('../assets/thumbnail-colors.js',import.meta.url),'utf8');
 const code=colors+'\n'+readFileSync(new URL('../assets/filter-samples.js',import.meta.url),'utf8');
 const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
@@ -12,7 +13,9 @@ function harness(lazy=true){
   const canvases=new Map(),images=[],timers=[],deadlines=new Set(),observed=new Set();let visibility,observerCount=0;
   const pixels=(w,h)=>Uint8ClampedArray.from({length:w*h*4},(_,i)=>i%4===3?255:(i*37)%256);
   function canvas(id,w=3,h=3){
-    const value={width:w,height:h,paints:0,fallbacks:0};
+    const value={width:w,height:h,paints:0,fallbacks:0,attributes:{}};
+    value.setAttribute=(name,value_)=>value.attributes[name]=value_;
+    value.closest=()=>({setAttribute:(name,value_)=>value.attributes[name]=value_});
     value.getContext=()=>({drawImage(){},fillRect(){value.fallbacks++;},fillText(){},
       getImageData:()=>({data:pixels(value.width,value.height)}),
       createImageData:(w,h)=>({data:new Uint8ClampedArray(w*h*4)}),
@@ -26,10 +29,10 @@ function harness(lazy=true){
     ...(lazy?{IntersectionObserver:class{constructor(fn){visibility=fn;observerCount++;}observe(c){observed.add(c);}unobserve(c){observed.delete(c);}}}:{})};
   const micro=async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
   async function drain(){for(let i=0;i<20000;i++){await micro();if(!timers.length)return;timers.shift()();}throw new Error('queue did not settle');}
-  function start(){let receive;const bridge={recv:()=>new Promise(resolve=>receive=resolve)};
+  function start(){let receive;const requests=[];const bridge={recv:()=>new Promise(resolve=>receive=resolve),send:request=>requests.push(request)};
     const done=new AsyncFunction('globalThis','document','Image','dioxus','IntersectionObserver','setTimeout','clearTimeout',code)(
       sandbox,sandbox.document,sandbox.Image,bridge,sandbox.IntersectionObserver,sandbox.setTimeout,sandbox.clearTimeout);
-    return {send:async config=>{
+    return {requests,send:async config=>{
       if(config.cards?.some(card=>typeof card==='object')){
         receive({catalog:config.cards});await micro();config={...config,cards:config.cards.map(card=>card.id)};
       }
@@ -42,6 +45,53 @@ function harness(lazy=true){
     stats:()=>sandbox.__keliosFilterSamples.diagnostics(),observed,deadlines,observers:()=>observerCount};
 }
 const card=(id,extra={})=>({...neutral,lut,id,...extra,cache_key:JSON.stringify(extra)});
+// Real lazy-table protocol: no LUT generation for offscreen cards. Skeletons
+// are independent and one ready card must not wait for the rest of the gallery.
+const demand=harness(),demandPanel=demand.start();
+const demandCards=Array.from({length:70},(_,i)=>{
+  demand.canvas(`demand-${i}`);
+  return {id:`demand-${i}`,preset_id:`preset-${i}`,enabled:true,cache_key:{preset:i}};
+});
+await demandPanel.send({source:'demand-source',cards:demandCards});
+assert.equal(demandPanel.requests.length,0);assert.equal(demand.images.length,0);
+assert.equal(demand.canvases.get('demand-69').attributes['data-sample-state'],'loading');
+const d0=demand.canvases.get('demand-0'),d1=demand.canvases.get('demand-1');
+demand.visible(d0,d1);demand.images[0].onload();await demand.micro();
+assert.equal(demandPanel.requests.length,1,'Only the next visible preview requests its color table');
+assert.equal(d0.attributes['data-sample-state'],'loading-visible');
+await demandPanel.send({prepared:demandPanel.requests[0].prepare,config:card('demand-0')});await demand.drain();
+assert.equal(d0.attributes['data-sample-state'],'ready');assert.equal(d0.attributes['aria-busy'],'false');
+assert.equal(d1.attributes['data-sample-state'],'loading-visible');
+assert.equal(demandPanel.requests.length,2);
+await demandPanel.send({prepared:demandPanel.requests[1].prepare,config:card('demand-1')});await demand.drain();
+assert.equal(d1.paints,1);assert.equal(demand.stats().tables,2);
+assert.equal(demandPanel.requests.length,2,'The other 68 filters must not prepare color tables');
+assert.deepEqual(d0.output,Array.from(expectedColors(demand.pixels(3,3),3,3,[card('demand-0')])));
+await demandPanel.send({source:'different-source',cards:demandCards});demand.visible(d0,d1);
+demand.images.at(-1).onload();await demand.drain();
+assert.equal(demandPanel.requests.length,2,'Prepared color tables are reused across source changes');
+await demandPanel.stop();assert.equal(demand.deadlines.size,0);
+// Closing an owner awaiting Rust preparation releases the shared queue, so
+// another open gallery keeps loading rather than waiting for a dead response.
+const cancelled=harness(),cancelPanel=cancelled.start(),nextPanel=cancelled.start();
+const ca=cancelled.canvas('cancel-a'),cb=cancelled.canvas('cancel-b');
+await cancelPanel.send({source:'cancel-source',cards:[{id:'cancel-a',preset_id:'a',enabled:true,cache_key:'a'}]});
+cancelled.visible(ca);cancelled.images[0].onload();await cancelled.micro();
+assert.equal(cancelPanel.requests.length,1);
+await nextPanel.send({source:'cancel-source',cards:[{id:'cancel-b',preset_id:'b',enabled:true,cache_key:'b'}]});
+cancelled.visible(cb);await cancelPanel.stop();await cancelled.drain();
+assert.equal(nextPanel.requests.length,1,'Closing the old gallery unblocks the next one');
+const timedOut=[...cancelled.deadlines][0];assert(timedOut);timedOut();await cancelled.drain();
+assert.equal(cb.attributes['data-sample-state'],'error');assert.equal(cb.attributes['aria-busy'],'false');
+await nextPanel.send({source:'retry-source',cards:[{id:'cancel-b',preset_id:'b',enabled:true,cache_key:'b'}]});
+cancelled.visible(cb);cancelled.images.at(-1).onload();await cancelled.micro();
+assert.equal(nextPanel.requests.length,2);
+assert.notEqual(nextPanel.requests[0].prepare,nextPanel.requests[1].prepare,'Retry request tokens must never be reused');
+await nextPanel.send({prepared:nextPanel.requests[0].prepare,config:card('cancel-b')});await cancelled.micro();
+assert.equal(cb.attributes['data-sample-state'],'loading-visible','A late old reply must not resolve the new request');
+await nextPanel.send({prepared:nextPanel.requests[1].prepare,config:card('cancel-b')});await cancelled.drain();
+assert.equal(cb.attributes['data-sample-state'],'ready');
+await nextPanel.stop();assert.equal(cancelled.deadlines.size,0);
 const h=harness(),a=h.canvas('a'),b=h.canvas('b');
 const panel=h.start();await panel.send({source:'first',cards:[card('a'),card('b',{grain:0.2})]});
 assert.equal(h.images.length,0,'Offscreen cards do no image work');
@@ -135,7 +185,9 @@ const catalog=JSON.parse(readFileSync(new URL('../assets/filter-presets-64.json'
 assert.equal(catalog.presets.length,64);assert.equal(new Set(catalog.presets.map(preset=>preset.id)).size,64);
 const ui=readEditorPanelSources();
 const filters=readFileSync(new URL('../src/app/features/editor/editor_video_adjustments.rs',import.meta.url),'utf8');
-assert(filters.includes('let mut config=adjustment_config(preset.settings);'),'Samples must receive all render settings');
+assert(filters.includes('.map(|preset|adjustment_config(preset.settings))'),'Requested samples must receive all render settings');
+assert(filters.includes('map(filter_sample_descriptor)'),'Mount must use cheap descriptors rather than color tables');
+assert(filters.includes('next_animation_frame().await;next_animation_frame().await;'),'Lazy color tables must yield a paint before preparation');
 assert(!filters.includes('fn FilterSample('),'Cards must not create independent processing runtimes');
 assert(filters.includes('use_filter_gallery(sample_namespace.clone(),thumbnail)'),'One gallery subscription must own all sample cards');
 assert(filters.includes('filter(|preset|preset.category==category)'),'Each named category must show only its presets');
@@ -144,9 +196,31 @@ assert(filters.includes('class:"editor-filter-category"'),'Presets must be displ
 assert(!filters.includes('aria_label:"Filter scope"') && !filters.includes('aria_label:"Filter category"'),'Scope and category dropdowns must not return');
 for(const name of ['filters','transitions','enhance'])assert(ui.includes(`active_tool() == "${name}"`));
 const css=readEditorCssSources();
+assert(filters.includes('class:"editor-filter-skeleton"'),'Filter previews need individual skeleton placeholders');
+assert(css.includes('canvas[data-sample-state="loading-visible"] + .editor-filter-skeleton'),'Only visible loading cards animate');
+assert(css.includes('prefers-reduced-motion:reduce'),'Skeleton shimmer must respect reduced motion');
+assert.doesNotMatch(css,/^\.editor-filter-category\s*\{[^}]*border-top/m,'The first filter category must not have a top divider');
+assert.match(css,/\.editor-filter-category\s*\+\s*\.editor-filter-category\s*\{[^}]*border-top:1px solid var\(--line\)/,'Preserve separators between subsequent filter categories');
 assert.match(css,/\.editor-filter-grid\s*\{[^}]*grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/,'Sidebar and floating filter galleries share two larger cards per row');
 const resetRule=css.match(/\.editor-adjustment-group-heading button\s*\{([^}]+)\}/)?.[1];
 assert(resetRule,'Group reset styling must exist');
 assert.match(resetRule,/flex:\s*0 0 auto\s*;/,'Reset must not inherit the global growing button flex');
 assert.match(resetRule,/margin-left:\s*auto\s*;/,'Reset must stay at the right edge of the group heading');
+if(process.argv[2]){
+  const publicDir=resolve(process.argv[2]);
+  const html=readFileSync(resolve(publicDir,'index.html'),'utf8');
+  const wasm=readFileSync(resolve(publicDir,'wasm/kelios-ui_bg.wasm'));
+  for(const marker of ['progressive-skeletons','editor-filter-skeleton','pendingTables','tableRequestSequence']){
+    assert(wasm.includes(Buffer.from(marker)),`Stale frontend: compiled filter gallery lacks ${marker}`);
+  }
+  const stylesheet=[...html.matchAll(/href="([^"]*01-effects[^"?]*\.css)(?:[^"]*)"/g)][0]?.[1];
+  assert(stylesheet,'Packaged filter stylesheet must be linked before first paint');
+  const packaged=readFileSync(resolve(publicDir,stylesheet.replace(/^\.?\//,'').replace(/^\.?\//,'')),'utf8');
+  for(const marker of ['editor-filter-skeleton','loading-visible','filter-skeleton-shimmer','prefers-reduced-motion']){
+    assert(packaged.includes(marker),`Packaged skeleton CSS lacks ${marker}`);
+  }
+  assert.match(packaged,/\.editor-filter-card\.selected \.editor-filter-sample-frame\s*\{[^}]*outline:/,
+    'Selection outline belongs outside the clipped skeleton frame');
+  console.log('PASS: actual WASM and packaged CSS contain progressive skeleton loading.');
+}
 console.log('PASS: shared gallery renderer, bounded caches, batching, lazy visibility, cancellation, pixel parity, and separate effect panels.');

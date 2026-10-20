@@ -318,6 +318,8 @@ struct StatusInfo {
     camera_background: String,
     camera_background_color: String,
     camera_mirror: bool,
+    camera_picture: kelios_project::CameraPicture,
+    camera_zoom_percent: u16,
     live_preview: bool,
     annotation_active: bool,
     annotations_visible: bool,

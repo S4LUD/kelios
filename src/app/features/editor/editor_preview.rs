@@ -135,9 +135,11 @@ pub(super) fn EditorPreview(
         .iter()
         .any(|track| track.clips.iter().any(|clip| clip.transition_out.is_some()));
     let has_filters = !video_adjustments.neutral() || !project.clip_video_adjustments.is_empty();
-    let has_ambient =
+    let reels=project.output_canvas.reels_enabled();
+    let effective_canvas=project.output_canvas.effective();
+    let has_ambient = !reels &&
         project.output_canvas.ambient.mode != kelios_project::CanvasBackgroundMode::Color;
-    let needs_web_preview=has_ambient || project.output_canvas.framing.fit==kelios_project::CanvasFit::Fill;
+    let needs_web_preview=has_ambient || effective_canvas.framing.fit==kelios_project::CanvasFit::Fill;
     use_native_preview(
         session,
         read_only,
@@ -307,6 +309,10 @@ pub(super) fn EditorPreview(
         session,
         preview_aspect_ratio,
     );
+    let reels_camera=if reels {camera_preview.clone()}else{None};
+    let reels_camera_active=reels_camera.is_some();
+    let reels_layout=project.output_canvas.reels;
+    let reels_camera_opacity=project.reels_camera_at(timeline_ticks).map_or(1000,|clip|clip.visual.opacity_milli);
     let active_element_drag = element_drag.read().clone();
     if let Some(committed) = active_element_drag
         .as_ref()
@@ -356,10 +362,10 @@ pub(super) fn EditorPreview(
         kelios_project::OutputAspect::Portrait => 9.0 / 16.0,
     };
     let canvas_color = format!("#{:06X}", project.output_canvas.background_rgb);
-    let canvas_padding = project.output_canvas.padding_percent;
-    let framing=project.output_canvas.framing;
-    use_effect(use_reactive!(|(framing)| {
-        let _=framing;
+    let canvas_padding = effective_canvas.padding_percent;
+    let framing=effective_canvas.framing;
+    use_effect(use_reactive!(|(framing,reels_layout,reels_camera_active)| {
+        let _=(framing,reels_layout,reels_camera_active);
         position_editor_camera_overlay();
     }));
     let pattern_source = project.canvas_pattern.as_ref().and_then(|pattern|
@@ -393,16 +399,22 @@ pub(super) fn EditorPreview(
                     "data-canvas-aspect": "{canvas_aspect}",
                     "data-source-aspect": "{stable_source_aspect}",
                     "data-canvas-padding": "{canvas_padding}",
+                    "data-reels-layout":if reels {if reels_layout==kelios_project::ReelsLayout::CameraTop {"top"}else{"bottom"}}else{"standard"},
+                    "data-reels-camera-active":reels_camera_active.to_string(),
                     "data-canvas-fit":if framing.fit==kelios_project::CanvasFit::Fill {"fill"}else{"fit"},
                     "data-canvas-position-x":"{framing.x_percent}",
                     "data-canvas-position-y":"{framing.y_percent}",
                     "data-canvas-ambient":if needs_web_preview {"video"}else{"color"},
                     "data-canvas-background":if has_ambient {"video"}else{"color"},
-                    canvas_background::AmbientPreview {settings:project.output_canvas.ambient,error}
+                    canvas_background::AmbientPreview {settings:effective_canvas.ambient,error}
                     canvas_follow::FollowPreview {project:project.clone(),owner:preview_owner.clone()}
                     canvas_background::PatternPreview {settings:project.canvas_pattern.clone(),source:pattern_source,
                         color:project.output_canvas.background_rgb,
-                        enabled:project.output_canvas.ambient.mode==kelios_project::CanvasBackgroundMode::ImagePattern,error}
+                        enabled:!reels&&project.output_canvas.ambient.mode==kelios_project::CanvasBackgroundMode::ImagePattern,error}
+                    if let Some((source,start,end,source_start,source_duration,_,_))=reels_camera {
+                        canvas_reels::ReelsCamera {source,start,end,source_start,source_duration,
+                            top:reels_layout==kelios_project::ReelsLayout::CameraTop,opacity:reels_camera_opacity,playing,playhead_seconds}
+                    }
                     div {id:"editor-preview-viewport",class:"editor-preview-viewport",
                     "data-canvas-ambient":if needs_web_preview {"video"}else{"color"},
                     div {
@@ -446,7 +458,7 @@ pub(super) fn EditorPreview(
                 }
                 div { class: "editor-preview-overlays",
                     {render_preview_overlays(&project,media_overlays,element_drag,playhead_seconds,playing,read_only,on_select_clip,on_edit_element,on_edit)}
-                    if let Some((camera_source, camera_timeline_start, camera_timeline_end, camera_source_start, camera_source_duration, camera_style, camera_mask_class)) = camera_preview {
+                    if let Some((camera_source, camera_timeline_start, camera_timeline_end, camera_source_start, camera_source_duration, camera_style, camera_mask_class)) = camera_preview.filter(|_|!reels) {
                         div { class: "editor-preview-camera-layer",
                             video {
                                 key: "{camera_source}",

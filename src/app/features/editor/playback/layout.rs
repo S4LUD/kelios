@@ -188,8 +188,10 @@ pub(crate) fn position_editor_camera_overlay() {
         .unwrap_or_default()
         .clamp(0.0, 20.0);
     let padding = canvas_width.min(canvas_height) * padding_percent / 100.0;
-    let available_width = (canvas_width - padding * 2.0).max(1.0);
-    let available_height = (canvas_height - padding * 2.0).max(1.0);
+    let mut available_width = (canvas_width - padding * 2.0).max(1.0);
+    let mut available_height = (canvas_height - padding * 2.0).max(1.0);
+    let mut viewport_left=padding;
+    let mut viewport_top=padding;
     let video_aspect = canvas
         .get_attribute("data-source-aspect")
         .and_then(|value| value.parse::<f64>().ok())
@@ -202,17 +204,34 @@ pub(crate) fn position_editor_camera_overlay() {
     let position=|name:&str|canvas.get_attribute(name).and_then(|value|value.parse::<u8>().ok()).unwrap_or(50).min(100);
     settings.framing.x_percent=position("data-canvas-position-x");
     settings.framing.y_percent=position("data-canvas-position-y");
-    let placement=settings.placement((video_aspect,1.0),(canvas_width,canvas_height));
+    let layout=canvas.get_attribute("data-reels-layout");
+    settings.reels=match layout.as_deref() {
+        Some("top")=>kelios_project::ReelsLayout::CameraTop,
+        Some("bottom")=>kelios_project::ReelsLayout::CameraBottom,
+        _=>kelios_project::ReelsLayout::Standard,
+    };
+    let reels=!settings.reels.is_standard();
+    if reels {
+        settings.aspect=kelios_project::OutputAspect::Portrait;
+        let regions=settings.reels_regions(canvas.get_attribute("data-reels-camera-active").as_deref()==Some("true"));
+        viewport_left=canvas_width*f64::from(regions.main.x_milli)/1000.0;
+        viewport_top=canvas_height*f64::from(regions.main.y_milli)/1000.0;
+        available_width=canvas_width*f64::from(regions.main.width_milli)/1000.0;
+        available_height=canvas_height*f64::from(regions.main.height_milli)/1000.0;
+    }
+    let placement=if reels {settings.placement((video_aspect,1.0),(available_width,available_height))}
+        else {settings.placement((video_aspect,1.0),(canvas_width,canvas_height))};
     let (content_width,content_height)=(placement.width,placement.height);
     if let Some(viewport)=document.get_element_by_id("editor-preview-viewport")
         .and_then(|element|element.dyn_into::<web_sys::HtmlElement>().ok()) {
-        for (name,value) in [("left",padding),("top",padding),("width",available_width),("height",available_height)] {
+        for (name,value) in [("left",viewport_left),("top",viewport_top),("width",available_width),("height",available_height)] {
             let _=viewport.style().set_property(name,&format!("{value:.3}px"));
         }
     }
     let _=content.style().set_property("position","absolute");
-    let _=content.style().set_property("left",&format!("{:.3}px",placement.left-padding));
-    let _=content.style().set_property("top",&format!("{:.3}px",placement.top-padding));
+    let content_padding=if reels {0.0}else{padding};
+    let _=content.style().set_property("left",&format!("{:.3}px",placement.left-content_padding));
+    let _=content.style().set_property("top",&format!("{:.3}px",placement.top-content_padding));
     let _ = content
         .style()
         .set_property("width", &format!("{content_width:.2}px"));

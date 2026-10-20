@@ -8,10 +8,18 @@ fn recording_controls_menu_generation() -> &'static AtomicU64 {
     &GENERATION
 }
 
+fn camera_menu_parent() -> &'static Mutex<Option<String>> {
+    static PARENT: std::sync::OnceLock<Mutex<Option<String>>> = std::sync::OnceLock::new();
+    PARENT.get_or_init(|| Mutex::new(None))
+}
+
 fn close_recording_controls_menu(app: &tauri::AppHandle, expected: Option<&str>) {
     let mut active = recording_controls_menu_state().lock().unwrap();
     if expected.is_some_and(|label| active.as_deref() != Some(label)) {
         return;
+    }
+    if active.as_deref() == Some("camera-controls-menu") {
+        release_dev_camera_appearance_pin(app);
     }
     for label in ["camera-controls-menu", "microphone-controls-menu"] {
         if let Some(window) = app.get_webview_window(label) {
@@ -19,6 +27,7 @@ fn close_recording_controls_menu(app: &tauri::AppHandle, expected: Option<&str>)
         }
     }
     *active = None;
+    *camera_menu_parent().lock().unwrap() = None;
     recording_controls_menu_generation().fetch_add(1, Ordering::AcqRel);
     drop(active);
     if let Some(controls) = app.get_webview_window("recording-controls") {
@@ -54,6 +63,10 @@ fn watch_recording_controls_outside_click(
         if recording_controls_menu_generation().load(Ordering::Acquire) != generation {
             return;
         }
+        if label == "camera-controls-menu" && dev_camera_appearance_pinned() {
+            std::thread::sleep(std::time::Duration::from_millis(16));
+            continue;
+        }
         if !pressed() {
             std::thread::sleep(std::time::Duration::from_millis(8));
             continue;
@@ -72,7 +85,8 @@ fn watch_recording_controls_outside_click(
         }
         // Toolbar clicks are dispatched by its own buttons. Closing here on
         // mouse-down races the chevron's mouse-up toggle and reopens the menu.
-        let toolbar = app.get_webview_window("recording-controls").and_then(|window| {
+        let parent_label = camera_menu_parent().lock().unwrap().clone().unwrap_or_else(|| "recording-controls".into());
+        let toolbar = app.get_webview_window(&parent_label).and_then(|window| {
             Some((window.outer_position().ok()?, window.outer_size().ok()?))
         });
         let inside = point_inside_controls_surface(cursor.x, cursor.y, position.x, position.y, size.width, size.height)
@@ -118,7 +132,19 @@ fn set_recording_controls_menu(
     anchor_x: Option<f64>,
     app: tauri::AppHandle,
 ) -> OpResult<()> {
-    let Some(controls) = app.get_webview_window("recording-controls") else {
+    open_camera_or_recording_menu("recording-controls", menu, anchor_x, app)
+}
+
+#[tauri::command]
+fn set_camera_controls_menu(open: bool, anchor_x: Option<f64>, app: tauri::AppHandle) -> OpResult<()> {
+    open_camera_or_recording_menu("cam-bubble", open.then(|| "camera".into()), anchor_x, app)
+}
+
+fn open_camera_or_recording_menu(parent: &str, menu: Option<String>, anchor_x: Option<f64>, app: tauri::AppHandle) -> OpResult<()> {
+    if parent != "main" || menu.as_deref() != Some("camera") {
+        release_dev_camera_appearance_pin(&app);
+    }
+    let Some(controls) = app.get_webview_window(parent) else {
         return OpResult::err("recording controls unavailable");
     };
     for label in [
@@ -131,6 +157,7 @@ fn set_recording_controls_menu(
         }
     }
     *recording_controls_menu_state().lock().unwrap() = None;
+    *camera_menu_parent().lock().unwrap() = None;
     recording_controls_menu_generation().fetch_add(1, Ordering::AcqRel);
     let Some(menu) = menu else {
         return OpResult::ok(());
@@ -143,12 +170,18 @@ fn set_recording_controls_menu(
     let Some(menu_window) = app.get_webview_window(label) else {
         return OpResult::err("recording controls menu unavailable");
     };
+    let width = if label == "camera-controls-menu" { 352.0 } else { 216.0 };
+    let maximum = camera_popup_maximum(&controls);
+    let _ = menu_window.eval(&format!("document.documentElement.style.setProperty('--camera-popup-max-height','{maximum}px')"));
+    let height = menu_window.inner_size().ok().map(|size| f64::from(size.height) / menu_window.scale_factor().unwrap_or(1.0)).unwrap_or(320.0).min(maximum);
+    let _ = menu_window.set_size(tauri::LogicalSize::new(width, height));
     position_controls_menu(&controls, &menu_window, anchor_x);
     configure_floating_window(&menu_window);
     require_window_capture_excluded(&menu_window);
     match menu_window.show() {
         Ok(()) => {
             *recording_controls_menu_state().lock().unwrap() = Some(label.to_owned());
+            *camera_menu_parent().lock().unwrap() = Some(parent.to_owned());
             #[cfg(target_os = "windows")]
             {
                 let generation =
@@ -180,18 +213,23 @@ fn resize_recording_controls_menu(
     height: f64,
     window: tauri::WebviewWindow,
 ) -> OpResult<()> {
+    if !height.is_finite() { return OpResult::err("invalid camera menu height"); }
     let maximum = match window.label() {
-        "camera-controls-menu" => 320.0,
+        "camera-controls-menu" => 560.0,
         "microphone-controls-menu" => 210.0,
         _ => return OpResult::err("invalid recording controls menu"),
     };
-    let height = height.clamp(32.0, maximum);
+    let parent = camera_menu_parent().lock().unwrap().clone().unwrap_or_else(|| "recording-controls".into());
+    let available = window.app_handle().get_webview_window(&parent).map(|parent| camera_popup_maximum(&parent)).unwrap_or(maximum);
+    let height = height.clamp(32.0, maximum.min(available).max(32.0));
     let old_position = window.outer_position().ok();
-    if let Err(error) = window.set_size(tauri::LogicalSize::new(216.0, height)) {
+    let width = if window.label() == "camera-controls-menu" { 352.0 } else { 216.0 };
+    if let Err(error) = window.set_size(tauri::LogicalSize::new(width, height)) {
         return OpResult::err(format!("could not resize recording controls menu: {error}"));
     }
     if window.is_visible().unwrap_or(false) {
-        if let Some(controls) = window.app_handle().get_webview_window("recording-controls") {
+        let parent = camera_menu_parent().lock().unwrap().clone().unwrap_or_else(|| "recording-controls".into());
+        if let Some(controls) = window.app_handle().get_webview_window(&parent) {
             if let (Some(position), Ok(parent), Ok(parent_size), Ok(size)) =
                 (old_position, controls.outer_position(), controls.outer_size(), window.outer_size()) {
                 let gap = (6.0 * controls.scale_factor().unwrap_or(1.0).max(0.5)).round() as i32;
@@ -203,6 +241,12 @@ fn resize_recording_controls_menu(
     }
     keep_recording_toolbar_visible(&window);
     OpResult::ok(())
+}
+
+fn camera_popup_maximum(parent: &tauri::WebviewWindow) -> f64 {
+    let scale=parent.scale_factor().unwrap_or(1.0).max(0.5);
+    floating_work_area(parent).filter(|area|area.3>0)
+        .map(|area|(f64::from(area.3)/scale-12.0).clamp(32.0,560.0)).unwrap_or(560.0)
 }
 
 fn position_controls_menu(

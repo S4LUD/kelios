@@ -18,7 +18,7 @@ const DEV_CAPTURE_WINDOWS: &[(&str, &str, bool)] = &[
     ("main", "Recorder and settings", false),
     ("cam-bubble", "Camera preview", true),
     ("recording-controls", "Recording controls", true),
-    ("camera-controls-menu", "Camera options", true),
+    ("camera-controls-menu", "Camera appearance", true),
     ("microphone-controls-menu", "Microphone options", true),
     ("recording-delete-confirmation", "Delete confirmation", true),
     ("recording-preview", "Live recording preview", true),
@@ -31,23 +31,19 @@ const DEV_CAPTURE_WINDOWS: &[(&str, &str, bool)] = &[
 ];
 
 #[cfg(debug_assertions)]
+#[derive(Default)]
 struct DevVisibilityState {
     keep_main_visible: bool,
     keep_camera_controls_visible: bool,
+    pin_camera_appearance: bool,
+    camera_capture_before_pin: Option<bool>,
     capture_overrides: std::collections::HashMap<String, bool>,
     capture_requests: std::collections::HashMap<String, (bool, bool)>,
 }
 
 #[cfg(debug_assertions)]
 static DEV_VISIBILITY: std::sync::LazyLock<Mutex<DevVisibilityState>> =
-    std::sync::LazyLock::new(|| {
-        Mutex::new(DevVisibilityState {
-            keep_main_visible: true,
-            keep_camera_controls_visible: true,
-            capture_overrides: Default::default(),
-            capture_requests: Default::default(),
-        })
-    });
+    std::sync::LazyLock::new(|| Mutex::new(DevVisibilityState::default()));
 
 fn dev_keep_main_visible() -> bool {
     #[cfg(debug_assertions)]
@@ -71,14 +67,38 @@ fn dev_keep_camera_controls_visible() -> bool {
     }
 }
 
+fn dev_camera_appearance_pinned() -> bool {
+    #[cfg(debug_assertions)]
+    { DEV_VISIBILITY.lock().unwrap().pin_camera_appearance }
+    #[cfg(not(debug_assertions))]
+    { false }
+}
+
+#[cfg(debug_assertions)]
+impl DevVisibilityState {
+    fn pin_camera_panel(&mut self, enabled: bool) {
+        if self.pin_camera_appearance == enabled { return; }
+        if enabled {
+            self.camera_capture_before_pin = self.capture_overrides.insert("camera-controls-menu".into(), false);
+        } else if let Some(previous) = self.camera_capture_before_pin.take() {
+            self.capture_overrides.insert("camera-controls-menu".into(), previous);
+        } else {
+            self.capture_overrides.remove("camera-controls-menu");
+        }
+        self.pin_camera_appearance = enabled;
+    }
+}
+
 fn resolve_capture_exclusion(
     dev: bool,
     excluded: bool,
-    required: bool,
+    _required: bool,
     override_value: Option<bool>,
 ) -> bool {
     if dev {
-        override_value.unwrap_or(excluded && required)
+        // Every development toggle starts Off, including capture exclusion.
+        // Release builds still honor the original requested privacy policy.
+        override_value.unwrap_or(false)
     } else {
         excluded
     }
@@ -100,6 +120,12 @@ fn get_dev_recording_visibility() -> OpResult<DevVisibilitySnapshot> {
                 id: "keep-camera-controls-visible",
                 label: "Keep camera controls visible",
                 enabled: settings.keep_camera_controls_visible,
+                group: "desktop",
+            },
+            DevVisibilityControl {
+                id: "pin-camera-appearance",
+                label: "Pin Camera Appearance for screenshots",
+                enabled: settings.pin_camera_appearance,
                 group: "desktop",
             },
         ];
@@ -178,6 +204,12 @@ fn set_dev_recording_visibility(
                 "Wait for the countdown before changing developer controls.",
             );
         }
+        if id == "pin-camera-appearance" {
+            return set_dev_camera_appearance_pin(&app, enabled);
+        }
+        if id == "camera-controls-menu" && dev_camera_appearance_pinned() {
+            return OpResult::err("Turn off the Camera Appearance screenshot pin before changing its capture exclusion.");
+        }
         let Some(&(_, _, required)) = DEV_CAPTURE_WINDOWS
             .iter()
             .find(|&&(label, _, _)| label == id)
@@ -250,6 +282,8 @@ mod dev_visibility_tests {
         let mut settings = DevVisibilityState {
             keep_main_visible: true,
             keep_camera_controls_visible: true,
+            pin_camera_appearance: false,
+            camera_capture_before_pin: None,
             capture_overrides: Default::default(),
             capture_requests: Default::default(),
         };
@@ -263,8 +297,8 @@ mod dev_visibility_tests {
     }
 
     #[test]
-    fn dev_default_preserves_privacy_but_explicit_per_window_overrides_work() {
-        assert!(resolve_capture_exclusion(true, true, true, None));
+    fn dev_defaults_are_all_off_but_explicit_per_window_overrides_work() {
+        assert!(!resolve_capture_exclusion(true, true, true, None));
         assert!(!resolve_capture_exclusion(true, true, false, None));
         assert!(!resolve_capture_exclusion(true, true, true, Some(false)));
         assert!(resolve_capture_exclusion(true, false, false, Some(true)));
@@ -276,7 +310,7 @@ mod dev_visibility_tests {
             true,
             overrides.get("teleprompter").copied()
         ));
-        assert!(resolve_capture_exclusion(
+        assert!(!resolve_capture_exclusion(
             true,
             true,
             true,
@@ -285,6 +319,19 @@ mod dev_visibility_tests {
         let mut ids = std::collections::HashSet::new();
         for &(id, _, _) in DEV_CAPTURE_WINDOWS {
             assert!(ids.insert(id));
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn every_developer_visibility_control_starts_off() {
+        let state=DevVisibilityState::default();
+        assert!(!state.keep_main_visible);
+        assert!(!state.keep_camera_controls_visible);
+        assert!(!state.pin_camera_appearance);
+        assert!(state.capture_overrides.is_empty());
+        for &(_,_,required) in DEV_CAPTURE_WINDOWS {
+            assert!(!resolve_capture_exclusion(true,true,required,None));
         }
     }
 }

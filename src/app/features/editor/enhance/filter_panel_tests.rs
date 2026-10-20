@@ -1,6 +1,18 @@
 use super::*;
 use dioxus::dioxus_core::{AttributeValue,Mutation,VirtualDom};
 
+#[test]
+fn opening_the_gallery_only_creates_lightweight_descriptors_not_color_tables() {
+    for preset in filter_presets() {
+        let descriptor=filter_sample_descriptor(preset);
+        assert!(descriptor.get("lut").is_none());
+        assert_eq!(descriptor["preset_id"],preset.id);
+        assert_eq!(descriptor["enabled"],!preset.settings.neutral());
+        assert_eq!(descriptor["cache_key"],serde_json::to_value(preset.settings).unwrap());
+        assert!(serde_json::to_vec(&descriptor).unwrap().len()<1024);
+    }
+}
+
 fn paired_panels()->Element {
     let mut project=ProjectManifest::new("filters",4.0,30);
     project.add_recording_track(TrackKind::Screen,"screen.mp4");

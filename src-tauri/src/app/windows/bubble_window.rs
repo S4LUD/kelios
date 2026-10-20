@@ -49,6 +49,8 @@ fn show_bubble(app: &tauri::AppHandle, corner: &str, width: f64, height: f64) {
 }
 
 fn hide_bubble(app: &tauri::AppHandle) {
+    let from_bubble = camera_menu_parent().lock().unwrap().as_deref() == Some("cam-bubble");
+    if from_bubble { close_recording_controls_menu(app, Some("camera-controls-menu")); }
     if let Some(win) = app.get_webview_window("cam-bubble") {
         let _ = win.hide();
     }
@@ -457,8 +459,9 @@ mod camera_capture_exclusion_tests {
     use super::*;
 
     #[test]
-    fn required_camera_exclusion_is_active_without_an_explicit_dev_override() {
-        assert!(capture_exclusion_enabled("cam-bubble", true, true));
+    fn camera_capture_defaults_follow_the_native_build_policy() {
+        assert_eq!(capture_exclusion_enabled("cam-bubble", true, true), !cfg!(debug_assertions));
         assert!(!capture_exclusion_enabled("cam-bubble", false, true));
+        assert!(resolve_capture_exclusion(false,true,true,Some(false)));
     }
 }

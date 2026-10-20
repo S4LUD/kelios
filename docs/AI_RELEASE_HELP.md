@@ -72,6 +72,6 @@ These are not real-provider or full native-preview/device acceptance.
 No production model has completed Phase 6 qualification. Live tests were
 declined. Chat history is memory-only and Undo/Redo is session-only. Remaining
 manual tests and the deferred FFmpeg distribution gate are in the
-[active checklist](AI_EDITING_PRODUCTION_PLAN.md). Raw execution reports were
+[active checklist](release-checklist.md). Raw execution reports were
 removed during documentation cleanup; automated suites can be rerun to capture
 fresh release-candidate evidence.

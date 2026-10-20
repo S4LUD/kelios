@@ -12,13 +12,15 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 mod export_branding;
+mod camera_picture;
+pub use camera_picture::{CameraFilter, CameraPicture};
 pub use export_branding::{EXPORT_WATERMARK_SVG, export_watermark_layout};
 mod video_effect_scopes;
 pub use video_effect_scopes::{
     ResolvedVideoFilterScope, TransitionEditScope, VideoCut, VideoFilterScope,
 };
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 27;
+pub const CURRENT_SCHEMA_VERSION: u32 = 28;
 pub const MIN_CURSOR_SIZE_PERCENT: u16 = 50;
 pub const MAX_CURSOR_SIZE_PERCENT: u16 = 200;
 pub const fn default_cursor_size_percent() -> u16 {
@@ -39,6 +41,8 @@ pub use manifest_schema::ProjectManifest;
 
 #[path = "schema/canvas.rs"]
 mod canvas_schema;
+mod reels;
+pub use reels::{ReelsLayout, ReelsRegions};
 pub use canvas_schema::{CanvasAmbient, CanvasBackgroundMode, CanvasPattern, CanvasFit, CanvasFraming, CanvasPlacement, OutputAspect, OutputCanvas};
 
 #[path = "schema/assets.rs"]

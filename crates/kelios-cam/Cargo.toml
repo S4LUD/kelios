@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+kelios-project = { path = "../kelios-project" }
 anyhow = "1.0.104"
 image = { version = "0.25.9", default-features = false, features = ["jpeg", "png", "webp"] }
 tracing = "0.1.44"

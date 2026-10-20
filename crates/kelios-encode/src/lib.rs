@@ -34,6 +34,8 @@ mod canvas_pattern;
 pub use canvas_pattern::normalize_canvas_pattern;
 #[cfg(test)]
 mod canvas_follow_tests;
+#[cfg(test)]
+mod reels_tests;
 mod editor_transition_effects;
 mod editor_pointer_export;
 mod editor_video_adjustments;

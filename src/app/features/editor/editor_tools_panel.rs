@@ -209,8 +209,11 @@ pub(super) fn EditorToolsPanel(
                                             "{label}"
                                         }
                                     }
+                                    }
                                 }
                                 div {class:"editor-canvas-background",
+                                    canvas_reels::ReelsControls {session,busy,error,can_undo,can_redo}
+                                    if !canvas.reels_enabled() {
                                     canvas_framing::CanvasFramingControls {key:"canvas-framing-{active.output_path}",settings:canvas.framing,session,busy,error,can_undo,can_redo}
                                     canvas_follow::FollowControls {session,busy,error,can_undo,can_redo}
                                     canvas_background::CanvasBackgroundControls {settings:canvas.ambient,session,busy,error,can_undo,can_redo,

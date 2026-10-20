@@ -31,6 +31,10 @@ pub(in crate::app) struct StatusInfo {
     #[serde(default)]
     pub(in crate::app) camera_mirror: bool,
     #[serde(default)]
+    pub(in crate::app) camera_picture: kelios_project::CameraPicture,
+    #[serde(default = "default_camera_zoom_percent")]
+    pub(in crate::app) camera_zoom_percent: u16,
+    #[serde(default)]
     pub(in crate::app) live_preview: bool,
     #[serde(default)]
     pub(in crate::app) annotation_active: bool,
@@ -262,3 +266,5 @@ pub(in crate::app) struct CountdownState {
 fn default_camera_background_color() -> String {
     String::from("#4d4291")
 }
+
+fn default_camera_zoom_percent()->u16 {100}

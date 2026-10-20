@@ -1,6 +1,7 @@
 use super::*;
 #[path="follow.rs"]
 mod follow;
+mod reels;
 
 pub(super) struct CanvasOutputContext<'a> {
     pub project: &'a ProjectManifest,
@@ -16,6 +17,9 @@ pub(super) fn append_canvas_output(
     inputs: &mut Vec<PathBuf>, graph: &mut Vec<String>, label: &mut String,
 ) -> Result<()> {
     let CanvasOutputContext {project,assets,source_size:(width,height),fps,generated,cancel}=context;
+    if project.output_canvas.reels_enabled() {
+        return reels::append(&context,inputs,graph,label);
+    }
     let canvas=project.output_canvas;
     let (cw,ch)=canvas.dimensions(width,height);
     if canvas.framing.fit==kelios_project::CanvasFit::Fill {

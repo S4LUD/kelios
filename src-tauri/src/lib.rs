@@ -161,6 +161,8 @@ include!("app/windows/invisible_notes.rs");
 
 // Camera preview and binary frame IPC.
 include!("app/media/camera.rs");
+include!("app/media/camera_picture.rs");
+include!("app/support/dev_camera_appearance.rs");
 include!("app/media/frames.rs");
 include!("app/media/source_previews.rs");
 include!("app/media/gpu_source_previews.rs");
@@ -459,6 +461,9 @@ pub fn run() {
             stop_camera_preview,
             set_camera_background,
             set_camera_mirror,
+            set_camera_picture,
+            set_camera_zoom,
+            set_camera_controls_menu,
             choose_camera_background,
             get_camera_frame,
             get_recording_preview_frame,

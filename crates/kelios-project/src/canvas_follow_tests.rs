@@ -100,7 +100,7 @@ fn splits_speed_seeks_and_unrelated_clips_keep_their_own_source_clocks() {
 #[test]
 fn follow_roundtrips_preserves_zoom_settings_and_is_only_active_in_portrait_fill() {
     let mut project=fixture();project.auto_zoom=AutoZoomPlan::generate(AutoZoomSettings::default(),&project.interactions,project.duration_ticks);
-    let zoom=project.auto_zoom.clone();let before=project.clone();assert!(before.timeline_auto_zoom().is_some());enable(&mut project,CanvasFollowMode::Smart);
+    let zoom=project.auto_zoom.clone();let before=project.clone();assert!(before.timeline_auto_zoom().is_none());enable(&mut project,CanvasFollowMode::Smart);
     assert_eq!(project.auto_zoom,zoom);assert!(project.timeline_auto_zoom().is_none());
     assert_eq!(project.tracks,before.tracks);assert_eq!(project.assets,before.assets);assert_eq!(project.duration_ticks,before.duration_ticks);
     assert_eq!(decode_manifest(&encode_manifest(&project).unwrap(),"open").unwrap(),project);
@@ -110,6 +110,47 @@ fn follow_roundtrips_preserves_zoom_settings_and_is_only_active_in_portrait_fill
     assert!(!project.canvas_follow_active());project.output_canvas.aspect=OutputAspect::Portrait;
     project.apply_edit(EditOperation::SetCanvasFollow {settings:None}).unwrap();assert_eq!(project.auto_zoom,zoom);
     assert_eq!(project.timeline_auto_zoom(),before.timeline_auto_zoom());
+    project.output_canvas.framing.fit=CanvasFit::Fit;
+    assert!(project.timeline_auto_zoom().is_some(),"Leaving portrait Fill restores the saved zoom");
+}
+
+#[test]
+fn off_in_portrait_fill_keeps_saved_auto_zoom_suspended_across_reload_and_speed() {
+    let mut project=fixture();
+    project.auto_zoom=AutoZoomPlan::generate(AutoZoomSettings::default(),&project.interactions,project.duration_ticks);
+    assert!(project.auto_zoom.is_some());
+    let before=project.clone();
+    for mode in [CanvasFollowMode::Mouse,CanvasFollowMode::Typing,CanvasFollowMode::Smart] {
+        enable(&mut project,mode);
+        project.apply_edit(EditOperation::SetCanvasFollow {settings:None}).unwrap();
+        assert!(project.canvas_owns_motion());assert!(!project.canvas_follow_active());
+        assert!(project.timeline_auto_zoom().is_none());
+        assert!(project.canvas_follow_position_at(1_500_000).is_none());
+        assert_eq!(project.auto_zoom,before.auto_zoom);assert_eq!(project.interactions,before.interactions);
+        assert_eq!(project.tracks,before.tracks);assert_eq!(project.duration_ticks,before.duration_ticks);
+        project=decode_manifest(&encode_manifest(&project).unwrap(),"off-reload").unwrap();
+        assert!(project.timeline_auto_zoom().is_none());assert_eq!(project.auto_zoom,before.auto_zoom);
+    }
+    project.apply_edit(EditOperation::SetTrackSpeed {track_id:"track-screen".into(),speed_milli:3000}).unwrap();
+    assert!(project.timeline_auto_zoom().is_none());assert_eq!(project.auto_zoom,before.auto_zoom);
+    project.output_canvas.aspect=OutputAspect::Source;
+    assert!(project.timeline_auto_zoom().is_some());
+}
+
+#[test]
+fn automatic_zoom_outside_standard_portrait_fill_is_unchanged() {
+    let mut project=fixture();
+    project.auto_zoom=AutoZoomPlan::generate(AutoZoomSettings::default(),&project.interactions,project.duration_ticks);
+    let stored=project.auto_zoom.clone();
+    for aspect in [OutputAspect::Source,OutputAspect::Wide,OutputAspect::Square,OutputAspect::Portrait] {
+        for fit in [CanvasFit::Fit,CanvasFit::Fill] {
+            project.output_canvas.aspect=aspect;project.output_canvas.framing.fit=fit;
+            assert_eq!(project.timeline_auto_zoom().is_none(),aspect==OutputAspect::Portrait&&fit==CanvasFit::Fill);
+            assert_eq!(project.auto_zoom,stored);
+        }
+    }
+    project.output_canvas.reels=ReelsLayout::CameraTop;
+    assert!(!project.canvas_owns_motion());assert!(project.timeline_auto_zoom().is_some());
 }
 
 #[test]

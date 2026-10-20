@@ -50,7 +50,7 @@ pub(super) fn RecordingControls() -> Element {
                 }
                 div { class: "floating-split-control",
                     IconControl { label: if current.camera_enabled { "Turn camera off" } else { "Turn camera on" }, class: if current.camera_enabled { "camera active" } else { "camera muted" }, disabled: busy() || !current.recording, onclick: move |_| toggle_camera(status, busy), if current.camera_enabled { Camera { size: 17, stroke_width: 2 } } else { CameraOff { size: 17, stroke_width: 2 } } }
-                    MenuChevron { label: "Camera background", active: menu_open.read().as_str() == "camera", disabled: busy() || !current.recording, onclick: move |event: MouseEvent| toggle_menu(menu_open, "camera", event.data().client_coordinates().x) }
+                    MenuChevron { label: "Camera appearance", active: menu_open.read().as_str() == "camera", disabled: busy() || !current.recording, onclick: move |event: MouseEvent| toggle_menu(menu_open, "camera", event.data().client_coordinates().x) }
                 }
                 IconControl { label: if current.annotation_active { "Finish drawing" } else { "Draw on screen" }, class: if current.annotation_active { "annotate active" } else if current.annotations_visible { "annotate visible" } else { "annotate" }, disabled: busy() || !current.recording, onclick: move |_| run_simple("toggle_annotation_mode", busy), Pencil { size: 17, stroke_width: 2 } }
                 IconControl { label: if current.smart_zoom_enabled { "Smart Zoom on — turn off for this part" } else { "Smart Zoom off — turn on for this part" }, class: if current.smart_zoom_enabled { "smart-zoom active" } else { "smart-zoom" }, pressed: Some(current.smart_zoom_enabled), disabled: busy() || !current.recording, onclick: move |_| toggle_smart_zoom(status,busy,zoom_error), ScanSearch { size:17,stroke_width:2 } }
@@ -80,98 +80,7 @@ pub(super) fn RecordingDeleteConfirmation() -> Element {
     }
 }
 
-pub(super) fn CameraControlsMenu() -> Element {
-    let status = use_signal(StatusInfo::default);
-    let mut devices = use_signal(Vec::<CameraDevice>::new);
-    let busy = use_signal(|| false);
-    let mut selected_color = use_signal(|| String::from("#4d4291"));
-    let color_revision = use_signal(|| 0u64);
-    use_future(move || poll_recording_status(status));
-    use_future(fit_recording_menu_to_content);
-    use_future(move || async move {
-        let raw = invoke("list_cameras", JsValue::UNDEFINED).await;
-        if let Ok(cameras) = serde_wasm_bindgen::from_value::<Vec<CameraDevice>>(raw) {
-            devices.set(cameras);
-        }
-    });
-    use_effect(move || {
-        let _device_count = devices.read().len();
-        spawn(fit_recording_menu_to_content());
-    });
-    use_effect(move || {
-        let current = status.read();
-        let _layout_state = (
-            current.camera_background.clone(),
-            current.camera_mirror,
-        );
-        drop(current);
-        spawn(fit_recording_menu_to_content());
-    });
-    use_effect(move || {
-        let color = status.read().camera_background_color.clone();
-        if color_revision() == 0 && !color.is_empty() && color != selected_color() {
-            selected_color.set(color);
-        }
-    });
-    let current = status.read().clone();
-    rsx! {
-        Stylesheets {}
-        div { class: "floating-recording-menu-shell",
-            div { class: "floating-recording-menu dropdown-menu floating-camera-menu",
-                span { class: "dropdown-title", "Camera source" }
-                div { class: "floating-source-list",
-                    ToolbarMenuOption {
-                        label: "System default", selected: current.camera_device.is_empty(),
-                        disabled: busy() || !current.recording,
-                        onclick: move |_| set_camera_source(None, busy),
-                    }
-                    for device in devices.read().iter() {
-                        ToolbarMenuOption {
-                            label: device.name.clone(), selected: current.camera_device.eq_ignore_ascii_case(&device.id),
-                            disabled: busy() || !current.recording,
-                            onclick: {
-                                let id = device.id.clone();
-                                move |_| set_camera_source(Some(id.clone()), busy)
-                            },
-                        }
-                    }
-                }
-                span { class: "dropdown-title floating-menu-section-title", "Camera background" }
-                div { class: "floating-source-list",
-                    for (kind, label) in [("blur", "Blur"), ("color", "Color"), ("image", "Image")] {
-                        ToolbarMenuOption {
-                            label, selected: current.camera_background == kind,
-                            disabled: busy() || !current.recording,
-                            onclick: {
-                                let selected = current.camera_background.clone();
-                                let color = selected_color();
-                                move |_| set_camera_background_runtime(kind, selected.clone(), color.clone(), busy)
-                            },
-                        }
-                    }
-                }
-                if current.camera_background == "color" {
-                    label { class: "floating-camera-color",
-                        span { "Background color" }
-                        input {
-                            r#type: "color",
-                            aria_label: "Camera background color",
-                            value: "{selected_color}",
-                            disabled: !current.recording,
-                            oninput: move |event| set_camera_color_runtime(event.value(), selected_color, color_revision)
-                        }
-                    }
-                }
-                span { class: "dropdown-title floating-menu-section-title", "Camera orientation" }
-                ToolbarMenuOption {
-                    label: "Mirror camera", selected: current.camera_mirror,
-                    disabled: busy() || !current.recording,
-                    onclick: move |_| set_camera_mirror_runtime(!current.camera_mirror, busy),
-                }
-            }
-        }
-    }
-}
+pub(super) use super::camera_controls::CameraControlsMenu;
 
 pub(super) fn MicrophoneControlsMenu() -> Element {
     let status = use_signal(StatusInfo::default);
@@ -201,7 +110,7 @@ pub(super) fn MicrophoneControlsMenu() -> Element {
     }
 }
 
-async fn fit_recording_menu_to_content() {
+pub(super) async fn fit_recording_menu_to_content() {
     next_animation_frame().await;
     next_animation_frame().await;
     let Some(document) = web_sys::window().and_then(|window| window.document()) else {
@@ -242,7 +151,7 @@ fn IconControl(
 }
 
 #[component]
-fn ToolbarMenuOption(label: String, selected: bool, disabled: bool, onclick: EventHandler<MouseEvent>) -> Element {
+pub(super) fn ToolbarMenuOption(label: String, selected: bool, disabled: bool, onclick: EventHandler<MouseEvent>) -> Element {
     rsx! {
         button { class: "dropdown-option", title: "{label}", r#type: "button", aria_pressed: selected,
             disabled, onclick: move |event| onclick.call(event),
@@ -370,83 +279,6 @@ async fn toggle_camera(status: Signal<StatusInfo>, mut busy: Signal<bool>) {
     .unwrap();
     let _ = invoke("set_recording_camera_enabled", args).await;
     busy.set(false);
-}
-
-fn set_camera_source(device: Option<String>, busy: Signal<bool>) {
-    spawn(async move {
-        let mut busy = busy;
-        if busy() {
-            return;
-        }
-        busy.set(true);
-        let args = serde_wasm_bindgen::to_value(&DeviceArgs { device }).unwrap();
-        let _ = invoke("set_recording_camera_device", args).await;
-        busy.set(false);
-    });
-}
-
-async fn set_camera_background_runtime(
-    kind: &'static str,
-    selected: String,
-    color: String,
-    mut busy: Signal<bool>,
-) {
-    if busy() {
-        return;
-    }
-    busy.set(true);
-    let next = if selected == kind { "none" } else { kind };
-    if next == "image" {
-        let _ = invoke("choose_camera_background", JsValue::UNDEFINED).await;
-    } else {
-        let args = serde_wasm_bindgen::to_value(&CameraBackgroundArgs {
-            kind: String::from(next),
-            path: None,
-            color: (next == "color").then_some(color),
-        })
-        .unwrap();
-        let _ = invoke("set_camera_background", args).await;
-    }
-    busy.set(false);
-}
-
-fn set_camera_mirror_runtime(enabled: bool, busy: Signal<bool>) {
-    spawn(async move {
-        let mut busy = busy;
-        if busy() {
-            return;
-        }
-        busy.set(true);
-        let args = serde_wasm_bindgen::to_value(&RecordingToggleArgs { enabled }).unwrap();
-        let _ = invoke("set_camera_mirror", args).await;
-        busy.set(false);
-    });
-}
-
-fn set_camera_color_runtime(
-    value: String,
-    mut selected_color: Signal<String>,
-    mut revision: Signal<u64>,
-) {
-    selected_color.set(value.clone());
-    let request = revision().wrapping_add(1);
-    revision.set(request);
-    spawn(async move {
-        sleep_ms(100).await;
-        if revision() != request {
-            return;
-        }
-        let args = serde_wasm_bindgen::to_value(&CameraBackgroundArgs {
-            kind: String::from("color"),
-            path: None,
-            color: Some(value),
-        })
-        .unwrap();
-        let _ = invoke("set_camera_background", args).await;
-        if revision() == request {
-            revision.set(0);
-        }
-    });
 }
 
 async fn set_microphone_source(device: Option<String>, mut busy: Signal<bool>) {

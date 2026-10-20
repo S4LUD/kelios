@@ -116,7 +116,8 @@ assert(!/\.(?:GetText|CurrentName|CurrentValue|FindAll|FindFirst|SetFocus|Select
   'Caret fallback must not read content, walk the tree or mutate the target app');
 assert(read('src/app/features/editor/editor_tools_panel.rs').includes('canvas_follow::FollowControls'));
 assert(read('src/app/features/editor/editor_playback.rs').includes('update_follow_preview(current)'));
-assert(read('crates/kelios-project/src/schema/recording.rs').includes('canvas_follow_active()'));
+assert(read('crates/kelios-project/src/schema/recording.rs').includes('canvas_owns_motion()'));
+assert(read('src/app/features/editor/canvas_follow.rs').includes('including when Off is selected'));
 assert(read('crates/kelios-project/src/canvas_follow.rs').includes('ALGORITHM_VERSION:u32=7'));
 assert(read('crates/kelios-project/src/canvas_follow/generate.rs').includes('repaired.accepts(event)'));
 assert(read('crates/kelios-project/src/canvas_follow/generate.rs').includes('caret_activity_at=Some(event.at_ticks)'),

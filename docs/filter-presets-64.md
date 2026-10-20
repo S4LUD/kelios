@@ -30,8 +30,12 @@ metadata. The immutable validated catalog is parsed once per application process
 Sample cards apply the same LUT and sharpness/grain/vignette processing as
 timeline thumbnails. Both galleries use two cards per row. Each gallery has one
 script subscription, with one renderer queue and IntersectionObserver shared
-across sidebar and floating galleries in the WebView. Preset definitions/LUTs
-are sent once per mounted target, along with the target's card IDs.
+across sidebar and floating galleries in the WebView. Only small preset
+descriptors and card IDs are sent at mount; no LUTs are generated during the
+initial panel render. Each card reserves its thumbnail space with a skeleton.
+Only visible loading cards shimmer; reduced-motion users get static skeletons.
+Each preview replaces its own skeleton as it completes; labels and selection
+remain usable without waiting for other previews.
 
 Offscreen cards defer decoding and processing (80px visibility buffer). A source
 is decoded/resized once per URL and raster size, then reused across presets.
@@ -39,6 +43,25 @@ Completed RGBA samples use a source/dimensions/settings key, so scrolling
 and reopening reuse pixels. Both stores are least-recently-used
 and byte bounded: 4 MiB for sources, 16 MiB for completed samples. They last for
 the WebView lifetime, never write media files, and do not change project effects.
+Prepared Rust LUTs are cached separately by adjustment settings (128 entries,
+typed byte arrays), allowing a different source to reuse the same color tables.
+
+The existing local document-eval bridge now prepares a color table on demand:
+
+- Rust sends `catalog` entries with `id`, `preset_id`, `enabled`, and `cache_key`,
+  followed by the existing `{source,cards}` subscription. No LUT is included.
+- After a visible uncached card has source pixels, JavaScript sends
+  `{prepare:token,preset_id}`. The opaque token is unique within that evaluator.
+- Rust yields two animation frames, looks up the immutable validated preset,
+  and replies `{prepared:token,config}` using the same `adjustment_config` math
+  as preview/export. Unknown preset IDs return `config:null`.
+- JavaScript matches the token, caches successful configs, and rechecks owner,
+  source and visibility before painting. Null or timed-out (15s) replies settle
+  that card as unavailable rather than leaving a permanent skeleton. Stopping
+  or replacing a catalog cancels pending requests; stale tokens are ignored.
+
+This is an in-WebView channel, not a new network or native IPC endpoint. Original
+needs no LUT, and completed pixel-cache hits need no preparation request.
 
 Pixel work yields between batches targeting 4ms, checking elapsed time every two
 rows. This is a scheduling budget, not a hard timing guarantee or FPS cap.
@@ -61,5 +84,8 @@ geometry remain unchanged.
 Automated checks cover every preset and property, exposure conversion, invalid
 data rejection, category/reset behavior, lazy sample loading, creative
 pixel parity, concurrent panels, cache eviction/budgets, cached reopen, failed
-loads/timeouts, mid-render cancellation, stale-result rejection, and teardown.
+loads/timeouts, demand-driven color preparation, independent skeleton readiness,
+prepared-table reuse, mid-render cancellation, stale-result rejection, and teardown.
+Pass the generated public directory to `test-filter-samples.mjs` to verify the
+actual WASM and packaged skeleton CSS as well as source/runtime tests.
 Desktop visual review of the expanded gallery remains manual.

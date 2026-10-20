@@ -51,7 +51,7 @@ pub(super) fn camera_preview(
     preview_aspect_ratio: Signal<f64>,
 ) -> Option<CameraPreview> {
     let ticks_per_second = f64::from(project.timebase.ticks_per_second.max(1));
-    let camera_preview = project
+    let camera_clip = project
         .tracks
         .iter()
         .find(|track| track.kind == TrackKind::Camera && !track.muted)
@@ -66,8 +66,9 @@ pub(super) fn camera_preview(
                                 .timeline_start_ticks
                                 .saturating_add(camera_clip.duration_ticks)
                 })
-        })
-        .and_then(|camera_clip| {
+        });
+    let camera_clip=if project.output_canvas.reels_enabled() {project.reels_camera_at(timeline_ticks)}else{camera_clip};
+    let camera_preview = camera_clip.and_then(|camera_clip| {
             let camera_asset = project.assets.iter().find(|asset| {
                 asset.id == camera_clip.asset_id && asset.kind == AssetKind::Video
             })?;

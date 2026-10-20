@@ -55,6 +55,52 @@ fn event(at_ticks:u64,x:u16)->InteractionEvent {
     InteractionEvent {at_ticks,kind:InteractionKind::CursorMove,x,y:5000,cursor:CursorAppearance::Arrow}
 }
 
+#[test]
+fn portrait_fill_off_exports_a_fixed_crop_despite_a_saved_moving_zoom_plan() {
+    let root=tempfile::tempdir().unwrap();let source=root.path().join("off-gradient.mp4");
+    let generated=ffmpeg_command().args(["-v","error","-f","lavfi","-i",
+        "nullsrc=size=160x90:rate=10:duration=6,geq=r=255*X/W:g=255*Y/H:b=255-255*X/W",
+        "-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=6",
+        "-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac"]).arg(&source).output().unwrap();
+    assert!(generated.status.success());let original=std::fs::read(&source).unwrap();
+    let mut project=ProjectManifest::new("off-motion",6.0,10);
+    project.add_recording_track(TrackKind::Screen,"off-gradient.mp4");
+    project.add_recording_track(TrackKind::Audio,"off-gradient.mp4");
+    project.interactions=vec![event(0,5000),InteractionEvent {kind:InteractionKind::Click,..event(1_000_000,2000)},
+        InteractionEvent {kind:InteractionKind::Click,..event(3_000_000,8000)}];
+    project.auto_zoom=AutoZoomPlan::generate(AutoZoomSettings::default(),&project.interactions,project.duration_ticks);
+    let zoom=project.auto_zoom.clone().unwrap();
+    assert!(zoom.transform_at(2_000_000).scale>1.1,"Fixture must contain actual automatic zoom");
+    project.output_canvas.aspect=OutputAspect::Portrait;
+    project.output_canvas.framing=CanvasFraming {fit:CanvasFit::Fill,x_percent:35,y_percent:70};
+    let assets=vec![("asset-screen".into(),source.clone()),("asset-audio".into(),source.clone())];
+    let export=|p:&ProjectManifest,name:&str| {
+        let destination=root.path().join(name);
+        export_editor_project(EditorExportRequest {project:p.clone(),assets:assets.clone(),destination:destination.clone(),quality:EditorExportQuality::Original},
+            EditorExportControl {cancel:Arc::new(AtomicBool::new(false)),progress_milli:Arc::new(AtomicU64::new(0))}).unwrap();destination
+    };
+    for speed in [1000,3000] {
+        project.apply_edit(EditOperation::SetTrackSpeed {track_id:"track-screen".into(),speed_milli:speed}).unwrap();
+        project.apply_edit(EditOperation::SetCanvasFollow {settings:Some(CanvasFollowSettings {mode:CanvasFollowMode::Mouse,source_aspect_milli:1778})}).unwrap();
+        let before=project.clone();
+        project.apply_edit(EditOperation::SetCanvasFollow {settings:None}).unwrap();
+        assert!(project.timeline_auto_zoom().is_none());assert_eq!(project.auto_zoom,Some(zoom.clone()));
+        let mut manual=project.clone();manual.auto_zoom=None;
+        let baseline=export(&manual,&format!("no-zoom-{speed}.mp4"));
+        let off=export(&project,&format!("off-{speed}.mp4"));
+        for source_time in [1.8,4.0] {
+            let at=source_time*1000.0/f64::from(speed);
+            assert_eq!(decode(&off,Some(at)),decode(&baseline,Some(at)),"Off must match a static manual crop");
+        }
+        assert_eq!(decode(&off,None),decode(&baseline,None));
+        assert_eq!(project.tracks,before.tracks);assert_eq!(project.duration_ticks,before.duration_ticks);
+        assert_eq!(project.interactions,before.interactions);
+    }
+    project.output_canvas.aspect=OutputAspect::Source;
+    assert!(project.timeline_auto_zoom().is_some());
+    assert_eq!(std::fs::read(source).unwrap(),original);
+}
+
 fn decode(path:&Path,time:Option<f64>)->Vec<u8> {
     let mut command=ffmpeg_command();command.args(["-v","error"]);
     if let Some(time)=time {command.args(["-ss",&time.to_string()]);}

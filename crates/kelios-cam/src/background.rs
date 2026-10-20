@@ -19,8 +19,26 @@ use crate::{CamFrame, CamSlot};
 mod inference;
 #[path = "background/mask.rs"]
 mod mask;
+#[path = "background/edges.rs"]
+mod edges;
+#[path = "background/feather.rs"]
+mod feather;
+#[path = "background/picture.rs"]
+mod picture;
 #[path = "background/pixels.rs"]
 mod pixels;
+#[path = "background/optics.rs"]
+mod optics;
+#[path = "background/defocus.rs"]
+mod defocus;
+#[path = "background/motion.rs"]
+mod motion;
+#[cfg(test)]
+#[path = "background/release_tests.rs"]
+mod release_tests;
+#[cfg(test)]
+#[path = "background/edge_tests.rs"]
+mod edge_tests;
 
 use inference::run_inference;
 #[cfg(test)]
@@ -29,8 +47,10 @@ use inference::shared_model;
 use mask::clean_alpha;
 use mask::{MaskResizer, MaskStabilizer, preprocess_into};
 use pixels::{
-    box_blur, composite, composite_color, mirror_bgra_in_place, mirrored_frame, scale_cover,
+    composite, composite_color, mirror_bgra_in_place, mirrored_frame, scale_cover,
 };
+#[cfg(test)]
+use pixels::box_blur;
 
 const MODEL_WIDTH: usize = 256;
 const MODEL_HEIGHT: usize = 256;
@@ -55,10 +75,15 @@ pub enum BackgroundEffect {
     Image(BackgroundImage),
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct CameraEffects {
     pub background: BackgroundEffect,
     pub mirror: bool,
+    pub picture: kelios_project::CameraPicture,
+    pub zoom_percent: u16,
+}
+impl Default for CameraEffects {
+    fn default()->Self {Self{background:BackgroundEffect::None,mirror:false,picture:Default::default(),zoom_percent:100}}
 }
 
 pub type BackgroundSettings = Arc<RwLock<CameraEffects>>;
@@ -66,9 +91,8 @@ pub type BackgroundSettings = Arc<RwLock<CameraEffects>>;
 #[derive(Clone)]
 struct PersonMask {
     alpha: Arc<Vec<u8>>,
-    // Keep the actual source, not just its sequence. When inference falls
-    // behind we can present a matched frame/mask instead of exposing raw video
-    // or applying an old silhouette to a newer camera pose.
+    // Keep the actual inference source so motion compensation can align its
+    // silhouette to the newest camera pose without delaying camera capture.
     frame: CamFrame,
     updated_at: Instant,
 }
@@ -170,9 +194,13 @@ struct RenderKey {
     height: u32,
     effect: EffectKey,
     mirror: bool,
+    picture: kelios_project::CameraPicture,
+    zoom_percent: u16,
 }
 #[derive(Default)]
 struct BackgroundCompositor {
+    motion: motion::MaskMotion,
+    picture: picture::PictureProcessor,
     last: Option<RenderKey>,
     last_good: Option<(CamFrame, PersonMask)>,
     sequence: u64,
@@ -247,6 +275,8 @@ impl BackgroundCompositor {
             height: raw.height,
             effect,
             mirror: effects.mirror,
+            picture: effects.picture,
+            zoom_percent: effects.zoom_percent,
         };
         if self.last == Some(key) {
             return None;
@@ -256,10 +286,12 @@ impl BackgroundCompositor {
             self.cached_image.clear();
         }
         if matches!(effect, EffectKey::None) {
+            self.motion.clear();
+            let adjusted = optics::zoom_frame(&self.picture.apply(raw, effects.picture),effects.zoom_percent);
             let mut frame = if effects.mirror {
-                mirrored_frame(raw)
+                mirrored_frame(&adjusted)
             } else {
-                raw.clone()
+                adjusted
             };
             self.last = Some(key);
             self.sequence = self.sequence.saturating_add(1);
@@ -268,16 +300,21 @@ impl BackgroundCompositor {
         }
         // Before the first mask (or after a dimension change), show an opaque
         // safe placeholder. Never reuse the previous raw output while waiting.
-        let mut pixels = match &effects.background {
+        let aligned=source.zip(mask).and_then(|(frame,mask)|self.motion.align(frame,mask));
+        let alpha=aligned.or_else(||mask.map(|mask|mask.alpha.as_slice()));
+        // Apply looks to the foreground only, after motion estimation. The
+        // model, prediction, and replacement background use original pixels.
+        let adjusted = source.map(|frame| self.picture.apply(frame, effects.picture));
+        let pixels = match &effects.background {
             BackgroundEffect::Blur if source.is_none() => [24, 25, 29, 255].repeat(bytes / 4),
             BackgroundEffect::None => unreachable!(),
             BackgroundEffect::Blur => {
                 let frame = source.unwrap();
-                let background = box_blur(&frame.data, frame.width, frame.height, 9);
-                composite(frame, &background, &mask.unwrap().alpha)
+                let background = defocus::background_blur(&frame.data, frame.width, frame.height, alpha.unwrap());
+                composite(adjusted.as_ref().unwrap(), &background, alpha.unwrap())
             }
             BackgroundEffect::Color(rgb) => match source {
-                Some(frame) => composite_color(frame, *rgb, &mask.unwrap().alpha),
+                Some(_) => composite_color(adjusted.as_ref().unwrap(), *rgb, alpha.unwrap()),
                 None => [rgb[2], rgb[1], rgb[0], 255].repeat(bytes / 4),
             },
             BackgroundEffect::Image(image) => {
@@ -291,24 +328,23 @@ impl BackgroundCompositor {
                     self.cached_image_key = key;
                 }
                 match source {
-                    Some(frame) => composite(frame, &self.cached_image, &mask.unwrap().alpha),
+                    Some(_) => composite(adjusted.as_ref().unwrap(), &self.cached_image, alpha.unwrap()),
                     None => self.cached_image.clone(),
                 }
             }
         };
-        if effects.mirror {
-            mirror_bgra_in_place(&mut pixels, raw.width, raw.height);
-        }
         self.last = Some(key);
         // Publication identity is independent of capture identity: effect and
         // mirror changes must reach consumers even if the camera is paused.
         self.sequence = self.sequence.saturating_add(1);
-        Some(CamFrame {
+        let mut frame=optics::zoom_frame(&CamFrame {
             data: pixels.into(),
             width: raw.width,
             height: raw.height,
             sequence: self.sequence,
-        })
+        },effects.zoom_percent);
+        if effects.mirror {mirror_bgra_in_place(Arc::make_mut(&mut frame.data),raw.width,raw.height);}
+        Some(frame)
     }
 }
 
@@ -337,6 +373,7 @@ mod tests {
             .unwrap();
         let mut stabilizer = MaskStabilizer::default();
         let mut resizer = MaskResizer::default();
+        let mut feather = feather::MaskFeather::default();
         let mut mask = Vec::new();
         let mut timings = Vec::new();
         for _ in 0..8 {
@@ -363,11 +400,13 @@ mod tests {
             );
             resizer.resize_into(&stabilizer.alpha, frame.width, frame.height, &mut mask);
             let resized = Instant::now();
+            feather.apply(&mut mask, frame.width, frame.height);
+            let feathered = Instant::now();
             let _ = composite_color(&frame, [1, 2, 3], &mask);
             let colored = Instant::now();
             let _ = composite(
                 &frame,
-                &box_blur(&frame.data, frame.width, frame.height, 9),
+                &optics::defocus(&frame.data, frame.width, frame.height),
                 &mask,
             );
             let blurred = Instant::now();
@@ -375,11 +414,12 @@ mod tests {
                 prepared.duration_since(started).as_secs_f64() * 1000.,
                 inferred.duration_since(prepared).as_secs_f64() * 1000.,
                 resized.duration_since(inferred).as_secs_f64() * 1000.,
-                colored.duration_since(resized).as_secs_f64() * 1000.,
+                feathered.duration_since(resized).as_secs_f64() * 1000.,
+                colored.duration_since(feathered).as_secs_f64() * 1000.,
                 blurred.duration_since(colored).as_secs_f64() * 1000.,
             ]);
         }
-        for (index, label) in ["preprocess", "inference", "mask_resize", "color", "blur"]
+        for (index, label) in ["preprocess", "inference", "mask_resize", "mask_feather", "color", "blur"]
             .iter()
             .enumerate()
         {
@@ -424,6 +464,7 @@ mod tests {
             let settings = CameraEffects {
                 background: effect,
                 mirror: false,
+                ..Default::default()
             };
             let first = compositor
                 .render_at(&frame, Some(&mask), &settings, now)
@@ -442,7 +483,11 @@ mod tests {
                     )
                     .unwrap();
                 assert_eq!(output.data[6], raw.data[6]);
-                assert_ne!(output.data[0], raw.data[0]);
+                if matches!(settings.background,BackgroundEffect::Blur) {
+                    // This 2-pixel fixture has only one background sample.
+                    // Person-aware blur must not mix the other (person) pixel in.
+                    assert_eq!(output.data[0],raw.data[0]);
+                } else {assert_ne!(output.data[0], raw.data[0]);}
                 assert!(output.sequence > previous);
                 previous = output.sequence;
             }
@@ -489,6 +534,7 @@ mod tests {
             let mut settings = CameraEffects {
                 background: effect,
                 mirror: false,
+                ..Default::default()
             };
             compositor
                 .render_at(&raw, Some(&mask), &settings, now)
@@ -545,6 +591,7 @@ mod tests {
             let settings = CameraEffects {
                 background: effect,
                 mirror: false,
+                ..Default::default()
             };
             let waiting = compositor.render(&raw, None, &settings).unwrap();
             assert_ne!(&*waiting.data, &*raw.data);
@@ -585,6 +632,7 @@ mod tests {
         let mut settings = CameraEffects {
             background: BackgroundEffect::Color([1, 2, 3]),
             mirror: false,
+            ..Default::default()
         };
         let first = compositor.render(&raw, Some(&mask), &settings).unwrap();
         settings.background = BackgroundEffect::Color([4, 5, 6]);
@@ -612,6 +660,7 @@ mod tests {
         let mut settings = CameraEffects {
             background: effects().pop().unwrap(),
             mirror: false,
+            ..Default::default()
         };
         let first = compositor.render(&raw, Some(&mask), &settings).unwrap();
         settings.background = BackgroundEffect::Blur;
@@ -634,19 +683,22 @@ mod tests {
         assert!((clean_alpha(0.5) - 0.5).abs() < 0.001);
     }
     #[test]
-    fn stationary_hair_dropouts_do_not_punch_holes_in_foreground() {
+    fn small_stationary_edge_uncertainty_stays_smooth_without_retaining_old_classes() {
         let count = MODEL_WIDTH * MODEL_HEIGHT;
         let rgb = vec![0.2; count * 3];
         let mut filter = MaskStabilizer::default();
-        filter.update(vec![1.0; count].into_iter(), &rgb, Duration::ZERO);
+        filter.update(vec![0.7; count].into_iter(), &rgb, Duration::ZERO);
         for frame in 0..60 {
-            let value = if frame % 2 == 0 { 0.1 } else { 1.0 };
+            let value = if frame % 2 == 0 { 0.65 } else { 0.7 };
+            let previous=filter.alpha[count/2];
             filter.update(
                 vec![value; count].into_iter(),
                 &rgb,
                 Duration::from_millis(16),
             );
-            assert!(filter.alpha[count / 2] > 0.99);
+            let alpha=filter.alpha[count/2];
+            assert!((clean_alpha(0.65)..=clean_alpha(0.7)).contains(&alpha));
+            assert!((alpha-previous).abs()<0.05);
         }
     }
 
@@ -658,8 +710,9 @@ mod tests {
         filter.update(vec![1.0; count].into_iter(), &rgb, Duration::ZERO);
         let center = 128 * MODEL_WIDTH + 128;
         rgb[center] = 0.6;
+        let mut current=vec![1.0;count];current[center]=0.0;current[center+1]=0.0;
         filter.update(
-            vec![0.0; count].into_iter(),
+            current.into_iter(),
             &rgb,
             Duration::from_millis(20),
         );

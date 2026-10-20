@@ -97,6 +97,8 @@ async fn get_status(app: tauri::AppHandle) -> StatusInfo {
         saved_camera_background,
         saved_camera_color,
         saved_camera_mirror,
+        saved_camera_picture,
+        saved_camera_zoom,
     ) = {
         let preferences = state.15.lock().unwrap();
         (
@@ -105,6 +107,8 @@ async fn get_status(app: tauri::AppHandle) -> StatusInfo {
             preferences.camera_background.clone(),
             preferences.camera_background_color.clone(),
             preferences.camera_mirror,
+            preferences.camera_picture,
+            preferences.camera_zoom_percent,
         )
     };
     let guard = state.0.lock().unwrap();
@@ -150,6 +154,8 @@ async fn get_status(app: tauri::AppHandle) -> StatusInfo {
                 camera_background: saved_camera_background,
                 camera_background_color: saved_camera_color,
                 camera_mirror: saved_camera_mirror,
+                camera_picture: saved_camera_picture,
+                camera_zoom_percent: saved_camera_zoom,
                 live_preview: handle.live_preview_enabled(),
                 annotation_active: state.13.load(Ordering::Acquire),
                 annotations_visible: handle.annotations_visible(),
@@ -199,6 +205,8 @@ async fn get_status(app: tauri::AppHandle) -> StatusInfo {
                 camera_background: saved_camera_background,
                 camera_background_color: saved_camera_color,
                 camera_mirror: saved_camera_mirror,
+                camera_picture: saved_camera_picture,
+                camera_zoom_percent: saved_camera_zoom,
                 live_preview: false,
                 annotation_active: false,
                 annotations_visible: false,

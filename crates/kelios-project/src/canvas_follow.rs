@@ -77,9 +77,14 @@ impl CanvasFollowPlan {
 }
 
 impl ProjectManifest {
-    pub fn canvas_follow_active(&self)->bool {
-        self.canvas_follow.is_some() && self.output_canvas.aspect==OutputAspect::Portrait
+    /// Portrait Fill owns automatic camera motion even when Follow is Off.
+    /// Turning follow off must not silently hand control back to Smart Zoom.
+    pub(crate) fn canvas_owns_motion(&self)->bool {
+        !self.output_canvas.reels_enabled() && self.output_canvas.aspect==OutputAspect::Portrait
             && self.output_canvas.framing.fit==CanvasFit::Fill
+    }
+    pub fn canvas_follow_active(&self)->bool {
+        self.canvas_follow.is_some() && self.canvas_owns_motion()
     }
 
     pub fn canvas_follow_view_aspect(&self)->f64 {

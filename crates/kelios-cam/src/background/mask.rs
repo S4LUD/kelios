@@ -5,23 +5,24 @@ pub(super) fn clean_alpha(value: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
 }
 
-/// Mask changes alone are not motion: uncertain hair can switch classes even
-/// in a stationary image. Measure local RGB changes in the inference input,
-/// retaining uncertain foreground briefly only where the source stays still.
-/// All buffers are model-sized and reused; capture/compositing never wait here.
+/// RGB-guided current-frame cleanup and motion-aligned history stabilize
+/// uncertain edges. Camera brightness noise must not disable that smoothing.
+/// Confident background results never retain the previous silhouette.
+/// History stays model-sized; capture/compositing never wait for this worker.
 #[derive(Default)]
 pub(super) struct MaskStabilizer {
     pub(super) alpha: Vec<f32>,
     previous_rgb: Vec<f32>,
-    change: Vec<f32>,
-    loss_age: Vec<f32>,
+    motion: super::motion::MaskMotion,
+    motion_sequence: u64,
+    edges: super::edges::EdgeRefiner,
 }
 
 impl MaskStabilizer {
     pub(super) fn clear(&mut self) {
         self.alpha.clear();
         self.previous_rgb.clear();
-        self.loss_age.clear();
+        self.motion.clear();
     }
 
     pub(super) fn update(
@@ -31,6 +32,7 @@ impl MaskStabilizer {
         elapsed: Duration,
     ) {
         let count = current.len();
+        self.edges.update(current, rgb);
         // Long gaps and geometry/effect resets must not inherit an old pose.
         if self.alpha.len() != count
             || self.previous_rgb.len() != rgb.len()
@@ -39,52 +41,64 @@ impl MaskStabilizer {
             || elapsed >= Duration::from_millis(250)
         {
             self.clear();
-            self.alpha.extend(current.map(clean_alpha));
+            self.alpha.extend_from_slice(&self.edges.output);
             self.previous_rgb.extend_from_slice(rgb);
-            self.loss_age.resize(count, 0.0);
             return;
         }
-        self.change.resize(count, 0.0);
-        for (i, change) in self.change.iter_mut().enumerate() {
-            *change = (0..3)
-                .map(|channel| {
-                    let offset = channel * count + i;
-                    (rgb[offset] - self.previous_rgb[offset]).abs()
+        // Stabilize the same pose, not the previous pose: otherwise even a
+        // correctly aligned live mask retains a delayed head/shoulder edge.
+        let frame = |rgb: &[f32], sequence| CamFrame {
+            data: (0..count)
+                .flat_map(|i| {
+                    [
+                        (rgb[count * 2 + i] * 255.0).round() as u8,
+                        (rgb[count + i] * 255.0).round() as u8,
+                        (rgb[i] * 255.0).round() as u8,
+                        255,
+                    ]
                 })
-                .fold(0.0f32, f32::max);
+                .collect::<Vec<_>>()
+                .into(),
+            width: MODEL_WIDTH as u32,
+            height: MODEL_HEIGHT as u32,
+            sequence,
+        };
+        self.motion_sequence = self.motion_sequence.wrapping_add(2);
+        let old = PersonMask {
+            frame: frame(&self.previous_rgb, self.motion_sequence),
+            alpha: Arc::new(
+                self.alpha
+                    .iter()
+                    .map(|v| (v * 255.0).round() as u8)
+                    .collect(),
+            ),
+            updated_at: Instant::now(),
+        };
+        let current_frame = frame(rgb, self.motion_sequence + 1);
+        if let Some(aligned) = self.motion.align(&current_frame, &old) {
+            for (alpha, &value) in self.alpha.iter_mut().zip(aligned) {
+                *alpha = f32::from(value) / 255.0;
+            }
         }
         let dt = elapsed.as_secs_f32();
-        let loss_weight = (-dt / 0.18).exp();
-        let gain_weight = (-dt / 0.08).exp();
-        let motion_weight = (-dt / 0.006).exp();
-        for (i, value) in current.enumerate() {
-            let x = i % MODEL_WIDTH;
-            let y = i / MODEL_WIDTH;
-            // Nearby image changes also release an edge, avoiding a retained
-            // silhouette immediately beside a moving hair/shoulder boundary.
-            let mut change = 0.0f32;
-            for ny in y.saturating_sub(1)..=(y + 1).min(MODEL_HEIGHT - 1) {
-                for nx in x.saturating_sub(1)..=(x + 1).min(MODEL_WIDTH - 1) {
-                    change = change.max(self.change[ny * MODEL_WIDTH + nx]);
-                }
-            }
-            let motion = ((change - 0.03) / 0.09).clamp(0.0, 1.0);
+        let edge_weight = (-dt / 0.04).exp();
+        for i in 0..count {
             let old = self.alpha[i];
-            let new = clean_alpha(value);
-            let foreground_loss = old > 0.65 && new < old - 0.15;
-            if foreground_loss && motion < 0.1 {
-                self.loss_age[i] += dt;
-                if self.loss_age[i] < 0.08 {
-                    continue;
-                }
-            } else {
-                self.loss_age[i] = 0.0;
+            let new = self.edges.output[i];
+            let confident_background = new <= 0.1;
+            let confident_foreground = new >= 0.9;
+            if confident_background
+                || confident_foreground
+                || ((old <= 0.1 || old >= 0.9) && (new - old).abs() >= 0.25)
+            {
+                // Classification, not time or RGB contrast, owns the cutout.
+                // No 80 ms hold, foreground fade-out or person fade-in.
+                self.alpha[i] = new;
+                continue;
             }
-            // Smooth stationary uncertainty, but blend toward a short time
-            // constant with observed motion. No FPS cap or fixed-frame delay.
-            let stable_weight = if new < old { loss_weight } else { gain_weight };
-            let old_weight = stable_weight * (1.0 - motion) + motion_weight * motion;
-            self.alpha[i] = old * old_weight + new * (1.0 - old_weight);
+            // History has already been aligned to the current pose. Smooth
+            // uncertainty without treating sensor/exposure noise as motion.
+            self.alpha[i] = old * edge_weight + new * (1.0 - edge_weight);
         }
         self.previous_rgb.copy_from_slice(rgb);
     }

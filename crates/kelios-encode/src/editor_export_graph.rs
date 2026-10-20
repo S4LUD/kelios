@@ -283,7 +283,7 @@ pub(super) fn build_export_graph(
     // Fork the processed main-video stream before camera, text, captions and
     // pointer overlays: ambient fill repeats the video, never those overlays.
     let (canvas_width, canvas_height) = project.output_canvas.dimensions(width, height);
-    let ambient_label = if matches!(project.output_canvas.ambient.mode,
+    let ambient_label = if !project.output_canvas.reels_enabled() && matches!(project.output_canvas.ambient.mode,
         kelios_project::CanvasBackgroundMode::VideoFill | kelios_project::CanvasBackgroundMode::BlurredVideo)
         && (canvas_width, canvas_height) != (width, height)
     {
@@ -344,7 +344,8 @@ pub(super) fn build_export_graph(
     for (sequence, clip) in project
         .tracks
         .iter()
-        .filter(|track| matches!(track.kind, TrackKind::Camera | TrackKind::Media) && !track.muted)
+        .filter(|track| matches!(track.kind, TrackKind::Camera | TrackKind::Media) && !track.muted
+            && (track.kind!=TrackKind::Camera || !project.output_canvas.reels_enabled()))
         .flat_map(|track| {
             track.clips.iter().filter(move |clip| {
                 track.kind == TrackKind::Camera || clip.visual.composition.is_some()

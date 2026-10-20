@@ -266,6 +266,10 @@ impl ProjectManifest {
             EditOperation::SetCanvasAmbient { settings } => self.output_canvas.ambient = settings,
             EditOperation::SetCanvasFraming { settings } => self.output_canvas.framing = settings,
             EditOperation::SetCanvasFollow { settings } => self.set_canvas_follow(settings)?,
+            EditOperation::SetReelsLayout {layout} => {
+                self.output_canvas.reels=layout;
+                if !layout.is_standard() {self.output_canvas.aspect=OutputAspect::Portrait;}
+            },
             EditOperation::SetCanvasPattern { settings } => {
                 if settings.is_some() {
                     if self.canvas_pattern.is_none() {

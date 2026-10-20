@@ -175,6 +175,17 @@ Run a compile check without launching the application:
 cargo check --workspace --all-targets
 ```
 
+## Source organization
+
+Keep production modules below 500 production-code lines, splitting by real
+responsibilities rather than arbitrary fragments. This applies to application,
+library, native-service, production-script and UI stylesheet code. Dedicated
+tests, inline test modules and test-only helpers are excluded; do not split or
+move tests merely to satisfy the limit. Generated output, dependencies, managed
+skills, documentation, lockfiles and configuration/data files are also excluded.
+Do not compress formatting to disguise complexity. Existing build and test
+checks do not automatically enforce this limit.
+
 ## Production Build
 
 Create the optimized application and platform installer with:
@@ -276,11 +287,10 @@ acceptance remains a user test. No app/dev session was launched for these checks
 
 ## Project documentation
 
-- [Active AI plan and checklist](AI_EDITING_PRODUCTION_PLAN.md)
-- [Assistant usage and recovery](AI_RELEASE_HELP.md)
-- [Registered tools and exclusions](AI_TOOL_CAPABILITIES.md)
-- [AI privacy and retention](AI_PRIVACY.md)
-- [Native preview architecture](NATIVE_GPU_SOURCE_PREVIEWS.md)
-- [Camera-only recording plan](CAMERA_ONLY_RECORDING_PLAN.md)
-- [Native analysis-service contract](AI_ANALYSIS_API_CONTRACT.md) — not exposed in chat
-- [FFmpeg distribution review](FFMPEG_DISTRIBUTION_REVIEW.md) — deferred, not approved
+- [Release checklist](docs/release-checklist.md)
+- [Assistant usage and recovery](docs/AI_RELEASE_HELP.md)
+- [Registered tools and exclusions](docs/AI_TOOL_CAPABILITIES.md)
+- [AI privacy and retention](docs/AI_PRIVACY.md)
+- [Native preview architecture](docs/NATIVE_GPU_SOURCE_PREVIEWS.md)
+- [Native analysis-service contract](docs/AI_ANALYSIS_API_CONTRACT.md) — not exposed in chat
+- [FFmpeg distribution review](docs/FFMPEG_DISTRIBUTION_REVIEW.md) — deferred, not approved

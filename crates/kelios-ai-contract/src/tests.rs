@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn published_registry_matches_executable_allowlist() {
-    let published = include_str!("../../../AI_TOOL_CAPABILITIES.md").replace("\r\n", "\n");
+    let published = include_str!("../../../docs/AI_TOOL_CAPABILITIES.md").replace("\r\n", "\n");
     assert_eq!(published, markdown_inventory(), "Update the generated inventory when changing the registry");
     let mut names = std::collections::HashSet::new();
     for capability in capabilities() {

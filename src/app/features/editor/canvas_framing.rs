@@ -4,6 +4,8 @@ use kelios_project::{CanvasFit,CanvasFraming};
 fn preview(settings:CanvasFraming) {
     let Some(document)=web_sys::window().and_then(|window|window.document()) else {return;};
     let Some(canvas)=document.get_element_by_id("editor-preview-canvas") else {return;};
+    // A Standard control unmount must not overwrite the new Reels renderer.
+    if canvas.get_attribute("data-reels-layout").is_some_and(|value|value!="standard") {return;}
     let _=canvas.set_attribute("data-canvas-fit",if settings.fit==CanvasFit::Fill {"fill"}else{"fit"});
     let _=canvas.set_attribute("data-canvas-position-x",&settings.x_percent.to_string());
     let _=canvas.set_attribute("data-canvas-position-y",&settings.y_percent.to_string());

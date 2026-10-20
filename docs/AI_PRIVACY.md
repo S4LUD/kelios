@@ -52,4 +52,4 @@ separate product decision.
 
 This describes current implementation. Live-provider, installed failure,
 canary/privacy and hardware acceptance remain governed by the
-[active release checklist](AI_EDITING_PRODUCTION_PLAN.md), not certified by this document.
+[active release checklist](release-checklist.md), not certified by this document.

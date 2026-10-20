@@ -134,6 +134,7 @@ pub(super) fn DevControlsScreen(workspace: Signal<String>, recording: bool) -> E
                         div { class: "panel-heading",
                             h3 { "Recording visibility" }
                             p { "Dev only. Applies immediately; resets when Kelios restarts." }
+                            p { "All switches start Off. Turn exclusion On only for windows you want hidden from screenshots or recordings." }
                             p {
                                 "Exclusion On hides UI from capture. Off can record private notes and other UI, including during recording."
                             }
@@ -169,7 +170,10 @@ fn DevRecordingToggle(control: DevControl, recording: bool) -> Element {
             div { class: "setting-copy",
                 span { class: "format-label", "{control.label}" }
                 if control.group == "desktop" {
-                    span { class: "setting-note setting-note-wrap", "Off uses normal recording behavior." }
+                    span { class: "setting-note setting-note-wrap",
+                        if control.id == "pin-camera-appearance" { "On keeps the panel above other windows, prevents outside-click dismissal, and includes it in screenshots. Off restores its previous capture exclusion." }
+                        else { "Off uses normal recording behavior." }
+                    }
                 }
                 if !error.read().is_empty() {
                     span { class: "setting-note setting-note-wrap", role: "alert", "{error}" }

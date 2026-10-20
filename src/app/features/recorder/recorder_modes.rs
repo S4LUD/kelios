@@ -42,35 +42,25 @@ pub(super) fn RecorderModeBar(
     let area_active = capture_region.read().is_some();
 
     rsx! {
-        nav { class: if menu_open.read().is_empty() { "recorder-mode-bar" } else { "recorder-mode-bar menu-open" }, aria_label: "Recording sources",
+        nav { class: if menu_open.read().as_str()=="camera" {"recorder-mode-bar menu-open camera-menu-open"}else if menu_open.read().is_empty() { "recorder-mode-bar" } else { "recorder-mode-bar menu-open" }, aria_label: "Recording sources",
             onkeydown:move |event|{if !menu_open.peek().is_empty()&&event.key()==Key::Escape {event.stop_propagation();menu_open.set(String::new());}},
             if !menu_open.read().is_empty() {
-                button { class: "recorder-source-menu-dismiss", aria_label: "Close source menu", onclick: move |_| menu_open.set(String::new()) }
+                button { class: if menu_open.read().as_str()=="camera" {"recorder-source-menu-dismiss camera-appearance-dismiss"}else{"recorder-source-menu-dismiss"}, aria_label: "Close source menu", onclick: move |_| menu_open.set(String::new()) }
             }
             ModeButton { label: "Choose display", active: !area_active && selected_kind == "display", disabled: busy() || recording_locked, onclick: move |_| { menu_open.set(String::new()); open_display_picker.call(String::from("display")); }, Monitor { size: 27, stroke_width: 2 } }
             ModeButton { label: "Choose window", active: !area_active && selected_kind == "window", disabled: busy() || recording_locked, onclick: move |_| { menu_open.set(String::new()); open_window_picker.call(String::from("window")); }, AppWindow { size: 27, stroke_width: 2 } }
             ModeButton { label: "Choose area", active: area_active, disabled: busy() || recording_locked, onclick: move |_| { menu_open.set(String::new()); select_recording_area(current.recording, capture_targets, capture_target, capture_region, busy, error, actions, dev_recording_access); }, Scan { size: 27, stroke_width: 2 } }
             SourceModeButton {
                 kind: "camera",
+                keep_mounted: true,
                 label: if camera_active { "Turn camera off" } else { "Turn camera on" },
                 active: camera_active,
                 disabled: busy() || source_busy(),
                 menu_open,
                 on_toggle: move |_| { menu_open.set(String::new()); toggle_recorder_camera(status, camera_devices, camera_device, source_busy, error); },
                 icon: rsx! { if camera_active { Camera { size: 28, stroke_width: 2 } } else { CameraOff { size: 28, stroke_width: 2 } } },
-                menu: rsx! { SourceMenu {
-                    title: "Camera source", kind: "camera",
-                    disabled: source_busy(), selected: camera_device,
-                    camera_devices, microphone_devices,
-                    on_select: move |value| {
-                        if current.recording {
-                            set_recorder_camera_source(value, camera_device, source_busy, error);
-                        } else {
-                            camera_device.set(value);
-                            error.set(String::new());
-                        }
-                        menu_open.set(String::new());
-                    }
+                menu: rsx! { super::camera_controls::CameraAppearancePanel {
+                  embedded: true, onclose:move |_|menu_open.set(String::new()),
                 } }
             }
             SourceModeButton {
@@ -199,15 +189,16 @@ fn SourceModeButton(
     on_toggle: EventHandler<MouseEvent>,
     icon: Element,
     menu: Element,
+    #[props(default)] keep_mounted: bool,
 ) -> Element {
     let mut menu_open = menu_open;
     let expanded = menu_open.read().as_str() == kind;
     rsx! {
-        div { class: "recorder-source-mode",
+        div { class: if expanded {"recorder-source-mode menu-expanded"}else{"recorder-source-mode"},
             ModeButton { label, active, disabled, onclick: move |event| on_toggle.call(event), {icon} }
             button {
                 class: if expanded { "recorder-source-chevron active" } else { "recorder-source-chevron" },
-                aria_label: "Choose {kind} source", title: "Choose {kind} source",
+                aria_label: if kind=="camera" {"Camera appearance"}else{"Choose microphone source"}, title: if kind=="camera" {"Camera appearance"}else{"Choose microphone source"},
                 aria_expanded: expanded, disabled,
                 onclick: move |event| {
                     event.stop_propagation();
@@ -215,7 +206,9 @@ fn SourceModeButton(
                 },
                 ChevronUp { size: 12, stroke_width: 2 }
             }
-            if expanded { {menu} }
+            // Keep the camera's serialized save task alive when its popup closes.
+            // Otherwise a click outside could cancel the latest slider edit.
+            if keep_mounted { div {hidden:!expanded, {menu}} } else if expanded { {menu} }
         }
     }
 }
@@ -229,9 +222,10 @@ fn SourceMenu(
     camera_devices: Signal<Vec<CameraDevice>>,
     microphone_devices: Signal<Vec<AudioDevice>>,
     on_select: EventHandler<String>,
+    #[props(default)] inline: bool,
 ) -> Element {
     rsx! {
-        div { class: "recorder-source-menu recorder-source-menu-{kind} dropdown-menu", role: "listbox", aria_label: "{title}",
+        div { class: if inline {"floating-source-list".to_owned()}else{format!("recorder-source-menu recorder-source-menu-{kind} dropdown-menu")}, role: "listbox", aria_label: "{title}",
             strong {class:"dropdown-title", "{title}" }
             if disabled {
                 small { "Source cannot be changed during recording." }
@@ -350,35 +344,4 @@ fn apply_source_result(raw: JsValue, mut error: Signal<String>) {
         ),
         Err(_) => error.set(String::from("Unexpected recording source response.")),
     }
-}
-
-fn set_recorder_camera_source(
-    device: String,
-    mut camera_device: Signal<String>,
-    mut busy: Signal<bool>,
-    mut error: Signal<String>,
-) {
-    spawn(async move {
-        if busy() {
-            return;
-        }
-        busy.set(true);
-        let requested = (device != "__default__").then_some(device.clone());
-        let args = serde_wasm_bindgen::to_value(&DeviceArgs { device: requested }).unwrap();
-        match serde_wasm_bindgen::from_value::<Ack>(
-            invoke("set_recording_camera_device", args).await,
-        ) {
-            Ok(response) if response.ok => {
-                camera_device.set(device);
-                error.set(String::new());
-            }
-            Ok(response) => error.set(
-                response
-                    .error
-                    .unwrap_or_else(|| String::from("Could not change the camera source.")),
-            ),
-            Err(_) => error.set(String::from("Unexpected camera source response.")),
-        }
-        busy.set(false);
-    });
 }

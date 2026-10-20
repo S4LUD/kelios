@@ -25,6 +25,8 @@ struct AppPreferences {
     camera_background_path: String,
     camera_background_color: String,
     camera_mirror: bool,
+    camera_picture: kelios_project::CameraPicture,
+    camera_zoom_percent: u16,
     camera_corner: String,
     camera_shape: CameraShape,
     camera_size_index: usize,
@@ -59,6 +61,8 @@ impl Default for AppPreferences {
             camera_background_path: String::new(),
             camera_background_color: String::from("#4d4291"),
             camera_mirror: false,
+            camera_picture: Default::default(),
+            camera_zoom_percent: 100,
             camera_corner: String::from("br"),
             camera_shape: CameraShape::Circle,
             camera_size_index: 1,
@@ -89,6 +93,8 @@ fn read_preferences(app: &tauri::AppHandle) -> AppPreferences {
 }
 
 fn validate_preferences(mut preferences: AppPreferences) -> Result<AppPreferences, String> {
+    if !preferences.camera_picture.valid() { return Err("Invalid camera picture adjustment.".into()); }
+    if !(100..=300).contains(&preferences.camera_zoom_percent) {return Err("Camera zoom must be between 100 and 300 percent.".into());}
     if kelios_audio::NoiseSuppression::from_id(&preferences.noise_suppression).is_none() {
         return Err("Choose a supported noise suppression model.".into());
     }
@@ -223,6 +229,8 @@ fn write_preferences(app: &tauri::AppHandle, preferences: &AppPreferences) -> Re
 
 fn apply_preferences(state: &State<AppState>, preferences: &AppPreferences) {
     *state.15.lock().unwrap() = preferences.clone();
+    state.6.write().unwrap().picture = preferences.camera_picture;
+    state.6.write().unwrap().zoom_percent = preferences.camera_zoom_percent;
     let mut bubble = state.3.lock().unwrap();
     bubble.shape = preferences.camera_shape;
     bubble.size_index = preferences.camera_size_index;
@@ -251,13 +259,31 @@ async fn save_preferences(
             || preferences.camera_background_path != previous.camera_background_path || preferences.camera_background_color != previous.camera_background_color)) {
         if let Err(e) = access.require(licensing::policy::Feature::AdvancedCamera) { return OpResult::err(e); }
     }
-    let preferences = match validate_preferences(preferences) {
+    let mut preferences = match validate_preferences(preferences) {
         Ok(preferences) => preferences,
         Err(error) => return OpResult::err(error),
     };
+    // These fields are changed through dedicated camera commands by both
+    // windows. Stale whole-preference autosaves must not undo a live edit.
+    let mut current = state.15.lock().unwrap();
+    preserve_live_camera_appearance(&mut preferences, &current);
     if let Err(error) = write_preferences(&app, &preferences) {
         return OpResult::err(error);
     }
-    apply_preferences(&state, &preferences);
+    *current = preferences.clone();
+    drop(current);
+    let mut bubble = state.3.lock().unwrap();
+    bubble.shape = preferences.camera_shape;
+    bubble.size_index = preferences.camera_size_index;
     OpResult::ok(preferences)
+}
+
+fn preserve_live_camera_appearance(target: &mut AppPreferences, current: &AppPreferences) {
+    target.camera_picture = current.camera_picture;
+    target.camera_zoom_percent = current.camera_zoom_percent;
+    target.camera_mirror = current.camera_mirror;
+    target.camera_background.clone_from(&current.camera_background);
+    target.camera_background_color.clone_from(&current.camera_background_color);
+    target.camera_background_path.clone_from(&current.camera_background_path);
+    target.camera_background_name.clone_from(&current.camera_background_name);
 }

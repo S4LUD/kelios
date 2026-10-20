@@ -87,7 +87,7 @@ pub fn decode_manifest(
         // additionally need the validated in-memory timing conversion below.
         let legacy_duration = matches!(manifest.schema_version, 2..=16);
         let legacy_transitions = matches!(manifest.schema_version, 2..=22);
-        if matches!(manifest.schema_version, 2..=26) {
+        if matches!(manifest.schema_version, 2..=27) {
             manifest.schema_version = CURRENT_SCHEMA_VERSION;
         }
         if manifest.recording_source_asset_id.is_none() {
