@@ -55,7 +55,9 @@ jobs:
         run: |
           ./scripts/prepare-local-speech.ps1
           ./scripts/prepare-local-voice.ps1
-          cargo test --locked -p kelios --lib local_speech -- --include-ignored --skip user_recording_reports_quality_and_preserves_speech_timing
+          # Only this module uses the English packs prepared above. Other ignored
+          # speech tests require an opt-in simulation server or a multi-GB Vox pack.
+          cargo test --locked -p kelios --lib local_speech::tests:: -- --include-ignored --skip user_recording_reports_quality_and_preserves_speech_timing
 
       - name: Run tests
         run: cargo test --workspace --locked --verbose

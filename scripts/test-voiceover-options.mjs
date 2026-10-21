@@ -48,8 +48,10 @@ const timeline=readEditorTimelineSources();
 assert(timeline.includes('selection.ids.set(ids.into_iter().take(512).collect())'));
 assert(timeline.includes("scrollIntoView({{block:'nearest',inline:'nearest',behavior:'instant'}})"));
 assert.match(timeline,/active.output_path\s*==\s*owner/);
-assert(source('src/app/screens/editor_window.rs').includes('AppToast {title:"Voiceover added"'));
 const windowUi=source('src/app/screens/editor_window.rs');
+assert.match(windowUi,/AppToast \{title:voiceover_notice_title\(&\(narration_feedback\.notice\)\(\)\)/,
+  'Voice notifications must use the notice-specific title, not label exports as added clips');
+assert(windowUi.includes('"Voiceover added"'));
 assert(windowUi.includes('narration_creator::NarrationCreator'));
 const toolsUi=readEditorPanelSources();
 assert(toolsUi.includes('narration_creator::NarrationTrigger'));

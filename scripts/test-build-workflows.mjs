@@ -32,4 +32,10 @@ const ci=read('.github/workflows/rust.yml');
 assert.match(ci,/push:\s*\n\s*branches: \["main"\]/);
 assert.match(ci,/pull_request:\s*\n\s*branches: \["main"\]/);
 assert.doesNotMatch(ci,/contents:\s*write/);
+assert.match(ci,/cargo test --locked -p kelios --lib local_speech::tests:: -- --include-ignored --skip user_recording_reports_quality_and_preserves_speech_timing/,
+  'English speech qualification must not enable unrelated ignored pack/simulation/Vox tests');
+assert.doesNotMatch(ci,/cargo test[^\r\n]*--lib local_speech\s+--[^\r\n]*--include-ignored/,
+  'Broad ignored speech tests require infrastructure not provisioned by regular CI');
+assert.match(ci,/cargo test --workspace --locked/,
+  'Regular CI must retain non-ignored pack and Vox regression coverage');
 console.log('PASS: manual installer builds, read-only repository tokens, verified resources, guarded artifact uploads and no tag/release publication.');

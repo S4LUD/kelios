@@ -42,7 +42,13 @@ unchanged (CreatorTools), independent of AI provider configuration.
 Run from the repository root using PowerShell 7:
 
     pwsh -NoProfile -File scripts/prepare-local-speech.ps1
-    cargo test -p kelios --lib local_speech -- --include-ignored --skip user_recording_reports_quality_and_preserves_speech_timing
+    pwsh -NoProfile -File scripts/prepare-local-voice.ps1
+    cargo test --locked -p kelios --lib local_speech::tests:: -- --include-ignored --skip user_recording_reports_quality_and_preserves_speech_timing
+
+The qualified test filter intentionally includes only `local_speech::tests::`.
+Do not broaden it to `local_speech` with `--include-ignored`: pack-download,
+HTTP-simulation and VoxCPM2 acceptance tests require their own explicit setup.
+Their non-ignored unit tests still run in `cargo test --workspace --locked`.
 
 The preparation step downloads fixed releases/revisions and checks SHA-256
 against scripts/local-speech.lock.json. Generated runtime DLLs, the English
