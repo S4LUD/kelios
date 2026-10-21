@@ -64,6 +64,33 @@ impl ProjectManifest {
         candidate.retire_unused_voiceovers();
         candidate.validate().map_err(|e|e.to_string())?;*self=candidate;Ok(())
     }
+    /// Context-menu creation is additive: never replace another caption's
+    /// narration (including legacy voice lanes without per-caption ownership).
+    pub fn install_caption_segment_voice(&mut self,transcript_id:&str,segment_id:&str,track_id:String,asset_ids:&[String])->Result<(),String> {
+        let transcript=self.transcripts.iter().find(|t|t.id==transcript_id).ok_or("Captions are unavailable.")?;
+        let (index,segment)=transcript.segments.iter().enumerate().find(|(_,s)|s.id==segment_id)
+            .ok_or("The selected caption no longer exists. Select it again.")?;
+        if asset_ids.len()!=1 {return Err("Created voice does not match the selected caption.".into());}
+        let asset=self.assets.iter().find(|a|a.id==asset_ids[0]).ok_or("Created voice is missing.")?;
+        let duration=asset.duration_ticks;
+        if asset.kind!=AssetKind::Audio || !asset.generated || duration!=self.caption_voice_span_limit(transcript_id,index)? {
+            return Err("Created voice has incorrect timing.".into());
+        }
+        let clip_id=format!("clip-{}",asset.id);
+        if self.tracks.iter().any(|t|t.id==track_id || t.clips.iter().any(|c|c.id==clip_id)) {
+            return Err("Voice track or clip already exists.".into());
+        }
+        let clip=TimelineClip{id:clip_id.clone(),asset_id:asset.id.clone(),timeline_start_ticks:segment.start_ticks,
+            source_start_ticks:0,duration_ticks:segment.end_ticks-segment.start_ticks,
+            source_duration_ticks:Some(duration),speed_milli:self.whole_track_speed_milli(),
+            visual:Default::default(),audio:Default::default(),transition_out:None};
+        let mut candidate=self.clone();
+        candidate.caption_voice_clip_ids.push(clip_id);
+        candidate.caption_voice_track_id=Some(track_id.clone());
+        candidate.tracks.push(ProjectTrack{id:track_id,kind:TrackKind::Audio,name:"Caption voice".into(),muted:false,clips:vec![clip]});
+        candidate.validate().map_err(|e|e.to_string())?;
+        *self=candidate;Ok(())
+    }
     pub fn original_audio_asset(&self,id:&str)->Result<&ProjectAsset,String> {
         let mut current=id;
         let mut seen=HashSet::new();
@@ -212,6 +239,35 @@ pub fn generated_captions(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selected_caption_voice_keeps_other_captions_and_existing_audio() {
+        let mut p=ProjectManifest::new("selected-voice",10.0,30);
+        p.add_recording_track(TrackKind::Screen,"screen.mp4");
+        for (start,end,text) in [(0,1_000_000,"First"),(3_000_000,5_000_000,"Second")] {
+            p.apply_edit(EditOperation::AddCaption{start_ticks:start,end_ticks:end,text:text.into()}).unwrap();
+        }
+        let transcript=p.transcripts[0].id.clone();
+        let second=p.transcripts[0].segments[1].id.clone();
+        for (id,duration) in [("first-voice",1_000_000),("second-voice",2_000_000),("selected-voice",2_000_000)] {
+            p.assets.push(ProjectAsset{id:id.into(),kind:AssetKind::Audio,display_name:None,is_element:false,generated:true,
+                relative_path:format!("{id}.wav"),duration_ticks:duration,waveform:None});
+        }
+        p.install_caption_voice(&transcript,"existing".into(),&["first-voice".into(),"second-voice".into()]).unwrap();
+        let before=p.clone();
+        p.install_caption_segment_voice(&transcript,&second,"selected".into(),&["selected-voice".into()]).unwrap();
+        assert_eq!(p.transcripts,before.transcripts);
+        assert_eq!(p.duration_ticks,before.duration_ticks);
+        for track in &before.tracks {assert_eq!(p.tracks.iter().find(|t|t.id==track.id),Some(track));}
+        let clips=&p.tracks.iter().find(|t|t.id=="selected").unwrap().clips;
+        assert_eq!(clips.len(),1);
+        assert_eq!((clips[0].timeline_start_ticks,clips[0].duration_ticks),(3_000_000,2_000_000));
+        assert!(before.caption_voice_clip_ids.iter().all(|id|p.caption_voice_clip_ids.contains(id)));
+        let unchanged=p.clone();
+        assert!(p.install_caption_segment_voice(&transcript,"missing","bad".into(),&["selected-voice".into()]).is_err());
+        assert_eq!(p,unchanged);
+        assert!(p.install_caption_segment_voice(&transcript,&second,"bad".into(),&["first-voice".into()]).is_err());
+        assert_eq!(p,unchanged);
+    }
     #[test]
     fn previous_projects_migrate_without_changing_caption_times() {
         let mut p=ProjectManifest::new("upgrade",10.0,30);

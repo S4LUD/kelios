@@ -133,6 +133,12 @@ include!("app/commands/editor_voice.rs");
 #[path = "app/commands/editor_narration/application.rs"]
 mod editor_narration_application;
 include!("app/commands/editor_narration.rs");
+#[path = "app/commands/editor_narration/voxcpm.rs"]
+mod editor_narration_voxcpm;
+#[path = "app/commands/editor_narration/export.rs"]
+mod editor_narration_export;
+#[path = "app/commands/editor_narration/packs.rs"]
+mod editor_offline_packs;
 include!("app/commands/editor_export.rs");
 #[path = "app/commands/editor_batch_export/social.rs"]
 mod editor_batch_social;
@@ -406,10 +412,21 @@ pub fn run() {
             apply_editor_cleanup,
             begin_editor_voice,
             begin_editor_narration,
+            editor_narration_voxcpm::get_editor_voxcpm_status,
+            editor_narration_voxcpm::install_editor_voxcpm_pack,
+            editor_narration_voxcpm::get_editor_voxcpm_install_status,
+            editor_narration_voxcpm::cancel_editor_voxcpm_install,
+            editor_offline_packs::get_editor_offline_pack_status,
+            editor_offline_packs::begin_editor_offline_pack_download,
+            editor_offline_packs::cancel_editor_offline_pack_download,
+            editor_offline_packs::get_editor_offline_pack_activity,
+            editor_narration_voxcpm::choose_editor_voice_reference,
+            editor_narration_voxcpm::clear_editor_voice_reference,
             get_editor_narration_status,
             get_editor_narration_preview,
             cancel_editor_narration,
             apply_editor_narration,
+            editor_narration_export::export_editor_voice_clip,
             get_editor_voice_status,
             get_editor_voice_preview,
             cancel_editor_voice,
@@ -434,6 +451,7 @@ pub fn run() {
             close_main_window,
             get_status,
             get_platform,
+            get_app_version,
             list_audio_devices,
             list_capture_targets,
             open_project_picker_window,

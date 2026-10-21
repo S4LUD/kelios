@@ -7,6 +7,15 @@ fn editor_panel_inert(open: bool) -> Option<&'static str> {
     (!open).then_some("")
 }
 
+fn voiceover_notice_title(message:&str)->&'static str {
+    if message.starts_with("Voiceover exported:") {"Voiceover exported"}
+    else if message=="Preparing voiceover export…" {"Exporting voiceover"}
+    else {"Voiceover added"}
+}
+fn voiceover_notice_expires(message:&str,error:&str)->bool {
+    !message.is_empty() && message!="Preparing voiceover export…" && error.is_empty()
+}
+
 #[cfg(test)]
 fn editor_project_name(session: Option<&EditorSessionInfo>) -> String {
     session.map(|active| active.project.project_id.clone()).unwrap_or_default()
@@ -23,6 +32,17 @@ mod panel_tests {
     use super::*;
     use dioxus::dioxus_core::{AttributeValue, Mutation, Mutations, VirtualDom};
     use std::{cell::RefCell, rc::Rc};
+    #[test]
+    fn voiceover_success_expires_but_pending_work_and_errors_do_not() {
+        assert_eq!(voiceover_notice_title("Voiceover exported: C:/Music/voice.wav"),"Voiceover exported");
+        assert_eq!(voiceover_notice_title("Preparing voiceover export…"),"Exporting voiceover");
+        assert_eq!(voiceover_notice_title("Your audio clip is ready on the timeline."),"Voiceover added");
+        assert!(voiceover_notice_expires("Voiceover exported: voice.wav",""));
+        assert!(voiceover_notice_expires("Your audio clip is ready on the timeline.",""));
+        assert!(!voiceover_notice_expires("Preparing voiceover export…",""));
+        assert!(!voiceover_notice_expires("",""));
+        assert!(!voiceover_notice_expires("Voiceover exported: voice.wav","Unresolved error"));
+    }
 
     #[test]
     fn loaded_project_has_a_name_and_background_edits_keep_the_draft() {
@@ -192,6 +212,20 @@ pub(super) fn EditorWindow(
     let notice=use_signal(String::new);
     let reveal=use_signal(||None::<(String,Vec<String>)>);
     let mut narration_feedback=use_context_provider(move ||narration_creator::NarrationFeedback {notice,reveal});
+    let mut notice_epoch=use_signal(||0u64);
+    let mut notice_closing=use_signal(||false);
+    use_effect(move || {
+        let message=(narration_feedback.notice)();let current_error=error();
+        let token=notice_epoch.peek().wrapping_add(1);notice_epoch.set(token);notice_closing.set(false);
+        if !voiceover_notice_expires(&message,&current_error){return;}
+        spawn(async move {
+            sleep_ms(5000).await;
+            if !notice_epoch.try_read().ok().is_some_and(|epoch|*epoch==token){return;}
+            notice_closing.set(true);
+            sleep_ms(160).await;
+            if notice_epoch.try_read().ok().is_some_and(|epoch|*epoch==token){narration_feedback.notice.set(String::new());}
+        });
+    });
     let voiceover_launch=use_signal(||None::<Option<String>>);
     use_context_provider(move ||narration_creator::NarrationLaunch {request:voiceover_launch});
     let mut feedback_owner=use_signal(String::new);
@@ -482,12 +516,14 @@ pub(super) fn EditorWindow(
                         on_close: move |_| editor_notice.set(None)
                     }
                 }
-                if !error.read().is_empty() {
-                    ErrorToast { message: error(), on_close: move |_| error.set(String::new()) }
-                } else if !(narration_feedback.notice)().is_empty() {
-                    AppToast {title:"Voiceover added",on_close:move |_|narration_feedback.notice.set(String::new()),
-                        p {class:"editor-error-toast-message","{narration_feedback.notice}"}
-                    }
+            }
+            // Keep notifications outside workspace/timeline stacking contexts.
+            narration_creator::VoicePackInstallationNotice {}
+            if !error.read().is_empty() {
+                ErrorToast { message: error(), on_close: move |_| error.set(String::new()) }
+            } else if !(narration_feedback.notice)().is_empty() {
+                AppToast {title:voiceover_notice_title(&(narration_feedback.notice)()),closing:notice_closing(),on_close:move |_|narration_feedback.notice.set(String::new()),
+                    p {class:"editor-error-toast-message","{narration_feedback.notice}"}
                 }
             }
         }

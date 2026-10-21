@@ -24,7 +24,7 @@ use kelios_project::{AudioWaveform, DEFAULT_WAVEFORM_POINTS_PER_SECOND, Waveform
 
 mod editor_analysis;
 mod creator_audio;
-pub use creator_audio::{decode_creator_audio,fit_caption_voice};
+pub use creator_audio::{decode_creator_audio,fit_caption_voice,export_voice_clip};
 pub use editor_analysis::extract_analysis_audio_wav;
 mod editor_annotation_export;
 mod editor_caption_export;

@@ -25,6 +25,16 @@ pub(super) fn SettingsScreen(
 ) -> Element {
     let mut workspace = workspace;
     let mut settings_section = use_signal(String::new);
+    let mut app_version = use_signal(|| None::<String>);
+    use_future(move || async move {
+        let version = serde_wasm_bindgen::from_value::<String>(
+            invoke("get_app_version", JsValue::NULL).await,
+        )
+        .ok()
+        .filter(|version| !version.trim().is_empty())
+        .unwrap_or_else(|| "Unavailable".to_owned());
+        app_version.set(Some(version));
+    });
     let license = pro_ui();
     let section_title = match settings_section.read().as_str() {
         "general" => "General",
@@ -90,7 +100,7 @@ pub(super) fn SettingsScreen(
 
     rsx! {
         main { class: "settings-page",
-            header { class: "settings-screen-header",
+            header { class: "settings-screen-header", id: "settings-version-header",
                 div { class: "settings-back-area",
                     button {
                         class: "app-back-button",
@@ -127,12 +137,9 @@ pub(super) fn SettingsScreen(
                     h1 { id: "settings-screen-title", tabindex: "-1", "{section_title}" }
                 }
                 div { class: "settings-save-area",
-                    if !matches!(settings_section.read().as_str(), "feedback" | "license") && !preferences.autosave_status.read().is_empty() {
-                        span { class: if preferences.autosave_status.read().as_str() == "error" { "settings-autosave-error" } else { "settings-saved" }, role: "status",
-                            title: preferences.autosave_error.read().clone(),
-                            {match preferences.autosave_status.read().as_str() {
-                                "saving" => "Saving…", "error" => "Couldn't save settings", _ => "Saved",
-                            }}
+                    if let Some(version) = app_version.read().as_ref() {
+                        span { class: "settings-version", aria_label: "Application version",
+                            if version == "Unavailable" { "Version unavailable" } else { "Kelios v{version}" }
                         }
                     }
                 }
@@ -269,6 +276,12 @@ pub(super) fn SettingsScreen(
                 feedback_settings::FeedbackSettings {}
               }
               if !error.read().is_empty() { p { class: "error", "{error}" } }
+              if !matches!(settings_section.read().as_str(), "feedback" | "license") && preferences.autosave_status.read().as_str() == "error" {
+                p { class: "settings-autosave-error", role: "alert",
+                    title: preferences.autosave_error.read().clone(),
+                    "Couldn't save settings"
+                }
+              }
             }
         }
     }

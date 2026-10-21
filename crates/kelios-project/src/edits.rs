@@ -10,6 +10,9 @@ mod captions;
 mod clip_timing;
 #[path = "edits/helpers.rs"]
 mod helpers;
+#[cfg(test)]
+#[path = "edits/image_duration_tests.rs"]
+mod image_duration_tests;
 #[path = "edits/ranges.rs"]
 mod ranges;
 #[path = "edits/sidecars.rs"]

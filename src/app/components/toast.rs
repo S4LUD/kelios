@@ -6,10 +6,12 @@ pub(super) fn AppToast(
     title: String,
     on_close: EventHandler<()>,
     #[props(default)] is_error: bool,
+    #[props(default)] closing:bool,
     children: Element,
 ) -> Element {
     rsx! {
         aside {
+            "data-toast-closing":closing.to_string(),
             class: if is_error { "toast app-toast editor-error-toast" } else { "toast app-toast" },
             role: if is_error { "alert" } else { "status" }, aria_atomic: "true",
             button {

@@ -13,3 +13,6 @@
 !/src-tauri/resources/speech/README.txt
 /src-tauri/resources/voice/*
 !/src-tauri/resources/voice/README.txt
+src-tauri/resources/voxcpm2/*
+!src-tauri/resources/voxcpm2/README.txt
+__pycache__/

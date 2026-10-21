@@ -1,3 +1,5 @@
+.editor-window > .app-toast[data-toast-closing="true"] { opacity:0; transform:translateY(-4px); pointer-events:none; transition:opacity 160ms ease,transform 160ms ease; }
+@media (prefers-reduced-motion:reduce) { .editor-window > .app-toast[data-toast-closing="true"] { transform:none; transition:none; } }
 .editor-filter-panel { display:flex; flex-direction:column; gap:14px; }
 .editor-filter-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 8px; }
 .editor-filter-category { display:flex; flex-direction:column; gap:12px; }
@@ -58,6 +60,16 @@ button.timeline-transition-marker { position:absolute; z-index:50; top:50%; tran
 button.timeline-transition-marker:hover { transform:translate(-50%,-50%); background:#303a50; filter:none; }
 button.timeline-transition-marker.active { width:34px; min-width:34px; padding:2px; background:#354b81; color:#e2faff; }
 button.timeline-transition-marker canvas { display:block; width:100%; height:100%; min-height:0; border-radius:2px; pointer-events:none; }
+/* Above timeline selections and menus, below blocking export dialogs. Keep
+   clear of the 48px titlebar; recorder notifications retain their own anchor. */
+.editor-window > .toast.app-toast {
+    top: 64px;
+    right: 16px;
+    bottom: auto;
+    z-index: 1450;
+    max-height: calc(100vh - 80px);
+    overflow: auto;
+}
 .toast.editor-error-toast { z-index: 1450; min-width: 0; width: min(380px, calc(100vw - 32px)); max-width: calc(100vw - 32px); }
 .toast.editor-error-toast b::before { background: var(--danger, #ff6879); }
 .editor-error-toast-message { max-height: min(240px, 35vh); overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; color: var(--text-soft); line-height: 1.5; }

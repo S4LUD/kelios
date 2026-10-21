@@ -47,8 +47,11 @@ impl ProjectManifest {
                 clip_id,
                 delta_ticks,
             } => {
+                let (track_index,_) = self.clip_position(&clip_id)?;
+                let static_image=self.clip_asset_kind(&clip_id)? == AssetKind::Image;
+                let ripple_image = self.tracks[track_index].kind == TrackKind::Screen && static_image;
                 let clip = self.clip_mut(&clip_id)?;
-                if delta_ticks < 0 && clip.speed_milli != 1_000 {
+                if delta_ticks < 0 && clip.speed_milli != 1_000 && !static_image {
                     return Err(ProjectEditError::SpeedNotSupported);
                 }
                 let source_removed = if delta_ticks >= 0 {
@@ -58,7 +61,10 @@ impl ProjectManifest {
                         ),
                     )
                 } else {
-                    delta_ticks.unsigned_abs()
+                    if static_image {
+                        u64::try_from(u128::from(delta_ticks.unsigned_abs())*u128::from(clip.source_duration_ticks())/u128::from(clip.duration_ticks))
+                            .map_err(|_|ProjectEditError::ArithmeticOverflow)?
+                    }else{delta_ticks.unsigned_abs()}
                 };
                 clip.source_duration_ticks = Some(if delta_ticks >= 0 {
                     clip.source_duration_ticks().saturating_sub(source_removed)
@@ -66,6 +72,7 @@ impl ProjectManifest {
                     clip.source_duration_ticks().saturating_add(source_removed)
                 });
                 clip.duration_ticks = subtract_signed(clip.duration_ticks, delta_ticks)?;
+                if ripple_image { pack_track_clips(&mut self.tracks[track_index].clips)?; }
             }
             EditOperation::Move {
                 clip_id,

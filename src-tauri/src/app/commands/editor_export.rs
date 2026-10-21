@@ -101,7 +101,8 @@ async fn start_editor_export(
         return Ok(OpResult::err("an editor export is already running"));
     }
     let output_path = std::path::PathBuf::from(&session.output_path);
-    let directory = output_path.parent().map(std::path::Path::to_path_buf);
+    let directory = app.path().video_dir().ok().filter(|path|path.is_dir())
+        .or_else(||output_path.parent().map(std::path::Path::to_path_buf));
     let suggested = format!("{}-edited.mp4", session.project.project_id);
     let destination = tauri::async_runtime::spawn_blocking(move || {
         let mut dialog = rfd::FileDialog::new()

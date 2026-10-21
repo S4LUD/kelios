@@ -1,0 +1,5 @@
+simulation: offline-download
+routing: path
+mocks:
+  - routeKey: artifacts
+    path: ../mocks/offline-download/config.yaml

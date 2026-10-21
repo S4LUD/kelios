@@ -95,6 +95,8 @@ mod encoding;
 pub use encoding::*;
 mod edits;
 mod narration;
+mod voxcpm;
+pub use voxcpm::{VoxCpmMode, VoxCpmOptions};
 mod selection;
 pub use narration::{NARRATION_VOICES, NarrationOptions, NarrationVoice};
 mod validation;

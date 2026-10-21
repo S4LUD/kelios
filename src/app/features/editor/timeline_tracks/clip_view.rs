@@ -35,6 +35,8 @@ pub(super) fn render_timeline_clip(
     let ripple_drag = track.kind == TrackKind::Screen;
     let resizable_element = track.kind == TrackKind::Stickers;
     let layer_audio = track.kind == TrackKind::Audio;
+    let image_clip=asset.is_some_and(|asset|asset.kind==AssetKind::Image);
+    let resizable_image=image_clip && matches!(track.kind,TrackKind::Screen|TrackKind::Media);
     let has_cut_before = ripple_drag
         && track.clips.iter().any(|other| {
             other.id != clip.id
@@ -126,7 +128,12 @@ pub(super) fn render_timeline_clip(
     let pointer_project = drag_project.clone();
     let clip_start_ticks = clip.timeline_start_ticks;
     let clip_duration_ticks = clip.duration_ticks;
-    let audio_max_end = clip
+    let audio_max_end = if resizable_image {
+        if ripple_drag {i64::MAX as u64/4}else{
+            track.clips.iter().filter(|other|other.id!=clip.id && other.timeline_start_ticks>=clip.timeline_start_ticks.saturating_add(clip.duration_ticks))
+                .map(|other|other.timeline_start_ticks).min().unwrap_or(i64::MAX as u64/4)
+        }
+    }else{clip
         .timeline_start_ticks
         .saturating_add(asset.map_or(clip.duration_ticks, |asset| {
             asset.duration_ticks.saturating_sub(clip.source_start_ticks)
@@ -145,10 +152,10 @@ pub(super) fn render_timeline_clip(
                 .map(|other| other.timeline_start_ticks)
                 .min()
                 .unwrap_or(u64::MAX),
-        );
+        )};
     let audio_min_start = clip
         .timeline_start_ticks
-        .saturating_sub(clip.source_start_ticks)
+        .saturating_sub(if resizable_image {clip.timeline_start_ticks}else{clip.source_start_ticks})
         .max(
             track
                 .clips
@@ -326,10 +333,11 @@ pub(super) fn render_timeline_clip(
             if !resizable_element && !has_thumbnail && waveform_path.is_empty() {
                 span { class: "timeline-clip-name", "{clip_label}" }
             }
-            if (resizable_element || layer_audio) && selected {
+            if (resizable_element || layer_audio || resizable_image) && selected {
+                if !(resizable_image && ripple_drag) {
                 span {
                     class: "timeline-clip-resize-handle start",
-                    title: "Adjust element start",
+                    title: "Adjust clip start",
                     aria_hidden: "true",
                     onpointerdown: move |event| {
                         if timeline_selection::arm(&trim_start_clip_id,&trim_start_element_id,&event,kelios_project::SelectionTransform::TrimStart) {return;}
@@ -366,9 +374,10 @@ pub(super) fn render_timeline_clip(
                         }));
                     }
                 }
+                }
                 span {
                     class: "timeline-clip-resize-handle end",
-                    title: "Adjust element end",
+                    title: "Adjust clip duration",
                     aria_hidden: "true",
                     onpointerdown: move |event| {
                         if timeline_selection::arm(&trim_end_clip_id,&trim_end_element_id,&event,kelios_project::SelectionTransform::TrimEnd) {return;}
@@ -400,7 +409,7 @@ pub(super) fn render_timeline_clip(
                             proposed_start_ticks: clip_start_ticks,
                             original_duration_ticks: clip_duration_ticks,
                             proposed_duration_ticks: clip_duration_ticks,
-                            ripple: false,
+                            ripple: resizable_image && ripple_drag,
                             committing: false,
                         }));
                     }

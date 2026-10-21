@@ -1,5 +1,36 @@
 # Local English captions
 
+## Standalone voiceover export
+
+Generated audio clips expose **Export voiceover…** in their right-click menu.
+The selected clip exports as a zero-based mono PCM16, 48kHz WAV, with source
+trims, tempo, gain, fades, clip mute and track mute applied. Timeline position
+does not add leading silence. This is not a full-track mix or raw-source copy.
+
+Native IPC: `export_editor_voice_clip({clipId, expectedRevision})` requires a
+trusted editor and CreatorTools access, verifies the current revision and a
+generated audio asset, and snapshots the source before opening the save picker.
+Only one picker/export is allowed at a time. Success returns
+`{canceled:false,destination:"...wav"}`; cancel returns
+`{canceled:true,destination:null}` inside the standard non-null OpResult data
+object. No project mutation or history entry is created. Destination paths come
+only from the native picker; project-owned media and active recordings are
+protected. Output is staged beside the chosen destination and atomically
+published after rendering, preserving existing exports on render/write failure.
+No network API or service is involved.
+
+Main-track still images now expose a selected right-edge duration handle.
+Extending it can exceed the imported image's initial duration and the old
+project end; following main video clips ripple, and recorded sidecars resync.
+Independent imported audio/captions retain their existing absolute timing.
+Undo/redo uses the existing atomic project-edit history. Independent media
+images also expose edge handles, bounded by neighboring clips.
+
+Qualification includes actual FFmpeg WAV sample/fade/mute checks, a rendered
+extended-image frame/duration check, and durable image resize undo/redo tests.
+Live desktop pointer gestures and the native save picker still require visual
+verification; no application installer is rebuilt by these tests.
+
 Automatic captions use the packaged sherpa-onnx 1.13.8 Windows x64
 speech-recognition-only runtime, English Parakeet-TDT 0.6B v2 int8 ONNX
 export, and Silero VAD. The model consumes the original, unenhanced audio. Captions have no cloud provider,
@@ -16,7 +47,9 @@ Run from the repository root using PowerShell 7:
 The preparation step downloads fixed releases/revisions and checks SHA-256
 against scripts/local-speech.lock.json. Generated runtime DLLs, the English
 model, upstream test audio and notices are gitignored deployment artifacts.
-Tauri bundles resources/speech recursively. Windows custom-protocol builds
+The application downloads this pack on demand; `resources/speech` remains a
+development/test preparation location, not a bundled installer resource.
+See [offline packs](OFFLINE_PACKS.md). Windows custom-protocol builds
 fail if the speech pack has not been prepared. Installed caption generation
 never downloads a model or sends audio over the network. Other platforms
 return an explicit unsupported-platform error; they do not fall back to cloud.

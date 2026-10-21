@@ -270,14 +270,16 @@
     "category": "Utility",
     "targets": "all",
     "externalBin": ["binaries/ffmpeg"],
-    "resources": ["resources/licenses/*", "resources/speech/**/*", "resources/voice/**/*"],
+    "resources": ["resources/licenses/*"],
     "windows": {
       "webviewInstallMode": {
         "type": "offlineInstaller",
         "silent": true
       },
       "nsis": {
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "template": "windows/installer.nsi",
+        "installerHooks": "windows/offline-packs.nsh"
       }
     },
     "macOS": {

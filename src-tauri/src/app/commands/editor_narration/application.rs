@@ -104,11 +104,16 @@ pub(super) fn apply_narration(
             asset_ids.push(asset_id);
         }
         if let Some(transcript) = job.caption_track.as_ref() {
-            candidate.install_caption_voice(
-                transcript,
-                format!("caption-voice-{}", job.id),
-                &asset_ids,
-            )?;
+            if let Some(segment) = job.caption_segment.as_ref() {
+                candidate.install_caption_segment_voice(transcript, segment,
+                    format!("caption-voice-{}", job.id), &asset_ids)?;
+            } else {
+                candidate.install_caption_voice(
+                    transcript,
+                    format!("caption-voice-{}", job.id),
+                    &asset_ids,
+                )?;
+            }
         }
         let mut history = state.12.lock().unwrap();
         if job.cancel.load(Ordering::Acquire) {

@@ -209,7 +209,7 @@ pub(super) fn timeline_drag_positions(
 ) -> std::collections::HashMap<String, u64> {
     let mut positions = std::collections::HashMap::new();
     let Some(drag) = drag.filter(|drag| {
-        drag.active && drag.ripple && matches!(drag.kind, TimelineClipDragKind::Move)
+        drag.active && drag.ripple && matches!(drag.kind, TimelineClipDragKind::Move|TimelineClipDragKind::TrimEnd)
     }) else {
         return positions;
     };
@@ -223,6 +223,15 @@ pub(super) fn timeline_drag_positions(
     let Some(moved) = track.clips.iter().find(|clip| clip.id == drag.clip_id) else {
         return positions;
     };
+    if matches!(drag.kind,TimelineClipDragKind::TrimEnd) {
+        let mut cursor=0u64;
+        for clip in &track.clips {
+            positions.insert(clip.id.clone(),cursor);
+            cursor=cursor.saturating_add(if clip.id==drag.clip_id {drag.proposed_duration_ticks}else{clip.duration_ticks});
+            cursor=cursor.saturating_add(clip.transition_out.filter(|effect|effect.inserted).map_or(0,|effect|effect.duration_ticks));
+        }
+        return positions;
+    }
 
     let mut ordered = track
         .clips

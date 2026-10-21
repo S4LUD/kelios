@@ -1,0 +1,208 @@
+use super::*;
+use kelios_project::{VoxCpmMode,VoxCpmOptions};
+
+#[derive(Clone,Copy,PartialEq)]
+pub(super) struct VoxState {
+    open:Signal<bool>,
+    mode:Signal<String>,description:Signal<String>,reference:Signal<Option<ReferenceInfo>>,
+    transcript:Signal<String>,consent:Signal<bool>,choosing:Signal<bool>,installed:Signal<Option<bool>>,
+    installation:Signal<InstallStatus>,install_epoch:Signal<u64>,
+}
+#[derive(Clone,Deserialize,PartialEq,Default)]
+struct InstallStatus {state:String,completed:u64,total:u64,elapsed_seconds:u64,error:Option<String>,#[serde(default)]pack_id:String,#[serde(default)]file_index:u64,#[serde(default)]file_count:u64,#[serde(default)]bytes_per_second:u64}
+impl InstallStatus {
+    fn active(&self)->bool {matches!(self.state.as_str(),"choosing"|"preparing"|"copying"|"finishing"|"downloading"|"extracting"|"verifying"|"retrying")}
+    fn title(&self)->&str {match self.state.as_str(){"choosing"=>"Choose the pack folder…","preparing"=>"Checking pack contents…","copying"=>"Copying and verifying…","finishing"=>"Finishing installation…","downloading"=>"Downloading…","retrying"=>"Connection interrupted. Retrying…","extracting"=>"Extracting…","verifying"=>"Verifying…",_=>"Installing offline pack…"}}
+    fn elapsed(&self)->String{format!("{}:{:02}",self.elapsed_seconds/60,self.elapsed_seconds%60)}
+    fn percent(&self)->u64 {if self.total==0 {0}else{self.completed.saturating_mul(100).checked_div(self.total).unwrap_or(0).min(100)}}
+}
+
+/// A non-modal indicator survives closing the voiceover dialog and changing
+/// tracks. It never owns or cancels the app-wide native installation.
+#[component]
+pub(super) fn InstallNotice()->Element {
+    let mut status=use_signal(InstallStatus::default);
+    let mut observed=use_signal(||false);
+    let mut dismissed=use_signal(||false);
+    use_effect(move||{spawn(async move{
+        loop {
+            let result=caption_call::<InstallStatus>("get_editor_offline_pack_activity",serde_json::json!({})).await;
+            if status.try_read().is_err(){break;}
+            if let Ok(next)=result {
+                if next.active(){observed.set(true);dismissed.set(false);}
+                if (next.active() || status.peek().state!=next.state) && *status.peek()!=next {status.set(next);}
+            }
+            sleep_ms(1000).await;
+        }
+    });});
+    let current=status();
+    let name=match current.pack_id.as_str(){"kokoro"=>"Kokoro","captions"=>"Caption engine",_=>"VoxCPM2"};
+    let caption=if current.active(){format!("{name} · {} · {} elapsed",current.title(),current.elapsed())}
+        else if current.state=="ready" {format!("{name} is ready to use")}
+        else if current.state=="failed" {format!("{name} installation failed. Reopen its dialog for details.")}
+        else {format!("{name} installation canceled")};
+    rsx! {
+        if observed() && !dismissed() {
+            aside {class:"voice-pack-install-notice",aria_label:"Voice pack installation",
+                p {role:"status",aria_live:"polite","{caption}"}
+                if current.active() && current.total>0 && matches!(current.state.as_str(),"downloading"|"copying") {progress {value:current.completed.min(current.total),max:current.total,aria_label:"Voice pack installation progress"}}
+                if current.pack_id!="captions"{button {r#type:"button",onclick:move |_|{dismissed.set(true);super::request_voiceover(None);},"Open voiceover"}}
+                if !current.active(){button {r#type:"button",aria_label:"Dismiss installation notification",onclick:move |_|dismissed.set(true),"Dismiss"}}
+            }
+        }
+    }
+}
+#[derive(Clone,Deserialize,PartialEq)]
+struct ReferenceInfo {id:String,name:String}
+
+#[cfg(test)]
+mod install_status_tests {
+    use super::*;
+    #[test]
+    fn progress_and_elapsed_are_bounded_and_phases_are_explicit(){
+        let mut status=InstallStatus{state:"copying".into(),completed:50,total:100,elapsed_seconds:125,error:None,..Default::default()};
+        assert!(status.active());assert_eq!(status.percent(),50);assert_eq!(status.elapsed(),"2:05");
+        status.completed=u64::MAX;assert_eq!(status.percent(),100);
+        status.total=0;assert_eq!(status.percent(),0);
+        for phase in ["choosing","preparing","copying","finishing"]{status.state=phase.into();assert!(status.active());}
+        for phase in ["idle","ready","failed","canceled"]{status.state=phase.into();assert!(!status.active());}
+    }
+}
+impl VoxState {
+    fn mode(self)->String {(self.mode)()}
+    fn description(self)->String {(self.description)()}
+    fn reference(self)->Option<ReferenceInfo> {(self.reference)()}
+    fn transcript(self)->String {(self.transcript)()}
+    fn consent(self)->bool {(self.consent)()}
+    fn choosing(self)->bool {(self.choosing)()}
+    fn installed(self)->Option<bool> {(self.installed)()}
+    pub fn installing(self)->bool {(self.installation)().active()}
+    pub fn options(self)->VoxCpmOptions {
+        let mode=match self.mode().as_str(){"design"=>VoxCpmMode::Design,"clone"=>VoxCpmMode::Clone,"ultimate"=>VoxCpmMode::Ultimate,_=>VoxCpmMode::Narration};
+        let cloning=matches!(mode,VoxCpmMode::Clone|VoxCpmMode::Ultimate);
+        VoxCpmOptions{mode,description:if mode==VoxCpmMode::Narration{String::new()}else{self.description()},
+            reference_id:if cloning{self.reference().map(|r|r.id)}else{None},
+            reference_text:if mode==VoxCpmMode::Ultimate{self.transcript()}else{String::new()},consent:cloning&&self.consent()}
+    }
+    pub fn ready(self)->bool {self.installed()==Some(true) && !self.choosing() && !self.installing() && self.options().validate().is_ok()}
+}
+pub(super) fn use_vox_state(open:Signal<bool>,engine:Signal<String>)->VoxState {
+    let mut state=VoxState{open,mode:use_signal(||"narration".into()),description:use_signal(String::new),reference:use_signal(||None),
+        transcript:use_signal(String::new),consent:use_signal(||false),choosing:use_signal(||false),installed:use_signal(||None),
+        installation:use_signal(InstallStatus::default),install_epoch:use_signal(||0)};
+    use_effect(move||{
+        if !open() || engine()!="voxcpm2" {return;}
+        let epoch=(state.install_epoch)();
+        state.installed.set(None);
+        spawn(async move{
+            loop {
+                let result=caption_call::<InstallStatus>("get_editor_voxcpm_install_status",serde_json::json!({})).await;
+                if open.try_read().ok().is_none_or(|v|!*v) || engine.try_read().ok().is_none_or(|v|v.as_str()!="voxcpm2")
+                    || state.install_epoch.try_read().ok().is_none_or(|v|*v!=epoch){break;}
+                match result {
+                    Ok(status)=>{let active=status.active();state.installed.set(Some(status.state=="ready"));state.installation.set(status);if !active{break;}}
+                    Err(message)=>{state.installed.set(Some(false));state.installation.set(InstallStatus{state:"failed".into(),error:Some(message),..Default::default()});break;}
+                }
+                sleep_ms(500).await;
+            }
+        });
+    });
+    // Reference audio is temporary and never serialized into the project.
+    use_effect(move||{
+        if open(){return;}
+        let reference=state.reference.peek().clone();
+        if let Some(reference)=reference {
+            state.reference.set(None);state.consent.set(false);state.transcript.set(String::new());
+            spawn(async move{let _=caption_call::<serde_json::Value>("clear_editor_voice_reference",serde_json::json!({"referenceId":reference.id})).await;});
+        }
+    });
+    use_drop(move||{
+        if let Some(reference)=state.reference.peek().clone(){spawn(async move{let _=caption_call::<serde_json::Value>("clear_editor_voice_reference",serde_json::json!({"referenceId":reference.id})).await;});}
+    });
+    state
+}
+#[component]
+pub(super) fn VoxControls(mut state:VoxState,disabled:bool,mut error:Signal<String>)->Element {
+    let cloning=matches!(state.mode().as_str(),"clone"|"ultimate");
+    let installation=(state.installation)();
+    rsx! {
+        div {class:"voiceover-advanced",
+            p {class:"voiceover-note",role:"status",
+                if installation.active(){"Installing VoxCPM2 on this device"}else{match state.installed(){None=>"Checking offline pack…",Some(false)=>"Install VoxCPM2 once to create multilingual speech offline.",Some(true)=>"Offline · 30 languages including Tagalog · Native 48 kHz output"}}
+            }
+            if installation.active() {
+                div {class:"voiceover-progress voice-pack-progress",role:"status",aria_live:"polite",
+                    p {"{installation.title()}"}
+                    if installation.total>0 && matches!(installation.state.as_str(),"downloading"|"copying") {
+                        progress {value:installation.completed.min(installation.total),max:installation.total,aria_label:"VoxCPM2 installation progress"}
+                        p {"{installation.percent()}% · {installation.elapsed()} elapsed"}
+                    } else {progress {aria_label:"Preparing VoxCPM2 installation"}p {"{installation.elapsed()} elapsed"}}
+                    if installation.state=="downloading" {p {"File {installation.file_index} / {installation.file_count} · {super::offline_pack_controls::size(installation.bytes_per_second)}/s"}}
+                    p {"You can close this dialog and keep editing. Installation continues in the background; reopen Create voiceover to check progress."}
+                    div {class:"voice-pack-actions",
+                        button {r#type:"button",class:"secondary compact",onclick:move |_|state.open.set(false),"Continue editing"}
+                        button {r#type:"button",class:"secondary compact",onclick:move |_|{spawn(async move{if let Err(e)=caption_call::<bool>("cancel_editor_voxcpm_install",serde_json::json!({})).await {if let Ok(mut value)=error.try_write(){*value=e;}}});},"Cancel installation"}
+                    }
+                }
+            }
+            if let Some(ref message)=installation.error {p {class:"editor-caption-form-error",role:"alert","{message}"}}
+            if installation.state=="canceled" {p {class:"voiceover-note","Installation canceled. No incomplete pack was activated."}}
+            if state.installed()==Some(false) && !installation.active() {
+                super::offline_pack_controls::OfflinePackControl {pack_id:"voxcpm2",enabled:state.open,show_progress:false,
+                    on_ready:move |ready|state.installed.set(Some(ready)),
+                    on_started:move |_|{error.set(String::new());state.install_epoch.set((state.install_epoch)().wrapping_add(1));}}
+                p {class:"voiceover-note","Already have a pack? Import only a trusted Kelios pack; it contains executable code."}
+                button {r#type:"button",class:"secondary compact",disabled:disabled||state.choosing(),
+                    onclick:move |_|{
+                        state.choosing.set(true);error.set(String::new());
+                        spawn(async move{
+                            let result=caption_call::<bool>("install_editor_voxcpm_pack",serde_json::json!({})).await;
+                            if state.choosing.try_read().is_err(){return;}
+                            state.choosing.set(false);
+                            match result{Ok(_)=>{state.install_epoch.set((state.install_epoch)().wrapping_add(1));},Err(e)=>error.set(e)}
+                        });
+                    },if state.choosing(){"Opening pack folder…"}else{"Import existing pack…"}
+                }
+            }
+            label {class:"voiceover-script-label","Mode",
+                SettingsSelect {aria_label:"VoxCPM2 mode",selected:state.mode,disabled:disabled||state.choosing(),
+                    options:vec![("narration".into(),"Narration · automatic expression".into()),("design".into(),"Voice Design".into()),("clone".into(),"Controllable Cloning".into()),("ultimate".into(),"Ultimate Cloning · audio + transcript".into())],
+                    on_change:move |_|{error.set(String::new());}}
+            }
+            if state.mode()!="narration" {
+                label {class:"voiceover-script-label",if state.mode()=="design"{"Describe the voice"}else{"Delivery guidance (optional)"},
+                    textarea {class:"app-text-field",rows:"3",maxlength:"500",value:"{state.description}",disabled,
+                        placeholder:"Warm, gentle storyteller, slower pace",oninput:move|e|state.description.set(e.value())}
+                }
+            }
+            if cloning {
+                button {r#type:"button",class:"secondary compact",disabled:disabled||state.choosing(),
+                    onclick:move |_|{
+                        state.choosing.set(true);error.set(String::new());
+                        spawn(async move{
+                            let result=caption_call::<Option<ReferenceInfo>>("choose_editor_voice_reference",serde_json::json!({})).await;
+                            if let Ok(mut choosing)=state.choosing.try_write(){*choosing=false;}
+                            if state.open.try_read().ok().is_none_or(|open|!*open) {
+                                if let Ok(Some(info))=result {let _=caption_call::<serde_json::Value>("clear_editor_voice_reference",serde_json::json!({"referenceId":info.id})).await;}
+                                return;
+                            }
+                            if state.choosing.try_read().is_err(){return;}
+                            match result {Ok(Some(info))=>{state.reference.set(Some(info));state.consent.set(false);state.transcript.set(String::new());},Ok(None)=>{},Err(e)=>error.set(e)}
+                        });
+                    },if state.choosing(){"Preparing reference…"}else{"Choose reference audio…"}
+                }
+                if let Some(reference)=state.reference(){p {class:"voiceover-reference-name","{reference.name}"}}
+                p {class:"voiceover-note","Use a clear 1–30 second clip. It is converted locally to 16 kHz mono and removed when this dialog closes. No upload."}
+                label {class:"creator-consent",input {r#type:"checkbox",checked:state.consent(),disabled,
+                    onchange:move|e|state.consent.set(e.checked())},"I own this voice or have permission to clone it."}
+                if state.mode()=="ultimate" {
+                    label {class:"voiceover-script-label","Exact reference transcript",
+                        textarea {class:"app-text-field",rows:"3",maxlength:"4000",value:"{state.transcript}",disabled,
+                            placeholder:"The exact words spoken in the reference clip—not your new script.",oninput:move|e|state.transcript.set(e.value())}
+                    }
+                }
+            }
+            p {class:"voiceover-note","Language is inferred from your text. Expression and cloning accuracy vary; review the result. Generated voices must not be used to impersonate people. The downloadable Windows pack uses CPU; generation is slow and memory-intensive."}
+        }
+    }
+}

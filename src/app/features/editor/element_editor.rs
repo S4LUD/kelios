@@ -224,6 +224,8 @@ pub(super) fn SelectedElementEditor(
                 .audio_duration_trimmed_to_video(&clip.id)
                 .is_ok_and(|duration| duration < clip.duration_ticks)
         });
+    let can_export=audio && session.read().as_ref().is_some_and(|active|narration_creator::can_export_voice(&active.project,&clip.id));
+    let export_clip_id=clip.id.clone();
     let title = if audio {
         "Audio"
     } else {
@@ -240,7 +242,8 @@ pub(super) fn SelectedElementEditor(
     };
     rsx! {
         ClipSettings {key:"{clip.id}",selected_id:clip.id.clone(),title:format!("{title} settings"),open,busy,
-            close_disabled:text_busy(),audio,caption:false,can_trim,
+            close_disabled:text_busy(),audio,caption:false,can_trim,can_export,
+            on_export:move |_|narration_creator::export_voice_clip(export_clip_id.clone(),session,error),
             on_duplicate:Some(duplicate),on_delete:delete,
             on_trim:move |_|submit_editor_edit(EditOperation::TrimAudioToVideoEnd{clip_id:selected_clip()},session,busy,error,can_undo,can_redo),
                 div { class: "app-dialog-body editor-tools-body element-settings-body",
@@ -271,6 +274,8 @@ fn ClipSettings(
     audio: bool,
     caption: bool,
     can_trim: bool,
+    #[props(default)] can_export:bool,
+    #[props(default)] on_export:Option<EventHandler<()>>,
     on_duplicate: Option<EventHandler<()>>,
     on_delete: EventHandler<()>,
     on_trim: EventHandler<()>,
@@ -319,7 +324,8 @@ fn ClipSettings(
     let (visible_menu,menu_closing)=bubble_presence::use_bubble_presence(actions.menu);
     rsx! {
             if let Some((id,x,y))=visible_menu.filter(|(id,..)|id==&selected_id) {
-                ElementContextMenu {key:"{id}",x,y,busy,audio,caption,can_trim,closing:menu_closing,
+                ElementContextMenu {key:"{id}",x,y,busy,audio,caption,can_trim,can_export,closing:menu_closing,
+                    on_export:move |_|{actions.menu.set(None);if let Some(export)=on_export{export.call(());}},
                     on_close:move |_|actions.menu.set(None),
                     on_edit:{let id=id.clone();move |_|request_element_settings(id.clone())},
                     on_duplicate,
@@ -349,6 +355,8 @@ fn ElementContextMenu(
     audio: bool,
     caption: bool,
     can_trim: bool,
+    #[props(default)] can_export:bool,
+    #[props(default)] on_export:Option<EventHandler<()>>,
     #[props(default)] closing:bool,
     on_trim: EventHandler<()>,
     #[props(default)] on_create_voice:Option<EventHandler<()>>,
@@ -357,7 +365,7 @@ fn ElementContextMenu(
         div { id:"editor-element-context-menu", class:"dropdown-menu element-context-menu", role:"menu", aria_label:if caption {"Caption actions"}else if audio {"Audio clip actions"}else{"Element actions"},
             "data-bubble-closing":closing.to_string(),
             inert:closing.then_some(""),
-            style:format!("left:clamp(8px,{x}px,calc(100vw - 198px));top:clamp(8px,{y}px,calc(100dvh - {}px));",if audio && can_trim {216}else{176}),
+            style:format!("left:clamp(8px,{x}px,calc(100vw - 198px));top:clamp(8px,{y}px,calc(100dvh - {}px));",(if audio && can_trim {216}else{176})+if can_export {40}else{0}),
             onmounted:move |_| {
                 spawn(async move { next_animation_frame().await; focus_element_menu_item(0); });
             },
@@ -372,7 +380,7 @@ fn ElementContextMenu(
                         event.prevent_default();
                         let active = web_sys::window().and_then(|w|w.document()).and_then(|d|d.active_element())
                             .and_then(|e|e.get_attribute("data-menu-index")).and_then(|v|v.parse::<i32>().ok()).unwrap_or(0);
-                        let count=if caption && on_create_voice.is_some() {3}else if on_duplicate.is_none() {2}else if audio && can_trim {4}else{3};
+                        let count=(if caption && on_create_voice.is_some() {3}else if on_duplicate.is_none() {2}else if audio && can_trim {4}else{3})+i32::from(can_export);
                         let next = match event.key() {Key::Home=>0,Key::End=>count-1,Key::ArrowUp=>(active+count-1)%count,_=>(active+1)%count};
                         focus_element_menu_item(next);
                     },
@@ -395,6 +403,13 @@ fn ElementContextMenu(
             button { class:"dropdown-option", role:"menuitem", "data-menu-index":if on_duplicate.is_some() || (caption && on_create_voice.is_some()) {"2"}else{"1"}, disabled:busy(), onclick:move |_|on_delete.call(()), Trash {size:15} "Delete" }
             if audio && can_trim {
                 button {class:"dropdown-option",role:"menuitem","data-menu-index":"3",disabled:busy(),onclick:move |_|on_trim.call(()), Scissors {size:15} "Trim to video end"}
+            }
+            if can_export {
+                button {class:"dropdown-option",role:"menuitem","data-menu-index":if can_trim {"4"}else{"3"},
+                    disabled:busy()||editor_commands::editor_edits_pending(),
+                    title:"Save this clip as WAV with its trims, speed, volume, fades and mute applied",
+                    onclick:move |_|{if let Some(export)=on_export{export.call(());}},
+                    lucide_dioxus::Download {size:15} "Export voiceover…"}
             }
         }
     }
@@ -468,6 +483,12 @@ mod tests {
         on_close:move |_|{},on_edit:move |_|{},on_duplicate:Some(EventHandler::new(move |_|{})),
         on_delete:move |_|{},on_trim:move |_|{},}}
     }
+    fn voice_menu()->Element {
+        let busy=use_signal(||false);
+        rsx!{ElementContextMenu{x:0.0,y:0.0,busy,caption:false,audio:true,can_trim:true,can_export:true,
+            on_close:move |_|{},on_edit:move |_|{},on_duplicate:Some(EventHandler::new(move |_|{})),
+            on_delete:move |_|{},on_trim:move |_|{},on_export:move |_|{},}}
+    }
 
     #[test]
     fn shared_clip_menu_exposes_only_supported_actions() {
@@ -477,6 +498,7 @@ mod tests {
             (caption_menu as fn() -> Element, 4),
             (element_menu, 4),
             (audio_menu, 5),
+            (voice_menu,6),
         ] {
             let mut dom = VirtualDom::new(fixture);
             let mutations = dom.rebuild_to_vec();

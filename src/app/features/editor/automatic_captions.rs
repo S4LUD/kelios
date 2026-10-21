@@ -47,6 +47,7 @@ pub(super) fn AutomaticCaptions(
     let mut error = use_signal(String::new);
     let mut owner = use_signal(|| None::<EditorRevisionInfo>);
     let mut epoch = use_signal(|| 0u64);
+    let mut pack_ready=use_signal(||false);
     let disposed = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
     let disposal = disposed.clone();
     use_effect(move || {
@@ -173,6 +174,7 @@ pub(super) fn AutomaticCaptions(
         },Captions {size:16,stroke_width:2} span {"Generate captions"} span {class:"editor-pro-badge","Pro"}}
         AppDialog {id:"automatic-captions-dialog",title:"Automatic captions",close_disabled:applying(),on_close:close,
             div {class:"app-dialog-body automatic-captions-body",
+                super::narration_creator::offline_pack_controls::OfflinePackControl {pack_id:"captions",enabled:open,on_ready:move |ready|pack_ready.set(ready)}
                 if status().state!="ready" {
                     div {class:"voiceover-intro",
                         span {class:"voiceover-icon",aria_hidden:"true",Captions {size:23,stroke_width:2}}
@@ -212,7 +214,7 @@ pub(super) fn AutomaticCaptions(
                         }applying.set(false);
                     });},if applying(){"Applying…"}else{"Apply captions"}}
                 } else {
-                    button {class:"app-primary-action",disabled:busy()||track().is_empty(),onclick:move |_|{
+                    button {class:"app-primary-action",disabled:busy()||track().is_empty()||!pack_ready(),onclick:move |_|{
                         let Some(revision)=session.read().as_ref().and_then(|s|s.edit_revision.clone())else{return;};
                         owner.set(Some(revision.clone()));busy.set(true);error.set(String::new());status.set(Default::default());
                         let started_epoch=epoch();

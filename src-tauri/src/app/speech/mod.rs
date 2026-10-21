@@ -1,11 +1,14 @@
-//! Offline English recognition using only the packaged runtime and model.
-//! No network requests, credentials or caller-supplied executable paths.
+//! Offline English recognition and synthesis using local runtimes/models.
+//! Explicit one-time pack downloads are isolated in `packs`; generation never
+//! sends audio/text to a service or accepts caller-supplied executable paths.
 #[cfg(test)]
 use sha2::{Digest, Sha256};
 #[path = "bundle.rs"]
 mod bundle;
 #[path = "alignment.rs"]
 mod alignment;
+pub(crate) mod voxcpm;
+pub(crate) mod packs;
 use bundle::verify_bundle_cancellable;
 use alignment::{aligned_words, speech_ranges};
 use std::{
@@ -393,6 +396,30 @@ fn run_captured_for(
     cancel: &AtomicBool,
     task: SpeechTask,
 ) -> Result<Captured, String> {
+    run_captured_with_policy(child,cancel,task,None)
+}
+
+#[cfg(windows)]
+fn worker_cpu_time(child:&Child)->Option<u64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::{Foundation::{FILETIME,HANDLE},System::Threading::GetProcessTimes};
+    let mut created=FILETIME::default();let mut exited=FILETIME::default();
+    let mut kernel=FILETIME::default();let mut user=FILETIME::default();
+    unsafe {GetProcessTimes(HANDLE(child.as_raw_handle()),&mut created,&mut exited,&mut kernel,&mut user).ok()?;}
+    Some(((kernel.dwHighDateTime as u64)<<32 | kernel.dwLowDateTime as u64)
+        .saturating_add((user.dwHighDateTime as u64)<<32 | user.dwLowDateTime as u64))
+}
+#[cfg(not(windows))]
+fn worker_cpu_time(_child:&Child)->Option<u64> {None}
+
+// Legacy recognition/Kokoro keep their existing deadline. VoxCPM2 instead
+// watches actual OS CPU work or completed sections: no total-job time limit.
+fn speech_timed_out(longform:bool,total:Duration,idle:Duration)->bool {
+    if longform {idle>Duration::from_secs(1800)}else{total>DEADLINE}
+}
+fn run_captured_with_policy(
+    child:Child,cancel:&AtomicBool,task:SpeechTask,section_progress:Option<PathBuf>,
+) -> Result<Captured,String> {
     let mut child = ChildGuard(child);
     let stdout = child
         .0
@@ -408,14 +435,23 @@ fn run_captured_for(
         let output = scope.spawn(|| read_bounded(stdout));
         let diagnostics = scope.spawn(|| read_bounded(stderr));
         let started = Instant::now();
+        let mut last_activity=started;let mut sampled=started;
+        let mut cpu=worker_cpu_time(&child.0);let mut progress=String::new();
         let status = loop {
-            if cancel.load(Ordering::Acquire) || started.elapsed() > DEADLINE {
+            if section_progress.is_some() && sampled.elapsed()>=Duration::from_secs(1) {
+                sampled=Instant::now();let next_cpu=worker_cpu_time(&child.0);
+                let next_progress=section_progress.as_ref().and_then(|p|std::fs::read_to_string(p).ok()).unwrap_or_default();
+                if next_cpu.zip(cpu).is_some_and(|(next,previous)|next>previous) || next_progress!=progress {last_activity=sampled;}
+                cpu=next_cpu;progress=next_progress;
+            }
+            let timed_out=speech_timed_out(section_progress.is_some(),started.elapsed(),last_activity.elapsed());
+            if cancel.load(Ordering::Acquire) || timed_out {
                 let _ = child.0.kill();
                 let _ = child.0.wait();
                 return Err(if cancel.load(Ordering::Acquire) {
                     task.canceled()
                 } else {
-                    task.timeout()
+                    if section_progress.is_some(){"Voice creation stopped responding for 30 minutes. Completed sections are kept for retry; no audio was added."}else{task.timeout()}
                 }
                 .into());
             }
@@ -456,6 +492,13 @@ fn path_arg(prefix: &str, path: &Path) -> std::ffi::OsString {
 mod tests {
     use super::*;
     #[test]
+    fn longform_can_work_for_hours_but_still_times_out_when_inactive() {
+        assert!(!speech_timed_out(true,Duration::from_secs(7200),Duration::from_secs(1)));
+        assert!(speech_timed_out(true,Duration::from_secs(7200),Duration::from_secs(1801)));
+        assert!(speech_timed_out(false,Duration::from_secs(601),Duration::ZERO));
+        assert!(!speech_timed_out(false,Duration::from_secs(599),Duration::ZERO));
+    }
+    #[test]
     fn voice_worker_errors_never_claim_that_transcription_failed() {
         for message in [
             SpeechTask::Voice.failed(),
@@ -466,6 +509,18 @@ mod tests {
             assert!(!message.to_lowercase().contains("transcription"));
             assert!(!message.to_lowercase().contains("caption"));
         }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn longform_process_is_still_immediately_cancelable() {
+        use std::os::windows::process::CommandExt;
+        let child=Command::new(PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/WindowsPowerShell/v1.0/powershell.exe"))
+            .args(["-NoProfile","-NonInteractive","-Command","Start-Sleep -Seconds 30"])
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(0x0800_0000).spawn().unwrap();
+        assert!(worker_cpu_time(&child).is_some());
+        let started=Instant::now();let temp=tempfile::tempdir().unwrap();
+        let error=run_captured_with_policy(child,&AtomicBool::new(true),SpeechTask::Voice,Some(temp.path().join("progress.txt"))).err().unwrap();
+        assert_eq!(error,SpeechTask::Voice.canceled());assert!(started.elapsed()<Duration::from_secs(3));
     }
     #[cfg(windows)]
     #[test]

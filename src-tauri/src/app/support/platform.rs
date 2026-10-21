@@ -42,6 +42,12 @@ fn get_platform() -> &'static str {
     std::env::consts::OS
 }
 
+/// Report the installed native package, not a separately compiled UI version.
+#[tauri::command]
+fn get_app_version(app: tauri::AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
 #[tauri::command]
 fn list_capture_targets() -> Vec<CaptureTargetInfo> {
     kelios_engine::list_capture_sources()

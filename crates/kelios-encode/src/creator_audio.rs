@@ -7,6 +7,24 @@ pub fn decode_creator_audio(source: &Path, destination: &Path, cancel: &AtomicBo
     decode_creator_audio_filtered(source, destination, cancel, None)
 }
 
+/// Standalone, zero-based PCM16 WAV of a selected voice clip, as edited.
+pub fn export_voice_clip(source:&Path,destination:&Path,clip:&kelios_project::TimelineClip,ticks:u32,track_muted:bool,cancel:&AtomicBool)->Result<()> {
+    if ticks==0 || clip.duration_ticks==0 || clip.source_duration_ticks()==0 {bail!("Invalid voice clip timing.");}
+    let clock=f64::from(ticks);let duration=clip.duration_ticks as f64/clock;
+    let start=clip.source_start_ticks as f64/clock;let span=clip.source_duration_ticks() as f64/clock;
+    let mut rate=span/duration;let mut tempo=String::new();
+    while rate>2.0 {tempo.push_str(",atempo=2.0");rate/=2.0;}
+    while rate<0.5 {tempo.push_str(",atempo=0.5");rate/=0.5;}
+    tempo.push_str(&format!(",atempo={rate:.9}"));
+    let gain=if track_muted || clip.audio.muted {0.0}else{f64::from(clip.audio.gain_milli)/1000.0};
+    let mut filter=format!("atrim=start={start:.9}:duration={span:.9},asetpts=PTS-STARTPTS{tempo},asetpts=N/SR/TB,volume={gain:.6}");
+    let fade_in=clip.audio.fade_in_ticks as f64/clock;let fade_out=clip.audio.fade_out_ticks as f64/clock;
+    if fade_in>0.0 {filter.push_str(&format!(",afade=t=in:st=0:d={fade_in:.9}"));}
+    if fade_out>0.0 {filter.push_str(&format!(",afade=t=out:st={:.9}:d={fade_out:.9}",(duration-fade_out).max(0.0)));}
+    filter.push_str(&format!(",aresample=48000,apad,atrim=end_sample={}",(duration*48000.0).round() as u64));
+    decode_creator_audio_filtered(source,destination,cancel,Some(&filter))
+}
+
 /// Fit spoken audio into a caption window without changing pitch or silently
 /// dropping words. Use only the necessary pitch-preserving tempo increase,
 /// capped at 20%; shorter speech keeps its natural speed with silence padding.
@@ -160,6 +178,32 @@ fn decode_creator_audio_filtered(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selected_voice_export_applies_trim_tempo_gain_fades_and_mute() {
+        let dir=std::env::temp_dir().join(format!("kelios-voice-export-test-{}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&dir).unwrap();
+        let source=dir.join("source.wav");
+        assert!(ffmpeg_command().args(["-v","error","-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=3","-c:a","pcm_s16le"]).arg(&source).status().unwrap().success());
+        let original=std::fs::read(&source).unwrap();
+        let mut project=kelios_project::ProjectManifest::new("voice-export",3.0,30);
+        project.assets.push(kelios_project::ProjectAsset{id:"voice".into(),kind:kelios_project::AssetKind::Audio,display_name:None,is_element:false,generated:true,relative_path:"voice.wav".into(),duration_ticks:3_000_000,waveform:None});
+        project.apply_edit(kelios_project::EditOperation::AddAssetToTimeline{asset_id:"voice".into(),timeline_start_ticks:0,as_element:false}).unwrap();
+        let mut clip=project.tracks.iter().flat_map(|track|&track.clips).next().unwrap().clone();
+        clip.timeline_start_ticks=9_000_000;clip.source_start_ticks=1_000_000;clip.source_duration_ticks=Some(1_000_000);clip.duration_ticks=500_000;clip.speed_milli=2000;
+        clip.audio.gain_milli=500;clip.audio.fade_in_ticks=100_000;clip.audio.fade_out_ticks=100_000;
+        let output=dir.join("export.wav");export_voice_clip(&source,&output,&clip,1_000_000,false,&AtomicBool::new(false)).unwrap();
+        let bytes=std::fs::read(&output).unwrap();assert_eq!(&bytes[..4],b"RIFF");
+        let samples=bytes[44..].chunks_exact(2).map(|s|i16::from_le_bytes([s[0],s[1]]) as f64).collect::<Vec<_>>();
+        assert!((samples.len() as i64-24000).abs()<=1);
+        let rms=|values:&[f64]|(values.iter().map(|v|v*v).sum::<f64>()/values.len() as f64).sqrt();
+        let middle=rms(&samples[9600..14400]);assert!((1000.0..1600.0).contains(&middle));
+        assert!(rms(&samples[..480])<middle*0.2);assert!(rms(&samples[samples.len()-480..])<middle*0.2);
+        let muted=dir.join("muted.wav");export_voice_clip(&source,&muted,&clip,1_000_000,true,&AtomicBool::new(false)).unwrap();
+        assert!(std::fs::read(&muted).unwrap()[44..].iter().all(|b|*b==0));
+        let canceled=dir.join("canceled.wav");assert!(export_voice_clip(&source,&canceled,&clip,1_000_000,false,&AtomicBool::new(true)).is_err());assert!(!canceled.exists());
+        let saved=std::fs::read(&output).unwrap();assert!(export_voice_clip(&source,&output,&clip,1_000_000,false,&AtomicBool::new(false)).is_err());assert_eq!(std::fs::read(&output).unwrap(),saved);
+        assert_eq!(std::fs::read(&source).unwrap(),original);std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn gentle_fitting_uses_exact_fractional_rates_and_never_exceeds_twenty_percent() {

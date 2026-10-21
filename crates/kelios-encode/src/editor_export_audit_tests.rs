@@ -12,6 +12,21 @@ use std::{
 struct Fixture(PathBuf);
 
 #[test]
+fn extended_main_image_is_held_until_its_new_end_in_export() {
+    let root=Fixture::new();let video=root.video("before.mp4","blue","160x90",1.0,true);let photo=root.image("still.png","160x90");
+    let original=std::fs::read(&photo).unwrap();let mut project=ProjectManifest::new("extended-still",1.0,10);
+    project.add_recording_track(TrackKind::Screen,"before.mp4");project.add_recording_track(TrackKind::SystemAudio,"before.mp4");
+    project.assets.push(ProjectAsset{id:"photo".into(),kind:AssetKind::Image,display_name:None,is_element:false,generated:false,relative_path:"still.png".into(),duration_ticks:1_000_000,waveform:None});
+    project.apply_edit(EditOperation::AppendAssetToVideoTrack{asset_id:"photo".into()}).unwrap();
+    let id=project.tracks.iter().flat_map(|track|&track.clips).find(|clip|clip.asset_id=="photo").unwrap().id.clone();
+    project.apply_edit(EditOperation::TrimEnd{clip_id:id,delta_ticks:-2_000_000}).unwrap();
+    let exported=root.export(project,vec![("asset-screen".into(),video.clone()),("asset-system_audio".into(),video),("photo".into(),photo.clone())],"extended.mp4");
+    let probe=probe_media(&exported).unwrap();assert!((probe.duration_s-4.0).abs()<0.12);assert!(probe.has_audio);
+    let pixels=frame(&exported,3.5);let center=pixel(&pixels,160,80,45);assert!(center[0]>220 && center[2]<30);
+    assert_eq!(std::fs::read(photo).unwrap(),original);
+}
+
+#[test]
 fn ambient_canvas_exports_follow_cuts_filters_and_audio_without_changing_foreground() {
     let root=Fixture::new();
     let red=root.video("ambient-red.mp4","red","160x90",1.0,true);

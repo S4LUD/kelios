@@ -54,22 +54,8 @@ async fn begin_editor_captions(
         Ok(c) => c,
         Err(e) => return OpResult::err(e),
     };
-    let speech_root = match app.path().resource_dir() {
-        Ok(root) => {
-            let packaged = root.join("resources/speech");
-            #[cfg(debug_assertions)]
-            if !packaged.join("bundle.json").is_file() {
-                // Plain cargo development builds do not materialize Tauri
-                // resources. Only the fixed repository pack is a fallback.
-                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/speech")
-            } else {
-                packaged
-            }
-            #[cfg(not(debug_assertions))]
-            {
-                packaged
-            }
-        }
+    let speech_root = match local_speech::packs::root(&app,"captions") {
+        Ok(root) => root,
         Err(_) => return OpResult::err("The application speech resources are unavailable."),
     };
     let id = uuid::Uuid::new_v4().to_string();

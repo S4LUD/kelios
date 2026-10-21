@@ -200,7 +200,10 @@ button.timeline-add-button:hover .timeline-add-icon { background: rgba(255, 255,
 .timeline-clip:hover { filter: brightness(1.12); transform: none; }
 .timeline-caption-clip { cursor: grab; }
 .timeline-caption-clip.invalid { border-color:#df6579; opacity:.7; }
-.timeline-caption-label { padding: 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.timeline-caption-duration { position:absolute; z-index:2; top:3px; left:10px; max-width:calc(100% - 20px); box-sizing:border-box; padding:1px 5px; overflow:hidden; border-radius:4px; background:rgba(15,17,24,.9); color:#fff; font-size:10px; font-weight:600; line-height:15px; font-variant-numeric:tabular-nums; white-space:nowrap; text-overflow:ellipsis; pointer-events:none; }
+.timeline-caption-label { padding: 20px 10px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.editor-timeline.compact .timeline-caption-duration { top:2px; padding:0 4px; font-size:9px; line-height:12px; }
+.editor-timeline.compact .timeline-caption-label { padding-top:12px; font-size:10px; line-height:12px; }
 /* Paint selection above thumbnails/waveforms, below trim handles. The fixed
    border box and pointer hit regions never grow when selection changes. */
 .timeline-clip.selected::after { content:""; position:absolute; z-index:3; inset:0 var(--clip-selection-end) 0 var(--clip-selection-start); box-sizing:border-box; border:2px solid #fff; border-radius:inherit; pointer-events:none; }

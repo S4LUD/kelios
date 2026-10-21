@@ -67,6 +67,17 @@ function scan() {
 }
 function schedule() {if (!frame) frame = requestAnimationFrame(scan);}
 function outside(event) {
+  // Track action menus are transient, unlike the settings dialogs they open.
+  // Capture phase also sees taps on clips that stop pointer propagation.
+  // Reuse the close action so Rust owns state and the exit animation; do not
+  // consume the event (the outside control must still receive the same tap).
+  for (const menu of document.querySelectorAll('#editor-element-context-menu, #editor-video-clip-menu')) {
+    if (menu.getAttribute('data-bubble-closing') === 'true') continue;
+    const path = event.composedPath?.() ?? [];
+    if (!menu.contains(event.target) && !path.includes(menu)) {
+      menu.querySelector('.editor-context-close:not(:disabled)')?.click();
+    }
+  }
   for (const [menu, entry] of entries) {
     if (!menu.isConnected) continue;
     const rect=menu.getBoundingClientRect();

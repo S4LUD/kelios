@@ -14,10 +14,15 @@ const checks = [
   'test-drawing-preview-timing.mjs',
   'test-lockfile-audit.mjs',
   'test-build-workflows.mjs',
+  'test-installer-names.mjs',
   'test-single-instance.mjs',
   'test-floating-toolbar-bounds.mjs',
   'test-local-captions.mjs',
   'test-caption-drag-handoff.mjs',
+  'test-caption-placement.mjs',
+  'test-image-duration-voice-export.mjs',
+  'test-settings-version.mjs',
+  'test-editor-toast-layer.mjs',
   'test-audio-scheduling.mjs',
   'test-recorded-audio.mjs',
   'test-timeline-selection.mjs',
@@ -27,6 +32,9 @@ const checks = [
   'test-canvas-framing.mjs',
   'test-canvas-follow.mjs',
   'test-voiceover-options.mjs',
+  'test-voxcpm.mjs',
+  'test-voice-pack-install.mjs',
+  'test-offline-packs.mjs',
   'test-slider-feedback.mjs',
   'test-background-timeline.mjs',
   'test-recording-import.mjs',
@@ -43,6 +51,7 @@ const checks = [
   'test-project-opening.mjs',
   'test-project-name.mjs',
   'test-dropdown-placement.mjs',
+  'test-track-menu-dismiss.mjs',
   'test-filter-samples.mjs',
   'test-editor-css-loading.mjs',
   'test-overlay-css-loading.mjs',
@@ -57,7 +66,7 @@ const git = args => {
 // media, environment files or credential storage. Only repo code/config paths.
 const sourcePaths = git(['ls-files','--cached','--others','--exclude-standard','-z']);
 const implementation = sourcePaths === null ? null : [...new Set(sourcePaths.split('\0'))]
-  .filter(path => /^(?:Cargo\.(?:toml|lock)|src-tauri\/tauri\.conf\.json|(?:src|src-tauri|crates|assets|scripts)\/.*\.(?:rs|js|mjs|css|html|toml))$/.test(path))
+  .filter(path => /^(?:Cargo\.(?:toml|lock)|src-tauri\/tauri\.conf\.json|(?:src|src-tauri|crates|assets|scripts)\/.*\.(?:rs|js|mjs|css|html|toml|json|py|ps1|nsi|nsh))$/.test(path))
   .sort().map(path => [path,createHash('sha256').update(readFileSync(new URL(path,new URL('../',import.meta.url)))).digest('hex')]);
 const results = checks.map(name => {
   const path = fileURLToPath(new URL(name, import.meta.url));

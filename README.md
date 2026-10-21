@@ -194,6 +194,29 @@ Create the optimized application and platform installer with:
 cargo tauri build
 ```
 
+For Windows x64, use this wrapper to build both installer formats and stage
+release-friendly filenames automatically:
+
+```powershell
+pwsh -File scripts/build-windows.ps1
+```
+
+With the current `0.1.1` app version, the release copies are:
+
+```text
+target/release/installers/Kelios-Setup-0.1.1-x64.exe
+target/release/installers/Kelios-0.1.1-x64.msi
+```
+
+Names follow the version in `src-tauri/tauri.conf.json`; no app identity or MSI
+upgrade settings are changed. The original Tauri outputs remain intact. To
+stage an already built installer without rebuilding, run
+`pwsh -File scripts/package-windows-installers.ps1`; add `-Bundles nsis` for EXE
+only. `-Plan` previews names without writing files. Staging verifies embedded
+versions and hashes, and refuses to overwrite different existing release files.
+Use PowerShell 7 (`pwsh`). For a custom Cargo output layout, pass its bundle
+folder to the packaging command using `-BundleDirectory`.
+
 Release builds use link-time optimization and can take several minutes. Build
 artifacts are written beneath `target/release/` and platform installers beneath
 `target/release/bundle/`.
@@ -305,3 +328,11 @@ acceptance remains a user test. No app/dev session was launched for these checks
 - [Native preview architecture](docs/NATIVE_GPU_SOURCE_PREVIEWS.md)
 - [Native analysis-service contract](docs/AI_ANALYSIS_API_CONTRACT.md) — not exposed in chat
 - [FFmpeg distribution review](docs/FFMPEG_DISTRIBUTION_REVIEW.md) — deferred, not approved
+
+## Optional offline speech packs
+
+Voice engines and automatic-caption models use a one-time **Download and
+install** flow and then work offline. Heavy model packs are not included in
+the base installer. Existing packs are reused where available; downloaded
+packs persist in application data across updates. See
+[offline pack installation and verification](docs/OFFLINE_PACKS.md).

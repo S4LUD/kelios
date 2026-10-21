@@ -40,6 +40,15 @@ members = [
 [profile.dev]
 debug = 0
 
+# Hashing multi-gigabyte offline packs must not become minutes of unoptimized
+# SHA rounds in desktop development builds. Integrity checks remain enabled.
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.libbz2-rs-sys]
+opt-level = 3
+[profile.dev.package."miniz_oxide:0.9.1"]
+opt-level = 3
+
 # Real-time speech enhancement must not run an unoptimized neural/DSP loop in
 # dev/test. The pinned upstream graph optimizer reuses diagnostic node names;
 # its debug-only uniqueness check rejects the embedded model although release

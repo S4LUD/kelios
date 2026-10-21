@@ -3,6 +3,24 @@ mod editor_transaction_tests {
     use super::*;
 
     #[test]
+    fn image_duration_is_one_durable_undo_redo_step() {
+        let mut fixture=Fixture::new();
+        std::fs::write(fixture.store.assets.join("still.png"),b"immutable image data").unwrap();
+        fixture.original.assets.push(kelios_project::ProjectAsset{id:"photo".into(),kind:kelios_project::AssetKind::Image,display_name:None,is_element:false,generated:false,relative_path:"still.png".into(),duration_ticks:1_000_000,waveform:None});
+        fixture.original.apply_edit(EditOperation::AppendAssetToVideoTrack{asset_id:"photo".into()}).unwrap();
+        editor_atomic_write(&fixture.store.manifest,&serde_json::to_vec(&fixture.original).unwrap()).unwrap();
+        let id=fixture.original.tracks.iter().flat_map(|track|&track.clips).find(|clip|clip.asset_id=="photo").unwrap().id.clone();
+        let mut candidate=fixture.original.clone();candidate.apply_edit(EditOperation::TrimEnd{clip_id:id,delta_ticks:-3_000_000}).unwrap();
+        let base=fixture.store.fingerprint(&fixture.original,&AtomicBool::new(false),false).unwrap().0;
+        fixture.store.commit(&uuid::Uuid::new_v4().to_string(),&fixture.original,&candidate,&base,&editor_digest(b"image-duration"),serde_json::to_vec(&candidate).unwrap(),&[],&AtomicBool::new(false),|_|Ok(())).unwrap();
+        assert_eq!(fixture.read(),candidate);
+        let mut history=EditorHistory::default();history.push_undo(EditorHistoryEntry{project:fixture.original.clone(),label:"Changed image duration".into()});
+        let undone=history.restore_steps(candidate.clone(),true,1).unwrap();assert_eq!(undone,fixture.original);
+        assert_eq!(history.restore_steps(undone,false,1).unwrap(),candidate);
+        assert_eq!(std::fs::read(fixture.store.assets.join("still.png")).unwrap(),b"immutable image data");
+    }
+
+    #[test]
     fn inserted_transition_is_durable_and_one_history_transaction() {
         let fixture=Fixture::new();let id=uuid::Uuid::new_v4().to_string();
         let steps=vec![EditorBatchStep::Split {clip:"clip-screen".into(),timeline_ticks:5_000_000,right_alias:"right".into()},EditorBatchStep::Edit {operation:EditOperation::SetTransitions {scope:kelios_project::TransitionEditScope::AllCuts {track_id:"track-screen".into()},transition:Some(kelios_project::ClipTransition { speed_base_duration_ticks: None,kind:kelios_project::TransitionKind::Fade,duration_ticks:1_000_000,inserted:true})}}];

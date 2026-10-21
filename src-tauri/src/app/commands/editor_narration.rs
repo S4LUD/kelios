@@ -5,18 +5,22 @@ struct PreparedVoice {
     duration: u64,
     waveform: Option<kelios_project::AudioWaveform>,
 }
+#[derive(Serialize)]
 struct VoicePart {
     text: String,
+    caption_number: Option<usize>,
     start: u64,
     end: Option<u64>,
     limit: Option<u64>,
 }
 #[derive(Clone)]
 struct NarrationJob {
+    retry_key:String,
     id: String,
     revision: EditorRevision,
     output_path: String,
     caption_track: Option<String>,
+    caption_segment: Option<String>,
     preview: bool,
     completed: Arc<AtomicU64>,
     total: u64,
@@ -24,12 +28,21 @@ struct NarrationJob {
     temporary: Arc<tempfile::TempDir>,
     outcome: Arc<Mutex<Option<Result<Vec<PreparedVoice>, String>>>>,
 }
+impl NarrationJob {
+    fn can_retry(&self,key:&str)->bool {
+        self.retry_key==key && !self.cancel.load(Ordering::Acquire)
+            && self.outcome.lock().unwrap().as_ref().is_some_and(Result::is_err)
+    }
+}
 fn narration_job_slot() -> &'static Mutex<Option<NarrationJob>> {
     static JOB: std::sync::OnceLock<Mutex<Option<NarrationJob>>> = std::sync::OnceLock::new();
     JOB.get_or_init(|| Mutex::new(None))
 }
 #[derive(Serialize)]
 struct NarrationStatus {
+    section_completed:u64,
+    section_total:u64,
+    phase:String,
     completed: u64,
     total: u64,
     state: String,
@@ -40,9 +53,11 @@ async fn begin_editor_narration(
     text: String,
     start_ticks: u64,
     caption_track_id: Option<String>,
+    caption_segment_id: Option<String>,
     expected_revision: EditorRevision,
     voice: Option<kelios_project::NarrationOptions>,
     preview: Option<bool>,
+    voxcpm2: Option<kelios_project::VoxCpmOptions>,
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
 ) -> OpResult<String> {
@@ -60,7 +75,16 @@ async fn begin_editor_narration(
         return OpResult::err(error);
     }
     let preview = preview.unwrap_or(false);
+    if preview && voxcpm2.is_some() {return OpResult::err("VoxCPM2 uses generated narration, not the Kokoro sample preview.");}
+    if let Some(options)=voxcpm2.as_ref() {if let Err(e)=options.validate(){return OpResult::err(e);}}
+    let reference=if let Some(id)=voxcpm2.as_ref().and_then(|o|o.reference_id.as_deref()) {
+        match editor_narration_voxcpm::reference(id){Ok(r)=>Some(r),Err(e)=>return OpResult::err(e)}
+    }else{None};
     let caption_track_id = if preview { None } else { caption_track_id };
+    let caption_segment_id = if preview { None } else { caption_segment_id };
+    if caption_segment_id.is_some() && caption_track_id.is_none() {
+        return OpResult::err("Choose the caption track for this caption.");
+    }
     let text = if preview {
         "Hello! I'm your narrator. This is how your voiceover will sound.".to_owned()
     } else {
@@ -91,10 +115,14 @@ async fn begin_editor_narration(
         if transcript.segments.is_empty() || transcript.segments.len() > 5000 {
             return OpResult::err("Choose a shorter set of captions.");
         }
+        if caption_segment_id.as_ref().is_some_and(|id| !transcript.segments.iter().any(|segment| &segment.id==id)) {
+            return OpResult::err("The selected caption no longer exists. Select it again.");
+        }
         let mut parts = Vec::new();
         let mut letters = 0usize;
         let mut duration = 0u64;
         for (index, segment) in transcript.segments.iter().enumerate() {
+            if caption_segment_id.as_ref().is_some_and(|id| &segment.id!=id) {continue;}
             let text = segment.text();
             let count = text.chars().count();
             letters = letters.saturating_add(count);
@@ -110,6 +138,7 @@ async fn begin_editor_narration(
             }
             parts.push(VoicePart {
                 text,
+                caption_number: Some(index + 1),
                 start: segment.start_ticks,
                 end: Some(segment.end_ticks),
                 limit: match current.project.caption_voice_span_limit(id, index) {
@@ -122,22 +151,24 @@ async fn begin_editor_narration(
     } else {
         vec![VoicePart {
             text,
+            caption_number: None,
             start: start_ticks,
             end: None,
             limit: None,
         }]
     };
-    let root = match app.path().resource_dir() {
-        Ok(root) => root.join("resources/voice"),
+    let root = match local_speech::packs::root(&app,"kokoro") {
+        Ok(root) => root,
         Err(_) => return OpResult::err("Voice creation is unavailable."),
     };
-    #[cfg(debug_assertions)]
-    let root = if root.join("bundle.json").is_file() {
-        root
-    } else {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/voice")
+    let vox_root=if voxcpm2.is_some(){match local_speech::voxcpm::root(&app){Ok(root)=>Some(root),Err(e)=>return OpResult::err(e)}}else{None};
+    let retry_key={
+        use sha2::{Digest,Sha256};
+        format!("{:x}",Sha256::digest(serde_json::json!({"parts":parts,"voice":voice,"voxcpm2":voxcpm2,
+            "revision":expected_revision,"project":current.output_path,"preview":preview,
+            "captionTrack":caption_track_id,"captionSegment":caption_segment_id}).to_string().as_bytes()))
     };
-    let temporary = match tempfile::Builder::new()
+    let mut temporary = match tempfile::Builder::new()
         .prefix("kelios-narration-")
         .tempdir()
     {
@@ -155,11 +186,20 @@ async fn begin_editor_narration(
     {
         return OpResult::err("Voice creation is already running.");
     }
+    // Reuse only this exact failed request, in this project revision. A changed
+    // script, voice, timing or consent/reference ID never reuses old sections.
+    if voxcpm2.is_some() {
+        if let Some(old)=slot.as_ref().filter(|old|old.can_retry(&retry_key)) {
+            temporary=old.temporary.clone();
+        }
+    }
     *slot = Some(NarrationJob {
+        retry_key,
         id: id.clone(),
         revision: expected_revision,
         output_path: current.output_path,
         caption_track: caption_track_id,
+        caption_segment: caption_segment_id,
         preview,
         completed: completed.clone(),
         total: parts.len() as u64,
@@ -170,7 +210,14 @@ async fn begin_editor_narration(
     drop(slot);
     tauri::async_runtime::spawn_blocking(move || {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let synth = local_speech::VoiceSynth::open_cancellable(root, &cancel)?;
+            let synth = if voxcpm2.is_none(){Some(local_speech::VoiceSynth::open_cancellable(root, &cancel)?)}else{None};
+            if let Some(options)=voxcpm2.as_ref() {
+                let utterances=parts.iter().enumerate().map(|(index,part)|local_speech::voxcpm::Utterance {
+                    text:part.text.clone(),filename:if part.end.is_some(){format!("natural-{index}.wav")}else{format!("voice-{index}.wav")},
+                }).collect();
+                let reference_path=reference.as_ref().map(|r|r.temporary.path().join("reference.wav"));
+                local_speech::voxcpm::generate(vox_root.as_ref().ok_or("VoxCPM2 pack is unavailable.")?,temporary.path(),utterances,options,reference_path.as_deref(),&cancel)?;
+            }
             let mut voices = Vec::new();
             for (index, part) in parts.into_iter().enumerate() {
                 if cancel.load(Ordering::Acquire) {
@@ -179,7 +226,7 @@ async fn begin_editor_narration(
                 let filename = format!("voice-{index}.wav");
                 let output = temporary.path().join(&filename);
                 let natural = temporary.path().join(format!("natural-{index}.wav"));
-                synth
+                if let Some(synth)=synth.as_ref() {synth
                     .generate_with_options(
                         &part.text,
                         if part.end.is_some() {
@@ -192,11 +239,11 @@ async fn begin_editor_narration(
                     )
                     .map_err(|e| {
                         if part.end.is_some() {
-                            format!("Caption {}: {e}", index + 1)
+                            format!("Caption {}: {e}", part.caption_number.unwrap_or(index + 1))
                         } else {
                             e
                         }
-                    })?;
+                    })?;}
                 let duration = if let Some(end) = part.end {
                     let ticks = f64::from(current.project.timebase.ticks_per_second);
                     let limit = part.limit.ok_or("Caption timing is unavailable.")?;
@@ -210,7 +257,7 @@ async fn begin_editor_narration(
                         duration as f64 / ticks,
                         &cancel,
                     )
-                    .map_err(|e| format!("Caption {}: {e}", index + 1))?;
+                    .map_err(|e| format!("Caption {}: {e}", part.caption_number.unwrap_or(index + 1)))?;
                     duration
                 } else {
                     let probe = kelios_encode::probe_media(&output)
@@ -258,8 +305,12 @@ fn get_editor_narration_status(
         Some(Ok(_)) => ("ready", None),
         Some(Err(e)) => ("failed", Some(e.clone())),
     };
+    let (section_completed,section_total,phase)=local_speech::voxcpm::section_status(job.temporary.path()).unwrap_or((0,0,String::new()));
     OpResult::ok(NarrationStatus {
-        completed: job.completed.load(Ordering::Acquire),
+        section_completed,section_total,phase,
+        completed: job.completed.load(Ordering::Acquire).max(
+            std::fs::read_to_string(job.temporary.path().join("voxcpm-progress.txt")).ok()
+                .and_then(|value|value.parse::<u64>().ok()).unwrap_or(0).min(job.total)),
         total: job.total,
         state: state.into(),
         error,
@@ -368,6 +419,17 @@ async fn apply_editor_narration(
 #[cfg(test)]
 mod narration_preview_tests {
     use super::*;
+    #[test]
+    fn cached_retry_requires_identical_failed_uncanceled_request() {
+        let sample=job(false);
+        assert!(!sample.can_retry("preview-fixture"));
+        *sample.outcome.lock().unwrap()=Some(Err("interrupted worker".into()));
+        assert!(sample.can_retry("preview-fixture"));
+        assert!(!sample.can_retry("changed-script-or-project-or-reference"));
+        sample.cancel.store(true,Ordering::Release);assert!(!sample.can_retry("preview-fixture"));
+        sample.cancel.store(false,Ordering::Release);*sample.outcome.lock().unwrap()=None;
+        assert!(!sample.can_retry("preview-fixture"));
+    }
     fn job(preview: bool) -> NarrationJob {
         let temporary = Arc::new(tempfile::tempdir().unwrap());
         let mut wave = vec![0u8; 44];
@@ -375,10 +437,12 @@ mod narration_preview_tests {
         wave[8..12].copy_from_slice(b"WAVE");
         std::fs::write(temporary.path().join("voice-0.wav"), wave).unwrap();
         NarrationJob {
+            retry_key:"preview-fixture".into(),
             id: "preview".into(),
             revision: EditorRevision::fresh(),
             output_path: "local-project".into(),
             caption_track: None,
+            caption_segment: None,
             preview,
             completed: Arc::new(AtomicU64::new(1)),
             total: 1,

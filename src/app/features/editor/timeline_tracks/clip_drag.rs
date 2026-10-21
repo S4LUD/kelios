@@ -71,12 +71,16 @@ pub(super) fn move_clip_pointer(
         return;
     };
     let time_map=TimelineTimeMap::new(pointer_project);
+    let image_resize=pointer_project.tracks.iter().filter(|track|matches!(track.kind,TrackKind::Screen|TrackKind::Media)).flat_map(|track|&track.clips).find(|clip|clip.id==drag.clip_id)
+        .is_some_and(|clip|pointer_project.assets.iter().any(|asset|asset.id==clip.asset_id && asset.kind==AssetKind::Image));
     let anchor=if matches!(drag.kind,TimelineClipDragKind::TrimEnd) {drag.original_start_ticks.saturating_add(drag.original_duration_ticks)}else{drag.original_start_ticks};
     let delta_ticks = time_map.drag_delta(anchor,event.data().client_coordinates().x-drag.pointer_start_x,ruler_width);
     let snap_ticks = |raw_ticks: f64| {
         let snapped_seconds = snap_timeline_seconds(
             raw_ticks / f64::from(ticks_per_second.max(1)),
-            if drag.audio && matches!(drag.kind, TimelineClipDragKind::TrimEnd) {
+            if image_resize && matches!(drag.kind,TimelineClipDragKind::TrimEnd) {
+                (raw_ticks/f64::from(ticks_per_second.max(1))).max(duration_seconds)
+            } else if drag.audio && matches!(drag.kind, TimelineClipDragKind::TrimEnd) {
                 audio_max_end as f64 / f64::from(ticks_per_second.max(1))
             } else {
                 duration_seconds
@@ -137,7 +141,7 @@ pub(super) fn move_clip_pointer(
                 .original_start_ticks
                 .saturating_add(drag.original_duration_ticks);
             let maximum = original_end.saturating_sub(minimum_ticks);
-            let minimum = if drag.audio { audio_min_start } else { 0 };
+            let minimum = if drag.audio || image_resize { audio_min_start } else { 0 };
             let raw = (drag.original_start_ticks as f64 + delta_ticks)
                 .clamp(minimum.min(maximum) as f64, maximum as f64);
             drag.proposed_start_ticks = snap_ticks(raw).min(maximum);
@@ -146,7 +150,7 @@ pub(super) fn move_clip_pointer(
                 .max(minimum_ticks);
         }
         TimelineClipDragKind::TrimEnd => {
-            let maximum_end = if drag.audio { audio_max_end } else { duration };
+            let maximum_end = if drag.audio || image_resize { audio_max_end } else { duration };
             let minimum_end = drag
                 .original_start_ticks
                 .saturating_add(minimum_ticks)
@@ -222,7 +226,7 @@ pub(super) fn move_clip_pointer(
                 let max = original_end.saturating_sub(minimum_ticks);
                 (
                     (drag.original_start_ticks as f64) + delta_ticks,
-                    if drag.audio {
+                    if drag.audio || image_resize {
                         audio_min_start.min(max)
                     } else {
                         0
@@ -231,7 +235,7 @@ pub(super) fn move_clip_pointer(
                 )
             }
             TimelineClipDragKind::TrimEnd => {
-                let max = if drag.audio { audio_max_end } else { duration };
+                let max = if drag.audio || image_resize { audio_max_end } else { duration };
                 (
                     original_end as f64 + delta_ticks,
                     drag.original_start_ticks
@@ -265,7 +269,7 @@ pub(super) fn move_clip_pointer(
                             .is_ok()
                     };
                 }
-                if !drag.audio {
+                if (!drag.audio && !image_resize) || drag.ripple {
                     return true;
                 }
                 let (start, end) = if matches!(drag.kind, TimelineClipDragKind::TrimStart) {

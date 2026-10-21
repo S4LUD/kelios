@@ -3,7 +3,9 @@
 .settings-back-area { display: flex; min-width: 0; align-items: center; gap: 10px; }
 .settings-back-area h1 { color: #202844; font-size: 20px; letter-spacing: -.025em; line-height: 1; }
 .settings-save-area { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; }
-.settings-saved { color: #318467; font-size: 11px; }
+.settings-version { color: var(--text-soft); font-size: 11px; line-height: 1.5; user-select: text; }
+.settings-page > #settings-version-header { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; }
+#settings-version-header > .settings-save-area { min-height: 36px; margin-left: auto; align-self: center; align-items: center; justify-content: flex-end; }
 .settings-autosave-error { color: var(--danger); font-size: 11px; }
 .settings-page-content { display: flex; min-height: 0; padding: 4px 8px 16px 18px; overflow-y: auto; flex: 1; flex-direction: column; gap: 12px; scrollbar-color: rgba(68,78,111,.34) transparent; }
 .settings-menu { display: flex; flex-direction: column; gap: 8px; }

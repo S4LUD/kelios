@@ -30,6 +30,10 @@ struct CaptionDrag {
 fn caption_time(value: u64, ticks: f64) -> String {
     fmt_timeline_time(value as f64 / ticks, true)
 }
+fn caption_duration_label(value: u64, ticks: f64) -> String {
+    let seconds=format!("{:.2}",value as f64 / ticks.max(1.0));
+    format!("{}s",seconds.trim_end_matches('0').trim_end_matches('.'))
+}
 fn parse_caption_time(value: &str, ticks: f64) -> Option<u64> {
     let parts = value.trim().split(':').collect::<Vec<_>>();
     if parts.is_empty() || parts.len() > 3 {
@@ -147,6 +151,7 @@ pub(super) fn CaptionTimeline(
                             let occupied=std::rc::Rc::new(transcript.segments.iter().filter(|s|s.id!=segment.id).map(|s|(s.start_ticks,s.end_ticks)).collect::<Vec<_>>());
                             let preview=dragging.read().as_ref().filter(|d|d.id==segment.id && d.active).map(|d|(d.next_start,d.next_end)).unwrap_or((start,end));
                             let preview=timeline_selection::preview(&id).map(|(start,len)|(start,start+len)).unwrap_or(preview);
+                            let duration_label=caption_duration_label(time_map.span(preview.0,preview.1.saturating_sub(preview.0)).1,ticks);
                             let selected=selected_clip==id || timeline_selection::selected(&id);
                             let drag_map=time_map.clone();
                             let choose=move |edit:bool,position:Option<(f64,f64)>| {
@@ -170,7 +175,7 @@ pub(super) fn CaptionTimeline(
                                     style:{let (start,len)=time_map.span(preview.0,preview.1-preview.0);format!("left:{:.8}%;width:{:.8}%;",start as f64*100.0/time_map.display_duration() as f64,len as f64*100.0/time_map.display_duration() as f64)},
                                     min_width: if time_map.span(preview.0,preview.1-preview.0).1==0 {"2px"}else{"0"},
                                     title:format!("{} · {:.2}–{:.2}s · Double-click to edit",segment.text(),start as f64/ticks,end as f64/ticks),
-                                    aria_label:format!("Caption: {}",segment.text()),aria_pressed:selected,disabled:busy(),
+                                    aria_label:format!("Caption: {} · Duration {}",segment.text(),duration_label),aria_pressed:selected,disabled:busy(),
                                     onclick:move |event| {
                                         if event.modifiers().ctrl() {timeline_selection::consume_click();event.stop_propagation();return;}
                                         if timeline_selection::consume_click() {event.stop_propagation();return;}
@@ -238,6 +243,7 @@ pub(super) fn CaptionTimeline(
                                     onkeydown:move |event| {
                                         if event.key()==Key::Enter {event.prevent_default();event.stop_propagation();choose_keyboard(true,None);}
                                     },
+                                    span {class:"timeline-caption-duration",aria_hidden:"true","{duration_label}"}
                                     span {class:"timeline-caption-label","{segment.text()}"}
                                     if selected {
                                         span {class:"timeline-clip-resize-handle start",title:"Adjust caption start",onpointerdown:move |event|arm_start(event,1)}
@@ -319,6 +325,12 @@ pub(super) fn CaptionControls(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn caption_durations_are_readable_and_keep_fractional_seconds() {
+        for (ticks,label) in [(0,"0s"),(12_000_000,"12s"),(13_000_000,"13s"),(12_340_000,"12.34s"),(100_000,"0.1s")] {
+            assert_eq!(caption_duration_label(ticks,1_000_000.0),label);
+        }
+    }
     #[test]
     fn caption_times_accept_simple_seconds_and_timecodes() {
         assert_eq!(parse_caption_time("5.76", 1_000_000.0), Some(5_760_000));

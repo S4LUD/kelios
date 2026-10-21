@@ -1,5 +1,14 @@
 use super::*;
 use automatic_captions::caption_call;
+#[path="voxcpm_controls.rs"]
+mod voxcpm_controls;
+#[path="offline_pack_controls.rs"]
+pub(super) mod offline_pack_controls;
+
+#[component]
+pub(super) fn VoicePackInstallationNotice()->Element {
+    rsx!{voxcpm_controls::InstallNotice {}}
+}
 
 #[derive(Clone,Copy)]
 pub(super) struct NarrationLaunch {pub request:Signal<Option<Option<String>>>}
@@ -25,6 +34,32 @@ pub(super) fn NarrationTrigger() -> Element {
 pub(super) struct NarrationFeedback {
     pub notice:Signal<String>,
     pub reveal:Signal<Option<(String,Vec<String>)>>,
+}
+
+pub(super) fn can_export_voice(project:&ProjectManifest,id:&str)->bool {
+    project.tracks.iter().flat_map(|track|&track.clips).find(|clip|clip.id==id)
+        .is_some_and(|clip|project.assets.iter().any(|asset|asset.id==clip.asset_id && asset.generated && asset.kind==kelios_project::AssetKind::Audio))
+}
+
+#[derive(Deserialize)]
+struct VoiceExportResult {canceled:bool,destination:Option<String>}
+pub(super) fn export_voice_clip(id:String,session:Signal<Option<EditorSessionInfo>>,mut error:Signal<String>) {
+    if editor_commands::editor_edits_pending(){error.set("Wait for the current edit to save before exporting.".into());return;}
+    if !pro_ui().access().ai_editing {request_pro("Voiceover export requires Pro.");return;}
+    let Some(owner)=session.peek().as_ref().cloned() else{return;};
+    if !can_export_voice(&owner.project,&id){return;}
+    let Some(revision)=owner.edit_revision.clone() else{return;};
+    let Some(mut feedback)=try_consume_context::<NarrationFeedback>() else{return;};
+    feedback.notice.set("Preparing voiceover export…".into());
+    spawn(async move {
+        let result=caption_call::<VoiceExportResult>("export_editor_voice_clip",serde_json::json!({"clipId":id,"expectedRevision":revision})).await;
+        if !session.peek().as_ref().is_some_and(|current|current.output_path==owner.output_path && current.native_session_id()==owner.native_session_id()){return;}
+        if feedback.notice.peek().as_str()=="Preparing voiceover export…"{feedback.notice.set(String::new());}
+        match result {
+            Ok(result) if !result.canceled=>feedback.notice.set(format!("Voiceover exported: {}",result.destination.unwrap_or_default())),
+            Ok(_)=>{},Err(message)=>error.set(message),
+        }
+    });
 }
 
 fn added_voice_clips(before:&ProjectManifest,after:&ProjectManifest)->Vec<String> {
@@ -53,9 +88,29 @@ fn voice_preview_source(id:&str)->Option<String> {
     VOICE_PREVIEWS.iter().find(|(voice,_)|*voice==id).map(|(_,asset)|asset.to_string())
 }
 
+fn voiceover_elapsed(seconds:u64)->String {
+    format!("{}:{:02}",seconds/60,seconds%60)
+}
+
 #[cfg(test)]
 mod preview_tests {
     use super::*;
+    #[test]
+    fn voice_export_only_targets_generated_audio_clips() {
+        let mut project=ProjectManifest::new("export",5.0,30);
+        for (id,generated) in [("voice",true),("music",false)] {
+            project.assets.push(kelios_project::ProjectAsset{id:id.into(),kind:kelios_project::AssetKind::Audio,display_name:None,is_element:false,generated,relative_path:format!("{id}.wav"),duration_ticks:1_000_000,waveform:None});
+            project.apply_edit(EditOperation::AddAssetToTimeline{asset_id:id.into(),timeline_start_ticks:0,as_element:false}).unwrap();
+        }
+        for clip in project.tracks.iter().flat_map(|track|&track.clips) {assert_eq!(can_export_voice(&project,&clip.id),clip.asset_id=="voice");}
+        assert!(!can_export_voice(&project,"deleted"));
+    }
+    #[test]
+    fn generation_elapsed_does_not_wrap_at_an_hour() {
+        for (seconds,label) in [(0,"0:00"),(9,"0:09"),(61,"1:01"),(3601,"60:01")] {
+            assert_eq!(voiceover_elapsed(seconds),label);
+        }
+    }
     #[test]
     fn every_selectable_voice_has_a_bundled_preview() {
         for voice in kelios_project::NARRATION_VOICES {assert!(voice_preview_source(voice.id).is_some());}
@@ -98,6 +153,12 @@ mod preview_tests {
 
 #[derive(Deserialize)]
 struct NarrationStatus {
+    #[serde(default)]
+    section_completed:u64,
+    #[serde(default)]
+    section_total:u64,
+    #[serde(default)]
+    phase:String,
     state: String,
     error: Option<String>,
     #[serde(default)]
@@ -117,6 +178,10 @@ pub(super) fn NarrationCreator(
     let mut open = use_signal(|| false);
     let mut text = use_signal(String::new);
     let mut caption_track = use_signal(|| None::<String>);
+    let mut caption_segment = use_signal(|| None::<String>);
+    let engine=use_signal(||"kokoro".to_owned());
+    let vox=voxcpm_controls::use_vox_state(open,engine);
+    let mut kokoro_ready=use_signal(||false);
     let voice_id=use_signal(||kelios_project::NarrationOptions::default().voice_id);
     let mut preview_switching=use_signal(||false);
     let mut preview_epoch=use_signal(||0u64);
@@ -137,9 +202,25 @@ pub(super) fn NarrationCreator(
     });
     let mut completed = use_signal(|| 0u64);
     let mut total = use_signal(|| 0u64);
+    let mut section_completed=use_signal(||0u64);
+    let mut section_total=use_signal(||0u64);
+    let mut generation_phase=use_signal(String::new);
     let mut request = use_signal(String::new);
     let mut busy = use_signal(|| false);
     let mut applying = use_signal(|| false);
+    let mut generation_started = use_signal(|| 0.0f64);
+    let mut generation_elapsed = use_signal(|| 0u64);
+    // A UI-only clock: never restarts or changes the inference/status-polling job.
+    // Peek avoids subscribing this long-lived future to its own signal writes.
+    use_future(move || async move {
+        loop {
+            sleep_ms(1000).await;
+            if *busy.peek() || *applying.peek() {
+                let seconds=((js_sys::Date::now()-*generation_started.peek()).max(0.0)/1000.0) as u64;
+                if *generation_elapsed.peek()!=seconds {generation_elapsed.set(seconds);}
+            }
+        }
+    });
     let mut error = use_signal(String::new);
     let mut epoch = use_signal(|| 0u64);
     let mut owner = use_signal(|| None::<EditorRevisionInfo>);
@@ -152,6 +233,7 @@ pub(super) fn NarrationCreator(
         let track=session.peek().as_ref().and_then(|active|voiceover_caption_track(&active.project,segment.as_deref()));
         if segment.is_some() && track.is_none() {return;}
         caption_track.set(track);
+        caption_segment.set(segment.and_then(|id|id.strip_prefix("caption-segment:").map(str::to_owned)));
         error.set(String::new());
         open.set(true);
     });
@@ -224,6 +306,13 @@ pub(super) fn NarrationCreator(
                     if let Ok(next) = &next {
                         completed.set(next.completed);
                         total.set(next.total);
+                        // A temporarily unreadable native progress file is not
+                        // a phase reset. Keep the last known section snapshot.
+                        if next.section_total>0 || *section_total.peek()==0 {
+                            if *section_completed.peek()!=next.section_completed {section_completed.set(next.section_completed);}
+                            if *section_total.peek()!=next.section_total {section_total.set(next.section_total);}
+                            if *generation_phase.peek()!=next.phase {generation_phase.set(next.phase.clone());}
+                        }
                     }
                     match next {
                         Ok(next) if next.state == "ready" => {
@@ -298,7 +387,11 @@ pub(super) fn NarrationCreator(
                 .iter()
                 .find(|track| caption_track().as_deref() == Some(track.id.as_str()))
         })
-        .cloned();
+        .cloned()
+        .map(|mut track| {
+            if let Some(id)=caption_segment() {track.segments.retain(|segment|segment.id==id);}
+            track
+        });
     let has_captions = session.read().as_ref().is_some_and(|active| {
         active
             .project
@@ -309,7 +402,7 @@ pub(super) fn NarrationCreator(
     let ticks = session.read().as_ref().map_or(1.0, |active| {
         f64::from(active.project.timebase.ticks_per_second.max(1))
     });
-    let ready = if caption_track().is_some() {
+    let ready = (if engine()=="voxcpm2"{vox.ready()}else{kokoro_ready()}) && if caption_track().is_some() {
         transcript
             .as_ref()
             .is_some_and(|track| !track.segments.is_empty())
@@ -324,8 +417,18 @@ pub(super) fn NarrationCreator(
             div {class:"app-dialog-body editor-tools-body voiceover-body",
                 div {class:"voiceover-intro",
                     span {class:"voiceover-icon",aria_hidden:"true",AudioLines {size:23,stroke_width:2}}
-                    div {h3 {"English narrator"} p {"Create a voiceover on your device."}}
+                    div {h3 {if engine()=="voxcpm2"{"Multilingual narrator"}else{"English narrator"}} p {"Create a voiceover on your device."}}
                 }
+                section {class:"voiceover-configuration",aria_label:"Voice configuration",
+                label {class:"voiceover-script-label","Voice engine",
+                    SettingsSelect {aria_label:"Voice engine",selected:engine,disabled:busy()||applying(),
+                        options:vec![("kokoro".into(),"Kokoro · English · lightweight".into()),("voxcpm2".into(),"VoxCPM2 · Multilingual".into())],
+                        on_change:move |_|{error.set(String::new());}}
+                }
+                if engine()=="voxcpm2" {
+                    voxcpm_controls::VoxControls {state:vox,disabled:busy()||applying(),error}
+                } else {
+                offline_pack_controls::OfflinePackControl {pack_id:"kokoro",enabled:open,on_ready:move |ready|kokoro_ready.set(ready)}
                 div {class:"voiceover-voice-controls",
                     label {"Voice",SettingsSelect {aria_label:"Narrator voice",selected:voice_id,disabled:busy()||applying(),
                         options:kelios_project::NARRATION_VOICES.iter().map(|voice|(voice.id.to_owned(),voice.name.to_owned())).collect::<Vec<_>>(),
@@ -342,11 +445,18 @@ pub(super) fn NarrationCreator(
                         on_play:move |_|{if playing() {toggle_editor_preview(playing,playhead_seconds);}}}
                     p {class:"voiceover-note","A short sample. Nothing is added to your project."}
                 }
+                }
+                }
+                section {class:"voiceover-content",aria_label:"Voiceover content",
+                if caption_track().is_some() && caption_segment().is_some() {
+                    p {class:"voiceover-note","Selected caption only. Adds a new audio clip; existing audio is kept."}
+                }
                 div {class:"segmented app-choice-switch voiceover-source-switch",role:"group",aria_label:"Voiceover source",
                 button {class:if caption_track().is_some(){"seg active"}else{"seg"},aria_pressed:caption_track().is_some(),disabled:busy()||applying()||!has_captions,
                     onclick:move |_|{
                         if let Some(active)=session.read().as_ref() {
-                            if let Some(transcript)=active.project.transcripts.iter().find(|t|!t.segments.is_empty()) {
+                            if let Some(transcript)=active.project.transcripts.iter().find(|t|!t.segments.is_empty()
+                                && caption_segment().as_ref().is_none_or(|id|t.segments.iter().any(|s|&s.id==id))) {
                                 caption_track.set(Some(transcript.id.clone()));
                                 error.set(String::new());
                             }
@@ -370,31 +480,67 @@ pub(super) fn NarrationCreator(
                     }
                     p {class:"voiceover-note","Starts at normal speed. If needed, speech speeds up only enough to fit—up to 20%. Voice clips match your captions’ start and end. Longer lines need more caption time or shorter text."}
                 } else {
-                    label {class:"voiceover-script-label","Your script",
+                    label {class:"voiceover-script-label voiceover-writing-area","Your script",
                         textarea {class:"app-text-field",aria_label:"Voiceover text",rows:"5",maxlength:"4000",value:"{text}",disabled:busy()||applying(),placeholder:"What would you like the narrator to say?",oninput:move |event|text.set(event.value())}}
                     div {class:"voiceover-script-meta",span {"Starts at {fmt_timeline_time(playhead_seconds(),true)}"} span {"{text().chars().count()} / 4,000"}}
                 }
-                if busy() {div {class:"voiceover-progress",role:"status",aria_live:"polite",
-                    p {if caption_track().is_some() && total()>0 {"Creating voice… {completed} / {total}"}else{"Preparing your voiceover…"}}
-                    if total()>0 {progress {max:"{total}",value:"{completed().min(total())}",aria_label:"Voiceover creation progress"}}
-                }}
-                if applying() {p {role:"status","Adding voiceover…"}}
                 if !error().is_empty() {p {role:"alert",class:"editor-caption-form-error","{error}"}}
+                }
             }
-            footer {
-                button {class:"secondary compact",disabled:applying(),onclick:move |_|{cancel.call(());open.set(false);},"Cancel"}
+            footer {class:"voiceover-footer",
+                if busy() || applying() {
+                    div {class:"voiceover-progress voiceover-generation-progress",
+                        div {class:"voiceover-generation-heading",
+                            span {class:"voiceover-preview-spinner",aria_hidden:"true"}
+                            p {role:"status",aria_live:"polite",
+                                if applying() {"Adding voiceover…"}
+                                else if generation_phase()=="verifying" {"Checking voice resources…"}
+                                else if generation_phase()=="assembling" || generation_phase()=="complete" {"Assembling and validating voiceover…"}
+                                else if section_total()>0 && section_completed()==0 {"Loading model and generating speech…"}
+                                else if total()>0 {"Creating your voiceover…"}
+                                else {"Preparing your voiceover…"}
+                            }
+                            span {class:"voiceover-generation-elapsed",role:"timer",aria_live:"off","{voiceover_elapsed(generation_elapsed())} elapsed"}
+                        }
+                        p {class:"voiceover-generation-counter",
+                            if applying() {"Saving the finished audio to your timeline"}
+                            else if section_total()>0 {"{section_completed().min(section_total())} of {section_total} sections completed"}
+                            else if total()>1 {"{completed().min(total())} of {total} clips completed"}
+                            else {"Processing on your device"}
+                        }
+                        div {class:"voiceover-generation-bar",role:"progressbar",
+                            "data-indeterminate":(section_completed()==0 && !(total()>1 && completed()>0)).to_string(),
+                            aria_valuemin:"0",aria_valuemax:if section_total()>0 {section_total().to_string()}else{total().max(1).to_string()},
+                            aria_valuenow:if section_completed()>0 {Some(section_completed().min(section_total()).to_string())}
+                                else if total()>1 && completed()>0 {Some(completed().min(total()).to_string())}else{None},
+                            aria_label:if section_total()>0 {"Completed voiceover sections"}else{"Voiceover creation progress"},
+                            span {class:"voiceover-generation-fill",style:format!("width:{:.3}%;",if section_total()>0 {section_completed().min(section_total()) as f64*100.0/section_total() as f64}
+                                else if total()>1 {completed().min(total()) as f64*100.0/total() as f64}else{0.0})}
+                        }
+                            p {class:"voiceover-generation-hint",
+                                if applying() {"Finishing the saved audio. Your existing media is kept."}
+                                else if engine()=="voxcpm2" {"VoxCPM2 can take several minutes, especially for voice cloning on CPU. You can cancel generation below."}
+                                else {"Generating speech on your device. You can cancel generation below."}
+                            }
+                    }
+                }
+                button {class:"secondary compact",disabled:applying(),onclick:move |_|{cancel.call(());open.set(false);},if busy(){"Cancel generation"}else if vox.installing(){"Continue editing"}else{"Close"}}
                 button {class:"app-primary-action",disabled:busy()||applying()||!ready,onclick:move |_|{
                     let Some(active)=session.read().as_ref().cloned() else {return;};
                     let Some(revision)=active.edit_revision else {return;};
                     let start=if caption_track().is_some(){0}else{(playhead_seconds().max(0.0)*f64::from(active.project.timebase.ticks_per_second)).round() as u64};
                     owner.set(Some(revision.clone()));busy.set(true);error.set(String::new());
+                    generation_started.set(js_sys::Date::now());generation_elapsed.set(0);
                     completed.set(0);total.set(0);
+                    section_completed.set(0);section_total.set(0);generation_phase.set(String::new());
                     let started=epoch();
                     let caption_id=caption_track();
+                    let segment_id=if caption_id.is_some(){caption_segment()}else{None};
                     let voice_text=if caption_id.is_some(){String::new()}else{text()};
                     let options=kelios_project::NarrationOptions{voice_id:voice_id(),speed_percent:100};
+                    let advanced=if engine()=="voxcpm2"{Some(vox.options())}else{None};
                     spawn(async move{
-                        let result=caption_call::<String>("begin_editor_narration",serde_json::json!({"text":voice_text,"startTicks":start,"captionTrackId":caption_id,"expectedRevision":revision,"voice":options,"preview":false})).await;
+                        let result=caption_call::<String>("begin_editor_narration",serde_json::json!({"text":voice_text,"startTicks":start,"captionTrackId":caption_id,"captionSegmentId":segment_id,"expectedRevision":revision,"voice":options,"preview":false,"voxcpm2":advanced})).await;
                         match result {
                             Ok(id) if epoch.try_read().ok().is_some_and(|e|*e==started)&&open.try_read().ok().is_some_and(|o|*o)=>request.set(id),
                             Ok(id)=>{let _=caption_call::<serde_json::Value>("cancel_editor_narration",serde_json::json!({"requestId":id})).await;},
