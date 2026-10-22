@@ -66,11 +66,11 @@ pub(super) fn CameraAppearancePanel(
             saving.set(false);
         }
     });
-    let layout = (tab(), status.read().recording, status.read().camera_background.clone(), error.read().clone());
-    use_effect(use_reactive!(|(layout)| {
-        let _ = layout;
+    // The panel has stable viewport-bounded geometry across all tabs. Fit the
+    // floating host once, not again for tab/status/progress changes.
+    use_effect(move || {
         if !embedded { spawn(fit_recording_menu_to_content()); }
-    }));
+    });
     let current = status.read().clone();
     rsx! {
         div { class:if embedded {"recorder-camera-appearance-shell"}else{"floating-recording-menu-shell"},
@@ -82,11 +82,16 @@ pub(super) fn CameraAppearancePanel(
                     button {class:"camera-panel-close",r#type:"button",aria_label:"Close camera appearance",onclick:move |_|onclose.call(()), X {size:18}}
                 }
                 div {class:"camera-appearance-tabs", role:"group", aria_label:"Camera appearance section",
-                    for (id,label) in [("background","Background"),("filters","Filters"),("enhance","Enhance")] {
+                    for (id,label) in [("background","Background"),("filters","Filters"),("enhance","Enhance"),("avatar","Avatar")] {
                         button {class:if tab()==id {"active"}else{""},r#type:"button",aria_pressed:tab()==id,onclick:move |_|tab.set(id),"{label}"}
                     }
                 }
                 div {class:"camera-appearance-content",
+                    // Retain the component and its loaded snapshot while hidden.
+                    // Switching back must not recreate the loading placeholder.
+                    div {class:"camera-avatar-tab",hidden:tab()!="avatar",
+                        super::camera_avatar::CameraAvatarControls {}
+                    }
                     if tab()=="background" {
                         CameraBackgroundChoices {selected:current.camera_background.clone(),color:color(),disabled:busy()||!loaded(),onselect:move |kind:&'static str| {
                             let command=if kind=="image" {"choose_camera_background"}else{"set_camera_background"};
@@ -108,7 +113,7 @@ pub(super) fn CameraAppearancePanel(
                         }
                     } else if tab()=="filters" {
                         CameraFilterChoices {picture:picture(),disabled:!loaded(),onselect:move |filter|picture.write().filter=filter}
-                    } else {
+                    } else if tab()=="enhance" {
                         div {class:"camera-enhance-sliders",
                             for (property,label,min) in [("exposure","Exposure",-100),("brightness","Brightness",-100),("contrast","Contrast",-100),("saturation","Saturation",-100),("warmth","Warmth",-100),("sharpness","Sharpness",0)] {
                                 label {class:"camera-enhance-control",span {"{label}" output {"{picture_value(picture(),property)}"}}
@@ -119,7 +124,7 @@ pub(super) fn CameraAppearancePanel(
                         }
                     }
                 }
-                div {class:"camera-appearance-footer",
+                div {class:"camera-appearance-footer",hidden:tab()=="avatar",
                     super::camera_zoom::CameraZoomControl {}
                     CameraMirrorControl {enabled:current.camera_mirror,disabled:busy()||!loaded(),ontoggle:move |_| {
                             let args=serde_wasm_bindgen::to_value(&RecordingToggleArgs{enabled:!current.camera_mirror}).unwrap();

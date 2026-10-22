@@ -143,6 +143,10 @@ fn editor_asset_root(output_path: &std::path::Path) -> &std::path::Path {
 
 fn editor_element_definition(kind: &str) -> Option<(&'static str, &'static str)> {
     Some(match kind {
+        "blur" => (
+            "Blur region",
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" fill="#76849e"/></svg>"##,
+        ),
         "rectangle" => (
             "Rectangle",
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect x="12" y="12" width="616" height="336" rx="36" fill="#8eabff"/></svg>"##,
@@ -429,6 +433,7 @@ mod text_element_tests {
 
 #[tauri::command]
 async fn create_editor_element(
+    expected_revision: EditorRevision,
     kind: String,
     timeline_start_ticks: u64,
     text: Option<String>,
@@ -437,10 +442,13 @@ async fn create_editor_element(
     text_size_percent: Option<u16>,
     text_style: Option<kelios_project::ElementTextStyle>,
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
 ) -> OpResult<EditorEditResult> {
+    if !editor_proposal_caller_allowed(&window){return OpResult::err("Trusted editor required.");}
     match tauri::async_runtime::spawn_blocking(move || {
         let state: State<AppState> = app.state();
         create_editor_element_blocking(
+            expected_revision,
             kind,
             timeline_start_ticks,
             text,

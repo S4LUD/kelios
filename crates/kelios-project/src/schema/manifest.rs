@@ -45,6 +45,10 @@ pub struct ProjectManifest {
     #[serde(default)]
     pub caption_style: CaptionStyle,
     #[serde(default)]
+    pub caption_highlight: CaptionHighlight,
+    #[serde(default,skip_serializing_if="std::collections::BTreeMap::is_empty")]
+    pub caption_word_sync: std::collections::BTreeMap<String,CaptionSync>,
+    #[serde(default)]
     pub output_canvas: OutputCanvas,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canvas_pattern: Option<CanvasPattern>,
@@ -104,6 +108,8 @@ impl ProjectManifest {
             caption_voice_clip_ids: Vec::new(),
             captions_enabled: false,
             caption_style: CaptionStyle::default(),
+            caption_highlight: CaptionHighlight::default(),
+            caption_word_sync: Default::default(),
             output_canvas: OutputCanvas::default(),
             canvas_pattern: None,
             canvas_follow: None,

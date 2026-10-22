@@ -163,7 +163,8 @@ body:has(.floating-recording-menu-shell) { min-height: 0; overflow: hidden; back
 .floating-camera-menu .floating-source-list { max-height: 112px; }
 /* Camera Appearance owns its surface and geometry; it is not a dropdown.
    Shared dropdown rules otherwise collapse its spacing and cap it at 320px. */
-#camera-appearance-panel { --surface-raised:#24252c; --text:#f0f2f8; --text-soft:#b4bacb; --line:rgba(255,255,255,.09); --line-strong:rgba(255,255,255,.15); width:100%; max-height:var(--camera-popup-max-height,560px); padding:16px; gap:14px; overflow:hidden; color:var(--text); background:var(--surface-raised); border:1px solid var(--line-strong); border-radius:16px; backdrop-filter:none; -webkit-backdrop-filter:none; }
+#camera-appearance-panel { --surface-raised:#24252c; --text:#f0f2f8; --text-soft:#b4bacb; --line:rgba(255,255,255,.09); --line-strong:rgba(255,255,255,.15); width:100%; min-width:0; box-sizing:border-box; height:min(560px,var(--camera-popup-max-height,560px)); max-height:var(--camera-popup-max-height,560px); padding:16px 0; gap:14px; overflow:hidden; color:var(--text); background:var(--surface-raised); border:1px solid var(--line-strong); border-radius:16px; backdrop-filter:none; -webkit-backdrop-filter:none; }
+#camera-appearance-panel > :is(.camera-appearance-heading,.camera-appearance-tabs,.camera-appearance-footer,.camera-panel-error) {margin-inline:16px;min-width:0;}
 .recorder-camera-appearance-shell { position:fixed; z-index:125; top:72px; left:max(16px,calc(50% - 176px)); width:min(352px,calc(100vw - 32px)); --camera-popup-max-height:calc(100vh - 96px); animation:camera-settings-in 160ms cubic-bezier(.2,.8,.2,1); }
 .recorder-camera-appearance-shell #camera-appearance-panel { box-shadow:0 18px 56px rgba(0,0,0,.42); }
 @keyframes camera-settings-in { from {opacity:0;transform:translateY(6px) scale(.985);} to {opacity:1;transform:none;} }
@@ -175,13 +176,17 @@ body:has(.floating-recording-menu-shell) { min-height: 0; overflow: hidden; back
 .camera-save-state { width:44px; flex:0 0 44px; color:var(--text-soft); font-size:11px; text-align:right; }
 .camera-appearance-menu .camera-panel-close { display:grid; place-items:center; flex:0 0 30px; width:30px; min-width:30px; min-height:30px; height:30px; padding:0; border:0; border-radius:8px; color:var(--text-soft); background:transparent; }
 .camera-appearance-menu .camera-panel-close:hover { color:var(--text); background:var(--control-surface); }
-.camera-appearance-tabs { display:grid; flex:0 0 auto; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; border-bottom:1px solid var(--line); }
+.camera-appearance-tabs { display:grid; flex:0 0 auto; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; border-bottom:1px solid var(--line); }
 .camera-appearance-tabs button { position:relative; min-width:0; min-height:38px; padding:0 4px 10px; border:0; border-radius:0; color:var(--text-soft); background:transparent; font-size:13px; }
 .camera-appearance-tabs button::after { position:absolute; right:0; bottom:-1px; left:0; height:2px; border-radius:2px; background:transparent; content:""; }
 .camera-appearance-tabs button:hover { color:var(--text); }
 .camera-appearance-tabs button.active { color:#91aaff; }
 .camera-appearance-tabs button.active::after { background:#5279e8; }
-.camera-appearance-content { flex:1 1 auto; min-height:0; padding:2px; overflow-y:auto; overscroll-behavior:contain; }
+.camera-appearance-content { flex:1 1 auto; min-width:0; min-height:0; box-sizing:border-box; padding:2px 8px 2px 16px; overflow-x:hidden; overflow-y:auto; scrollbar-gutter:stable; overscroll-behavior:contain; }
+.camera-appearance-content > *, .camera-avatar-tab, .camera-avatar-body > *, .avatar-framing-controls > * {min-width:0;max-width:100%;box-sizing:border-box;}
+.camera-appearance-content::-webkit-scrollbar {width:8px;}
+.camera-avatar-tab[hidden] {display:none;}
+.camera-appearance-footer[hidden] {display:none;}
 .camera-background-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
 .camera-appearance-menu .camera-background-choice { display:flex; min-width:0; min-height:0; flex-direction:column; padding:5px; color:var(--text); background:rgba(255,255,255,.035); border:1px solid var(--line); border-radius:12px; text-align:left; }
 .camera-appearance-menu .camera-background-choice:hover { background:rgba(255,255,255,.07); }
@@ -211,7 +216,7 @@ body:has(.floating-recording-menu-shell) { min-height: 0; overflow: hidden; back
 .camera-filter-swatch[data-look="vivid"] { background:linear-gradient(135deg,#e3b899,#657cb6 65%,#645075); }
 .camera-filter-swatch[data-look="monochrome"] { background:linear-gradient(135deg,#dfdfe0,#4d4f54); }
 .camera-enhance-sliders { display:grid; gap:14px; padding:3px 2px; }
-.camera-enhance-control { display:grid; gap:7px; color:var(--text); font-size:13px; }
+.camera-enhance-control { display:grid; min-width:0; grid-template-columns:minmax(0,1fr); gap:7px; color:var(--text); font-size:13px; }
 .camera-enhance-control > span { display:flex; align-items:center; justify-content:space-between; gap:8px; }
 .camera-enhance-control output { min-width:33px; padding:2px 5px; border-radius:5px; color:var(--text-soft); background:rgba(255,255,255,.05); font-size:12px; font-variant-numeric:tabular-nums; text-align:right; }
 .camera-appearance-footer { display:grid; flex:0 0 auto; gap:8px; padding-top:10px; border-top:1px solid var(--line); }
@@ -223,6 +228,34 @@ body:has(.floating-recording-menu-shell) { min-height: 0; overflow: hidden; back
 .camera-appearance-menu .camera-reset-look { display:flex; align-items:center; justify-content:center; gap:7px; width:100%; min-height:30px; padding:4px 8px; border:0; border-radius:7px; color:var(--text-soft); background:transparent; font-size:12px; }
 .camera-appearance-menu .camera-reset-look:hover { color:var(--text); background:var(--control-surface); }
 .camera-panel-error { margin:0; max-height:75px; padding:8px; overflow-y:auto; color:#ff9aab; background:rgba(255,104,121,.08); border-radius:7px; font-size:12px; line-height:1.5; }
+.camera-avatar-controls {display:flex;flex-direction:column;min-width:0;font-size:12px;line-height:1.5;}
+.camera-avatar-heading {display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 0 10px;}
+.camera-avatar-body {display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0;}
+.settings-camera-avatar .camera-avatar-body {padding:14px 16px 16px;}
+.settings-camera-avatar .camera-avatar-heading {padding:12px 16px;border-bottom:1px solid var(--line);}
+.camera-avatar-art {display:grid;gap:9px;padding-top:12px;border-top:1px solid var(--line);}
+.camera-avatar-art-heading {display:flex;align-items:center;justify-content:space-between;font-weight:600;}
+.avatar-framing-controls {display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:10px;padding-top:12px;border-top:1px solid var(--line);}
+.avatar-tracking-row {display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;}
+.avatar-tracking-row .camera-avatar-status {flex:1 1 auto;min-width:0;font-size:11px;}
+.camera-avatar-controls .picker-wrap.custom-picker {width:100%;max-width:100%;min-width:0;box-sizing:border-box;}
+.camera-avatar-controls .custom-picker-trigger {min-width:0;box-sizing:border-box;}
+.avatar-position-controls[hidden] {display:none;}
+:is(.camera-appearance-menu,.settings-camera-avatar) .camera-avatar-controls button.avatar-recenter {width:auto;flex:none;min-height:26px;padding:2px 0;border:0;background:transparent;color:var(--text-soft);font-size:11px;}
+:is(.camera-appearance-menu,.settings-camera-avatar) .camera-avatar-controls button.avatar-position-toggle {display:flex;align-items:center;justify-content:space-between;min-height:26px;padding:2px 0;border:0;background:transparent;color:var(--text-soft);font-size:12px;}
+.camera-avatar-art-name,.camera-avatar-status {color:var(--text-soft);font-size:12px;}
+.camera-avatar-controls p { margin:0; color:var(--text-soft); }
+:is(.camera-appearance-menu,.settings-camera-avatar) .camera-avatar-controls button:not(.camera-mirror-switch):not(.context-help-toggle):not(.custom-picker-option):not(.custom-picker-dismiss):not(.avatar-recenter):not(.avatar-position-toggle) { width:100%; min-height:34px; padding:7px 10px; border:1px solid var(--line-strong); border-radius:8px; color:var(--text); background:var(--control-surface); font-size:12px; }
+:is(.camera-appearance-menu,.settings-camera-avatar) .camera-avatar-controls button.camera-avatar-repair {justify-self:start;width:auto;min-height:28px;padding:2px 0;border:0;background:transparent;color:var(--text-soft);font-size:11px;}
+.settings-camera-avatar .camera-mirror-switch {position:relative;flex:0 0 38px;width:38px;min-width:38px;height:22px;min-height:22px;padding:0;border:0;border-radius:20px;background:#4c4e58;}
+.settings-camera-avatar .camera-mirror-switch.on {background:#5279e8;}
+.camera-avatar-controls details { color:var(--text-soft); }
+.camera-avatar-controls summary { cursor:pointer; }
+.camera-avatar-progress { display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-variant-numeric:tabular-nums; }
+.camera-avatar-progress progress { flex:1; min-width:70%; accent-color:#91aaff; }
+.camera-avatar-spinner { display:inline-block; box-sizing:border-box; flex:0 0 12px; width:12px; height:12px; vertical-align:-2px; border:2px solid var(--line-strong); border-top-color:#91aaff; border-radius:50%; animation:camera-avatar-spin 1s linear infinite; }
+@keyframes camera-avatar-spin {to {transform:rotate(360deg);}}
+@media (prefers-reduced-motion:reduce) {.camera-avatar-spinner {animation:none;}}
 .camera-appearance-menu button.dropdown-option { display:flex; align-items:center; justify-content:space-between; width:100%; min-width:0; min-height:32px; padding:6px 8px; border:0; border-radius:7px; color:var(--text-soft); background:transparent; font-size:12px; text-align:left; }
 .camera-appearance-menu button.dropdown-option:hover { background:var(--control-surface); color:var(--text); }
 .camera-appearance-menu button.dropdown-option > span:not(.dropdown-check-slot) { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

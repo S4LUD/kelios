@@ -114,7 +114,7 @@ async fn save_brand_preset(
     }
     if let Err(e) = native_feature_access(&app)
         .await
-        .require(licensing::policy::Feature::CreatorTools)
+        .require(feature_policy::Feature::CreatorTools)
     {
         return OpResult::err(e);
     }
@@ -203,7 +203,7 @@ async fn apply_brand_preset(
         return OpResult::err("Trusted editor required.");
     }
     let access = native_feature_access(&app).await;
-    if let Err(e) = access.require(licensing::policy::Feature::CreatorTools) {
+    if let Err(e) = access.require(feature_policy::Feature::CreatorTools) {
         return OpResult::err(e);
     }
     tauri::async_runtime::spawn_blocking(move || {
@@ -216,12 +216,12 @@ async fn apply_brand_preset(
             Err(e) => return OpResult::err(e),
         };
         if stored.preset.cursor_size_percent != 100 {
-            if let Err(e) = access.require(licensing::policy::Feature::AdvancedCursor) {
+            if let Err(e) = access.require(feature_policy::Feature::AdvancedCursor) {
                 return OpResult::err(e);
             }
         }
         if stored.preset.camera_mask != kelios_project::VisualMask::Circle {
-            if let Err(e) = access.require(licensing::policy::Feature::AdvancedCamera) {
+            if let Err(e) = access.require(feature_policy::Feature::AdvancedCamera) {
                 return OpResult::err(e);
             }
         }
@@ -284,7 +284,7 @@ async fn get_editor_cleanup(
     }
     if let Err(e) = native_feature_access(&app)
         .await
-        .require(licensing::policy::Feature::CreatorTools)
+        .require(feature_policy::Feature::CreatorTools)
     {
         return OpResult::err(e);
     }
@@ -344,7 +344,7 @@ async fn apply_editor_cleanup(
     }
     if let Err(e) = native_feature_access(&app)
         .await
-        .require(licensing::policy::Feature::CreatorTools)
+        .require(feature_policy::Feature::CreatorTools)
     {
         return OpResult::err(e);
     }

@@ -1,4 +1,6 @@
 //! Platform-neutral camera facade.
+pub mod avatar;
+mod alpha;
 
 #[cfg(target_os = "macos")]
 mod macos;

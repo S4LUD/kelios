@@ -42,6 +42,7 @@ pub fn resize_bgra_frame(frame: &CamFrame, width: u32, height: u32) -> Option<Ca
     {
         return None;
     }
+    if frame.data.chunks_exact(4).any(|p|p[3]!=255){return crate::alpha::resize(frame,width,height);}
     let stride = i32::try_from(frame.width.checked_mul(4)?).ok()?;
     let data = scale_native_bilinear(
         &frame.data,

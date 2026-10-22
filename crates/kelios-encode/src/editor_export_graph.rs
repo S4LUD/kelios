@@ -379,7 +379,7 @@ pub(super) fn build_export_graph(
         let x = u64::from(width) * u64::from(rect.x_milli) / 1_000;
         let y = u64::from(height) * u64::from(rect.y_milli) / 1_000;
         let circle_mask = if is_circle {
-            ",format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lte(pow(X-W/2,2)+pow(Y-H/2,2),pow(min(W,H)/2,2)),255,0)' "
+            ",format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lte(pow(X-W/2,2)+pow(Y-H/2,2),pow(min(W,H)/2,2)),alpha(X,Y),0)' "
         } else {
             ""
         };
@@ -423,6 +423,7 @@ pub(super) fn build_export_graph(
             &mut video_label,
         )?;
     }
+    append_region_blurs(project,(width,height),timebase,&mut graph,&mut video_label);
     if super::editor_caption_export::prepare_caption_script(
         project,
         (width, height),
@@ -442,6 +443,26 @@ pub(super) fn build_export_graph(
         format!("[{video_label}]"),
         audio_label,
     ))
+}
+
+/// Blur the composed frame before captions and output-canvas framing. Sampling
+/// the full frame before cropping avoids sharp seams at the region boundaries.
+fn append_region_blurs(project:&ProjectManifest,size:(u32,u32),timebase:f64,graph:&mut Vec<String>,label:&mut String) {
+    let (width,height)=size;
+    for (index,clip) in project.tracks.iter().filter(|t|t.kind==TrackKind::Stickers && !t.muted).flat_map(|t|&t.clips).filter(|c|c.visual.region_blur.is_some()).enumerate() {
+        let blur=clip.visual.region_blur.unwrap();
+        let [x,y,w,h]=clip.visual.blur_rect_milli().unwrap();
+        let x=((f64::from(x)*f64::from(width)/1000.0).round() as u32).min(width.saturating_sub(1));
+        let y=((f64::from(y)*f64::from(height)/1000.0).round() as u32).min(height.saturating_sub(1));
+        let w=((f64::from(w)*f64::from(width)/1000.0).round() as u32).max(1).min(width-x);
+        let h=((f64::from(h)*f64::from(height)/1000.0).round() as u32).max(1).min(height-y);
+        let sigma=f64::from(width)*f64::from(blur.strength_percent)/5000.0;
+        let start=clip.timeline_start_ticks as f64/timebase;
+        let end=clip.timeline_start_ticks.saturating_add(clip.duration_ticks) as f64/timebase;
+        let next=format!("regionblur{index}");
+        graph.push(format!("[{label}]format=gbrp,split=2[blurbase{index}][blursample{index}];[blursample{index}]gblur=sigma={sigma:.6}:steps=2:enable='gte(t,{start:.6})*lt(t,{end:.6})',crop={w}:{h}:{x}:{y}:exact=1[blurpatch{index}];[blurbase{index}][blurpatch{index}]overlay={x}:{y}:enable='gte(t,{start:.6})*lt(t,{end:.6})':format=rgb:eof_action=pass[{next}]"));
+        *label=next;
+    }
 }
 
 fn ticks_seconds(ticks: u64) -> f64 {

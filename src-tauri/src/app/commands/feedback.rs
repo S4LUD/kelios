@@ -41,11 +41,11 @@ async fn send_feedback(
         .as_ref()
         .map(|(_, id)| id.clone())
         .unwrap_or_default();
-    let target = match license_credential_target(&app) {
+    let target = match feedback_identity::credential_target(&app) {
         Ok(t) => t,
         Err(_) => return OpResult::err("Secure feedback identity is unavailable."),
     };
-    let identity = app.state::<licensing::Service>();
+    let identity = app.state::<feedback_identity::Service>();
     let body = match tokio::time::timeout(
         std::time::Duration::from_secs(30),
         identity.feedback_envelope(target, &request_id, &category, &message),

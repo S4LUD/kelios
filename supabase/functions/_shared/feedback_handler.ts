@@ -1,4 +1,4 @@
-import { digest, encoder, verifyProof } from "./license_protocol.ts";
+import { digest, encoder, verifyProof } from "./device_protocol.ts";
 type Body=Record<string,unknown>;
 export interface FeedbackBackend {
   rpc(operation:string,args:Body):Promise<Body>;

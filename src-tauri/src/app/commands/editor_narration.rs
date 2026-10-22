@@ -66,7 +66,7 @@ async fn begin_editor_narration(
     }
     if let Err(e) = native_feature_access(&app)
         .await
-        .require(licensing::policy::Feature::CreatorTools)
+        .require(feature_policy::Feature::CreatorTools)
     {
         return OpResult::err(e);
     }
@@ -339,7 +339,7 @@ async fn get_editor_narration_preview(
     }
     if let Err(error) = native_feature_access(&app)
         .await
-        .require(licensing::policy::Feature::CreatorTools)
+        .require(feature_policy::Feature::CreatorTools)
     {
         return OpResult::err(error);
     }

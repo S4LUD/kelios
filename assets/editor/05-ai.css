@@ -183,7 +183,6 @@ button.editor-ai-send-icon:disabled { opacity:.4; cursor:default; }
 .editor-ai-suggestions { display: flex; margin-top: 16px; flex-wrap: wrap; justify-content: center; gap: 6px; }
 .editor-ai-suggestions span { padding: 6px 9px; color: var(--text-soft); background: rgba(255,255,255,.035); border: 1px solid rgba(255,255,255,.075); border-radius: 999px; font-size: 10px; }
 .editor-ai-composer { margin: 0 12px 12px; padding: 10px; background: rgba(9,10,14,.22); border: 1px solid rgba(255,255,255,.1); border-radius: 12px; transition: border-color 150ms ease, box-shadow 150ms ease; }
-.editor-ai-composer:focus-within { border-color: rgba(168,229,244,.38); box-shadow: 0 0 0 3px rgba(168,229,244,.075); }
 .editor-ai-composer textarea { display: block; width: 100%; min-height: 48px; max-height: 110px; padding: 1px 2px; resize: none; color: var(--text); background: transparent; border: 0; outline: 0; font: inherit; font-size: 12px; line-height: 1.45; }
 .editor-ai-composer textarea::placeholder { color: var(--text-faint); }
 .editor-ai-composer-footer { display: flex; margin-top: 7px; align-items: center; justify-content: space-between; gap: 10px; }

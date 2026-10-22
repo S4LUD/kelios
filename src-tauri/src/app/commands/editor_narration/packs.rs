@@ -13,7 +13,7 @@ pub(super) fn get_editor_offline_pack_status(pack_id:String,app:tauri::AppHandle
 #[tauri::command]
 pub(super) async fn begin_editor_offline_pack_download(pack_id:String,app:tauri::AppHandle,window:tauri::WebviewWindow)->OpResult<bool>{
     if !editor_proposal_caller_allowed(&window){return OpResult::err("Trusted editor required.");}
-    if let Err(e)=native_feature_access(&app).await.require(licensing::policy::Feature::CreatorTools){return OpResult::err(e);}
+    if let Err(e)=native_feature_access(&app).await.require(feature_policy::Feature::CreatorTools){return OpResult::err(e);}
     if !packs::supported(){return OpResult::err("Offline speech packs currently require Windows x64.");}
     let root=match packs::root(&app,&pack_id){Ok(root)=>root,Err(e)=>return OpResult::err(e)};
     if packs::installed(&root,&pack_id){return OpResult::ok(true);}

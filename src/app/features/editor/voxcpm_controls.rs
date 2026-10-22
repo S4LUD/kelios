@@ -29,6 +29,7 @@ pub(super) fn InstallNotice()->Element {
             let result=caption_call::<InstallStatus>("get_editor_offline_pack_activity",serde_json::json!({})).await;
             if status.try_read().is_err(){break;}
             if let Ok(next)=result {
+                if next.pack_id=="avatar" {sleep_ms(1000).await;continue;}
                 if next.active(){observed.set(true);dismissed.set(false);}
                 if (next.active() || status.peek().state!=next.state) && *status.peek()!=next {status.set(next);}
             }
@@ -125,10 +126,16 @@ pub(super) fn use_vox_state(open:Signal<bool>,engine:Signal<String>)->VoxState {
 pub(super) fn VoxControls(mut state:VoxState,disabled:bool,mut error:Signal<String>)->Element {
     let cloning=matches!(state.mode().as_str(),"clone"|"ultimate");
     let installation=(state.installation)();
+    let options=state.options();
+    let description_count=options.description.chars().count();
+    let transcript_count=options.reference_text.chars().count();
+    let description_error=VoxCpmOptions::validate_description(&options.description).err();
+    let transcript_error=VoxCpmOptions::validate_reference_text(&options.reference_text).err();
+    let options_error=if description_error.is_none() && transcript_error.is_none(){options.validate().err()}else{None};
     rsx! {
         div {class:"voiceover-advanced",
             p {class:"voiceover-note",role:"status",
-                if installation.active(){"Installing VoxCPM2 on this device"}else{match state.installed(){None=>"Checking offline pack…",Some(false)=>"Install VoxCPM2 once to create multilingual speech offline.",Some(true)=>"Offline · 30 languages including Tagalog · Native 48 kHz output"}}
+                if installation.active(){"Installing VoxCPM2…"}else{match state.installed(){None=>"Checking offline pack…",Some(false)=>"VoxCPM2 not installed",Some(true)=>"Offline · 30 languages · 48 kHz"}}
             }
             if installation.active() {
                 div {class:"voiceover-progress voice-pack-progress",role:"status",aria_live:"polite",
@@ -138,7 +145,7 @@ pub(super) fn VoxControls(mut state:VoxState,disabled:bool,mut error:Signal<Stri
                         p {"{installation.percent()}% · {installation.elapsed()} elapsed"}
                     } else {progress {aria_label:"Preparing VoxCPM2 installation"}p {"{installation.elapsed()} elapsed"}}
                     if installation.state=="downloading" {p {"File {installation.file_index} / {installation.file_count} · {super::offline_pack_controls::size(installation.bytes_per_second)}/s"}}
-                    p {"You can close this dialog and keep editing. Installation continues in the background; reopen Create voiceover to check progress."}
+                    InfoHint {label:"Background installation",text:"You can close this dialog and keep editing. Installation continues in the background; reopen Create voiceover to check progress."}
                     div {class:"voice-pack-actions",
                         button {r#type:"button",class:"secondary compact",onclick:move |_|state.open.set(false),"Continue editing"}
                         button {r#type:"button",class:"secondary compact",onclick:move |_|{spawn(async move{if let Err(e)=caption_call::<bool>("cancel_editor_voxcpm_install",serde_json::json!({})).await {if let Ok(mut value)=error.try_write(){*value=e;}}});},"Cancel installation"}
@@ -151,7 +158,7 @@ pub(super) fn VoxControls(mut state:VoxState,disabled:bool,mut error:Signal<Stri
                 super::offline_pack_controls::OfflinePackControl {pack_id:"voxcpm2",enabled:state.open,show_progress:false,
                     on_ready:move |ready|state.installed.set(Some(ready)),
                     on_started:move |_|{error.set(String::new());state.install_epoch.set((state.install_epoch)().wrapping_add(1));}}
-                p {class:"voiceover-note","Already have a pack? Import only a trusted Kelios pack; it contains executable code."}
+                p {class:"voiceover-note","Only import trusted packs (executable code)."}
                 button {r#type:"button",class:"secondary compact",disabled:disabled||state.choosing(),
                     onclick:move |_|{
                         state.choosing.set(true);error.set(String::new());
@@ -171,8 +178,16 @@ pub(super) fn VoxControls(mut state:VoxState,disabled:bool,mut error:Signal<Stri
             }
             if state.mode()!="narration" {
                 label {class:"voiceover-script-label",if state.mode()=="design"{"Describe the voice"}else{"Delivery guidance (optional)"},
-                    textarea {class:"app-text-field",rows:"3",maxlength:"500",value:"{state.description}",disabled,
+                    textarea {class:"app-text-field",rows:"3",value:"{state.description}",disabled,
+                        aria_describedby:"vox-description-help vox-description-error",aria_invalid:description_error.is_some(),
                         placeholder:"Warm, gentle storyteller, slower pace",oninput:move|e|state.description.set(e.value())}
+                }
+                div {id:"vox-description-help",class:"voiceover-script-meta",
+                    span {"Maximum 500 characters. Use one line; no tabs or parentheses."}
+                    span {"{description_count} / {VoxCpmOptions::DESCRIPTION_MAX_CHARS}"}
+                }
+                p {id:"vox-description-error",class:"editor-caption-form-error",aria_live:"polite",
+                    if let Some(ref message)=description_error {"{message}"}
                 }
             }
             if cloning {
@@ -192,17 +207,29 @@ pub(super) fn VoxControls(mut state:VoxState,disabled:bool,mut error:Signal<Stri
                     },if state.choosing(){"Preparing reference…"}else{"Choose reference audio…"}
                 }
                 if let Some(reference)=state.reference(){p {class:"voiceover-reference-name","{reference.name}"}}
-                p {class:"voiceover-note","Use a clear 1–30 second clip. It is converted locally to 16 kHz mono and removed when this dialog closes. No upload."}
+                div {class:"voiceover-note voiceover-note-with-help",
+                    span {"Reference: 1–30 seconds"}
+                    InfoHint {label:"Voice reference audio",text:"Use a clear clip. It is converted locally to 16 kHz mono and removed when this dialog closes. No upload."}
+                }
                 label {class:"creator-consent",input {r#type:"checkbox",checked:state.consent(),disabled,
                     onchange:move|e|state.consent.set(e.checked())},"I own this voice or have permission to clone it."}
                 if state.mode()=="ultimate" {
                     label {class:"voiceover-script-label","Exact reference transcript",
-                        textarea {class:"app-text-field",rows:"3",maxlength:"4000",value:"{state.transcript}",disabled,
+                        textarea {class:"app-text-field",rows:"3",value:"{state.transcript}",disabled,
+                            aria_describedby:"vox-transcript-help vox-transcript-error",aria_invalid:transcript_error.is_some(),
                             placeholder:"The exact words spoken in the reference clip—not your new script.",oninput:move|e|state.transcript.set(e.value())}
+                    }
+                    p {id:"vox-transcript-help",class:"voiceover-script-meta","{transcript_count} / {VoxCpmOptions::REFERENCE_MAX_CHARS} characters · Line breaks allowed"}
+                    p {id:"vox-transcript-error",class:"editor-caption-form-error",aria_live:"polite",
+                        if let Some(ref message)=transcript_error {"{message}"}
                     }
                 }
             }
-            p {class:"voiceover-note","Language is inferred from your text. Expression and cloning accuracy vary; review the result. Generated voices must not be used to impersonate people. The downloadable Windows pack uses CPU; generation is slow and memory-intensive."}
+            if let Some(message)=options_error {p {class:"editor-caption-form-error",role:"status","{message}"}}
+            div {class:"voiceover-note voiceover-note-with-help",
+                span {"CPU only · Slow generation · High memory use"}
+                InfoHint {label:"VoxCPM2",text:"Language is inferred from your text. Expression and cloning accuracy vary; review the result. Generated voices must not be used to impersonate people. The downloadable Windows pack uses CPU; generation is slow and memory-intensive."}
+            }
         }
     }
 }

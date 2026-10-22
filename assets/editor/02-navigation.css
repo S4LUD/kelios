@@ -9,11 +9,10 @@
 .editor-project-name-form { position: relative; display: flex; width: min(180px, 18vw); min-width: 100px; align-items: center; }
 .editor-project-name-input { width: 100%; height: 40px; min-width: 0; padding: 0 34px 0 8px; color: var(--text); background: transparent; border: 1px solid transparent; border-radius: 9px; outline: 0; font: inherit; font-size: 14px; font-weight: 620; text-overflow: ellipsis; }
 .editor-project-name-input:hover { background: rgba(255, 255, 255, 0.03); }
-.editor-project-name-input:focus { background: #15171a; border-color: rgba(168, 229, 244, 0.45); text-overflow: clip; }
+.editor-project-name-input:focus { text-overflow: clip; }
 .editor-project-name-input:disabled { cursor: progress; opacity: 0.55; }
 .editor-project-edit-icon { position: absolute; right: 9px; color: var(--text-faint); pointer-events: none; transition: color 120ms ease; }
 .editor-project-name-form:hover .editor-project-edit-icon { color: var(--text-soft); }
-.editor-project-name-form:focus-within .editor-project-edit-icon { color: var(--accent-light); }
 button.editor-project-switcher { display: grid; width: 36px; min-width: 36px; height: 40px; min-height: 40px; padding: 0; flex: 0 0 36px; place-items: center; color: var(--text-soft); background: transparent; border: 0; border-radius: 9px; box-shadow: none; }
 button.editor-project-switcher:hover { background: rgba(255, 255, 255, 0.04); filter: none; transform: none; }
 button.editor-project-switcher svg { flex: none; transition: transform 140ms ease; }

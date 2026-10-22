@@ -27,6 +27,9 @@ struct AppPreferences {
     camera_mirror: bool,
     camera_picture: kelios_project::CameraPicture,
     camera_zoom_percent: u16,
+    camera_avatar_enabled: bool,
+    camera_avatar_zoom_percent: u16,
+    camera_avatar_vertical_percent: i16,
     camera_corner: String,
     camera_shape: CameraShape,
     camera_size_index: usize,
@@ -63,6 +66,9 @@ impl Default for AppPreferences {
             camera_mirror: false,
             camera_picture: Default::default(),
             camera_zoom_percent: 100,
+            camera_avatar_enabled: false,
+            camera_avatar_zoom_percent: 100,
+            camera_avatar_vertical_percent: 0,
             camera_corner: String::from("br"),
             camera_shape: CameraShape::Circle,
             camera_size_index: 1,
@@ -93,6 +99,8 @@ fn read_preferences(app: &tauri::AppHandle) -> AppPreferences {
 }
 
 fn validate_preferences(mut preferences: AppPreferences) -> Result<AppPreferences, String> {
+    if !(100..=300).contains(&preferences.camera_avatar_zoom_percent){return Err("Avatar zoom must be between 100 and 300 percent.".into());}
+    if !(-100..=100).contains(&preferences.camera_avatar_vertical_percent){return Err("Avatar vertical position must be between -100 and 100.".into());}
     if !preferences.camera_picture.valid() { return Err("Invalid camera picture adjustment.".into()); }
     if !(100..=300).contains(&preferences.camera_zoom_percent) {return Err("Camera zoom must be between 100 and 300 percent.".into());}
     if kelios_audio::NoiseSuppression::from_id(&preferences.noise_suppression).is_none() {
@@ -231,6 +239,7 @@ fn apply_preferences(state: &State<AppState>, preferences: &AppPreferences) {
     *state.15.lock().unwrap() = preferences.clone();
     state.6.write().unwrap().picture = preferences.camera_picture;
     state.6.write().unwrap().zoom_percent = preferences.camera_zoom_percent;
+    if let Some(avatar)=&state.6.read().unwrap().avatar {avatar.vertical_percent.store(i32::from(preferences.camera_avatar_vertical_percent),Ordering::Release);avatar.zoom_percent.store(preferences.camera_avatar_zoom_percent,Ordering::Release);}
     let mut bubble = state.3.lock().unwrap();
     bubble.shape = preferences.camera_shape;
     bubble.size_index = preferences.camera_size_index;
@@ -240,6 +249,7 @@ fn apply_preferences(state: &State<AppState>, preferences: &AppPreferences) {
 fn get_preferences(app: tauri::AppHandle, state: State<AppState>) -> OpResult<AppPreferences> {
     let preferences = read_preferences(&app);
     apply_preferences(&state, &preferences);
+    restore_camera_avatar(&app, &preferences);
     OpResult::ok(preferences)
 }
 
@@ -252,12 +262,12 @@ async fn save_preferences(
     let state = app.state::<AppState>();
     let previous = state.15.lock().unwrap().clone();
     if preferences.cursor_size_percent != previous.cursor_size_percent && preferences.cursor_size_percent != kelios_project::default_cursor_size_percent() {
-        if let Err(e) = access.require(licensing::policy::Feature::AdvancedCursor) { return OpResult::err(e); }
+        if let Err(e) = access.require(feature_policy::Feature::AdvancedCursor) { return OpResult::err(e); }
     }
     if (preferences.camera_shape != previous.camera_shape && preferences.camera_shape != CameraShape::Circle)
         || (preferences.camera_background != "none" && (preferences.camera_background != previous.camera_background
             || preferences.camera_background_path != previous.camera_background_path || preferences.camera_background_color != previous.camera_background_color)) {
-        if let Err(e) = access.require(licensing::policy::Feature::AdvancedCamera) { return OpResult::err(e); }
+        if let Err(e) = access.require(feature_policy::Feature::AdvancedCamera) { return OpResult::err(e); }
     }
     let mut preferences = match validate_preferences(preferences) {
         Ok(preferences) => preferences,
@@ -281,6 +291,9 @@ async fn save_preferences(
 fn preserve_live_camera_appearance(target: &mut AppPreferences, current: &AppPreferences) {
     target.camera_picture = current.camera_picture;
     target.camera_zoom_percent = current.camera_zoom_percent;
+    target.camera_avatar_enabled = current.camera_avatar_enabled;
+    target.camera_avatar_zoom_percent = current.camera_avatar_zoom_percent;
+    target.camera_avatar_vertical_percent = current.camera_avatar_vertical_percent;
     target.camera_mirror = current.camera_mirror;
     target.camera_background.clone_from(&current.camera_background);
     target.camera_background_color.clone_from(&current.camera_background_color);

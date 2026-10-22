@@ -1,0 +1,9 @@
+.feedback-error { color: var(--danger); font-size: 12px; margin: 12px 0; }
+.feedback-input-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.feedback-secondary { border: 1px solid var(--line-strong); border-radius: 8px; padding: 7px 10px; background: transparent; color: var(--text-soft); font: inherit; font-size: 11px; cursor: pointer; }
+.feedback-secondary:hover:not(:disabled) { color: var(--text); background: var(--surface-raised); }
+.feedback-secondary:disabled { opacity: .45; cursor: default; }
+.editor-export-error { flex: 1 0 100%; color: var(--danger); font-size: 12px; line-height: 1.45; }
+button.app-dialog-close { flex: 0 0 auto; display: grid; place-items: center; width: 28px; min-height: 28px; padding: 0; border: 0; border-radius: 6px; color: var(--text-soft); background: transparent; box-shadow: none; }
+button.app-dialog-close:hover:not(:disabled) { color: var(--text); background: var(--surface-soft); filter: none; transform: none; }
+button.app-dialog-close:disabled { opacity:.45; cursor:default; }

@@ -4,16 +4,8 @@
 # working directory name when running `supabase init`.
 project_id = "kelios"
 
-# No customer Auth account is required. The handler verifies Ed25519 device
-# proof plus the license key, and all mutation RPCs are service-role-only.
-[functions.kelios-license]
-verify_jwt = false
-
-[functions.kelios-license-admin]
-verify_jwt = true
-
 [functions.kelios-feedback]
-# Custom installation Ed25519 proofs; feedback is available without a license.
+# Installation signatures protect feedback without requiring an account.
 verify_jwt = false
 
 [api]

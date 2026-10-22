@@ -169,6 +169,7 @@ pub(crate) fn apply_editor_caption_overlay(project: &ProjectManifest, timeline_s
     else {
         return;
     };
+    let mut active_word=None;
     let text = if project.captions_enabled {
         let ticks = (timeline_seconds.max(0.0)
             * f64::from(project.timebase.ticks_per_second.max(1)))
@@ -182,13 +183,26 @@ pub(crate) fn apply_editor_caption_overlay(project: &ProjectManifest, timeline_s
                     .iter()
                     .find(|segment| segment.start_ticks <= ticks && ticks < segment.end_ticks)
             })
-            .map(|segment| segment.text())
+            .map(|segment| {active_word=project.active_caption_word(segment,ticks);segment.text()})
     } else {
         None
     };
     let visible = text.as_ref().is_some_and(|text| !text.is_empty());
-    if caption.text_content() != text {
-        caption.set_text_content(text.as_deref());
+    let signature=format!("{:?}:{}:{}",active_word,project.caption_highlight.color_rgb,text.as_deref().unwrap_or_default());
+    if caption.get_attribute("data-word-render").as_deref()!=Some(signature.as_str()) {
+        caption.set_text_content(None);
+        if let (Some(text),Some(document))=(text.as_deref(),web_sys::window().and_then(|w|w.document())) {
+            if let Some((a,b))=active_word.filter(|&(a,b)|a<b && b<=text.len() && text.is_char_boundary(a) && text.is_char_boundary(b)) {
+                for (part,highlight) in [(&text[..a],false),(&text[a..b],true),(&text[b..],false)] {
+                    if let Ok(span)=document.create_element("span") {
+                        span.set_text_content(Some(part));
+                        if highlight {let _=span.set_attribute("style",&format!("color:#{:06x}",project.caption_highlight.color_rgb));}
+                        let _=caption.append_child(&span);
+                    }
+                }
+            } else {caption.set_text_content(Some(text));}
+        }
+        let _=caption.set_attribute("data-word-render",&signature);
     }
     let _ = caption
         .style()

@@ -37,13 +37,23 @@ fn run_encoder(
     }
     std::fs::create_dir_all(&config.out_dir)
         .with_context(|| format!("create_dir_all {}", config.out_dir.display()))?;
-    let mkv_path = config
-        .out_dir
-        .join(format!("{}.mkv", config.recording_name));
+    let mkv_path = config.out_dir.join(format!(
+        "{}.{}",
+        config.recording_name,
+        if config.format == OutputFormat::Webm {
+            "webm"
+        } else {
+            "mkv"
+        }
+    ));
     let mp4_path = config
         .out_dir
         .join(format!("{}.mp4", config.recording_name));
-    let backend = probe_backend();
+    let backend = if config.format == OutputFormat::Webm {
+        Backend::Vp9Alpha
+    } else {
+        probe_backend()
+    };
 
     let mut args: Vec<String> = vec![
         "-hide_banner".into(),
@@ -62,6 +72,24 @@ fn run_encoder(
         "pipe:0".into(),
     ];
     match backend {
+        Backend::Vp9Alpha => {
+            args.extend([
+                "-c:v".into(),
+                "libvpx-vp9".into(),
+                "-deadline".into(),
+                "realtime".into(),
+                "-cpu-used".into(),
+                "6".into(),
+                "-lossless".into(),
+                "1".into(),
+                "-auto-alt-ref".into(),
+                "0".into(),
+                "-row-mt".into(),
+                "1".into(),
+                "-threads".into(),
+                "2".into(),
+            ]);
+        }
         Backend::VideoToolbox => {
             args.extend([
                 "-c:v".into(),
@@ -128,7 +156,14 @@ fn run_encoder(
             args.extend(["-vf".into(), pad.into()]);
         }
     }
-    args.extend(["-pix_fmt".into(), "yuv420p".into()]);
+    args.extend([
+        "-pix_fmt".into(),
+        if backend == Backend::Vp9Alpha {
+            "yuva420p".into()
+        } else {
+            "yuv420p".into()
+        },
+    ]);
     args.extend([
         "-colorspace".into(),
         "bt709".into(),
@@ -141,10 +176,12 @@ fn run_encoder(
     ]);
     // Write the same colour description into H.264 VUI, not only the
     // container metadata. Players can then render consistently after remux.
-    args.extend([
+    if backend != Backend::Vp9Alpha {
+        args.extend([
         "-bsf:v".into(),
         "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0".into(),
     ]);
+    }
     args.extend(["-g".into(), config.fps.saturating_mul(2).to_string()]);
     args.push(mkv_path.to_string_lossy().into_owned());
 
@@ -223,6 +260,7 @@ fn run_encoder(
     // must always match the file actually on disk.
     let audio_pcm = usable_audio_sidecar(config.audio_pcm.as_deref());
     let (output_path, saved_as, has_audio) = match config.format {
+        OutputFormat::Webm => (mkv_path, OutputFormat::Webm, false),
         // MP4 was requested: remux MKV → MP4 (instant for video-only via
         // stream copy; re-muxed with AAC when an audio sidecar exists) and
         // drop the intermediates. If the remux cannot run, deliver the

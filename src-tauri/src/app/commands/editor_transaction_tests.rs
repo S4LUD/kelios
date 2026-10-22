@@ -3,6 +3,28 @@ mod editor_transaction_tests {
     use super::*;
 
     #[test]
+    fn region_blur_is_durable_and_preserved_by_undo_redo() {
+        let mut fixture=Fixture::new();
+        std::fs::write(fixture.store.assets.join("blur.svg"),b"immutable blur marker").unwrap();
+        fixture.original.assets.push(kelios_project::ProjectAsset{id:"blur".into(),kind:kelios_project::AssetKind::Image,display_name:Some("Blur region".into()),is_element:true,generated:true,relative_path:"blur.svg".into(),duration_ticks:5_000_000,waveform:None});
+        fixture.original.apply_edit(EditOperation::AddAssetToTimeline{asset_id:"blur".into(),timeline_start_ticks:1_000_000,as_element:true}).unwrap();
+        let clip=fixture.original.tracks.iter_mut().find(|t|t.kind==TrackKind::Stickers).unwrap().clips.first_mut().unwrap();
+        clip.visual.scale_milli=300;
+        clip.visual.region_blur=Some(kelios_project::RegionBlur{height_milli:200,strength_percent:60});
+        let id=clip.id.clone();
+        editor_atomic_write(&fixture.store.manifest,&serde_json::to_vec(&fixture.original).unwrap()).unwrap();
+        let mut candidate=fixture.original.clone();
+        candidate.apply_edit(EditOperation::PatchElementVisual{clip_id:id,patch:kelios_project::ElementVisualPatch{position_x_milli:Some(100),region_blur:Some(kelios_project::RegionBlur{height_milli:400,strength_percent:90}),..Default::default()}}).unwrap();
+        let base=fixture.store.fingerprint(&fixture.original,&AtomicBool::new(false),false).unwrap().0;
+        fixture.store.commit(&uuid::Uuid::new_v4().to_string(),&fixture.original,&candidate,&base,&editor_digest(b"region-blur"),kelios_project::encode_manifest(&candidate).unwrap(),&[],&AtomicBool::new(false),|_|Ok(())).unwrap();
+        assert_eq!(fixture.read(),candidate);
+        let mut history=EditorHistory::default();history.push_undo(EditorHistoryEntry{project:fixture.original.clone(),label:"Changed blur region".into()});
+        let undone=history.restore_steps(candidate.clone(),true,1).unwrap();assert_eq!(undone,fixture.original);
+        assert_eq!(history.restore_steps(undone,false,1).unwrap(),candidate);
+        assert_eq!(std::fs::read(fixture.store.assets.join("blur.svg")).unwrap(),b"immutable blur marker");
+    }
+
+    #[test]
     fn image_duration_is_one_durable_undo_redo_step() {
         let mut fixture=Fixture::new();
         std::fs::write(fixture.store.assets.join("still.png"),b"immutable image data").unwrap();

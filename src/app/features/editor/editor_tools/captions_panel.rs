@@ -167,9 +167,8 @@ pub(super) fn TranscriptEditorPanel(
                     }
                 }
                 caption_timeline::CaptionStyleControls {session,busy,error,can_undo,can_redo}
-                p {class:"editor-panel-hint","Double-click a caption on the timeline to edit its words or timing."}
+                InfoHint {label:"Caption editing",text:"Double-click a caption on the timeline to edit its words or timing."}
             } else {
-                p { class: "editor-panel-hint", "Manual captions appear in the preview and export." }
             }
         }
     }

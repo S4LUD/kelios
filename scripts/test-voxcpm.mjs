@@ -4,10 +4,24 @@ import {readFileSync} from 'node:fs';
 const read = p => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
 const ui=read('src/app/features/editor/narration_creator.rs');
 const controls=read('src/app/features/editor/voxcpm_controls.rs');
+assert(controls.includes('Maximum 500 characters. Use one line; no tabs or parentheses.'));
+assert(controls.includes('description_count=options.description.chars().count()'));
+assert(controls.includes('VoxCpmOptions::validate_description(&options.description).err()'));
+assert(controls.includes('aria_describedby:"vox-description-help vox-description-error",aria_invalid:description_error.is_some()'));
+assert(controls.includes('if let Some(ref message)=description_error'));
+assert(controls.includes('if let Some(message)=options_error'));
+assert(controls.includes('Line breaks allowed'));
+assert(!controls.includes('maxlength:'), 'Keep pasted guidance/transcripts intact so over-limit errors can be explained rather than silently truncating');
 const native=read('src-tauri/src/app/commands/editor_narration.rs');
 const sidecar=read('src-tauri/src/app/speech/voxcpm.rs');
 const worker=read('scripts/voxcpm_worker.py');
 const css=read('assets/editor/09-creator.css');
+assert.match(css, /#create-voice-dialog:focus\s*\{\s*outline:none;\s*\}/,
+  'The focused voiceover modal shell must not show the native black focus outline');
+assert.match(css, /\.app-dialog :is\(button,input\):focus-visible\s*\{[^}]*outline:2px solid var\(--focus-ring\)/,
+  'Removing the shell outline must preserve keyboard focus indicators on controls');
+assert.doesNotMatch(css, /#create-voice-dialog\s+\*[^}]*outline:\s*(?:none|0)/,
+  'Do not suppress focus indicators throughout the voiceover form');
 const generation=ui.slice(ui.indexOf('footer {class:"voiceover-footer"'));
 assert(generation.includes('voiceover-preview-spinner'), 'Generation activity remains visible outside the scrolling form');
 assert(generation.includes('role:"timer",aria_live:"off"'), 'Elapsed updates must not announce every second');
@@ -17,7 +31,7 @@ assert(ui.includes('if next.section_total>0 || *section_total.peek()==0'), 'Unav
 assert(css.includes('transition:width 350ms ease-out'));
 assert(css.includes('.voiceover-generation-elapsed { flex:0 0 94px'));
 assert(read('src-tauri/src/app/commands/editor_export.rs').includes('app.path().video_dir().ok().filter(|path|path.is_dir())'));
-assert(generation.includes('several minutes, especially for voice cloning on CPU'));
+assert(generation.includes('VoxCPM2 can take several minutes on CPU.'),'A concise slow-CPU notice remains visible during generation');
 assert(ui.includes('generation_started.set(js_sys::Date::now());generation_elapsed.set(0)'));
 assert(ui.includes('if *busy.peek() || *applying.peek()'), 'Timer must not subscribe to generation state and restart inference');
 assert(css.includes('.voiceover-generation-progress { flex:0 0 100%'));

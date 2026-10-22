@@ -20,14 +20,14 @@ fn voiceover_caption_track(project:&ProjectManifest,selected:Option<&str>)->Opti
 }
 
 pub(super) fn request_voiceover(caption_segment:Option<String>) {
-    if !pro_ui().access().ai_editing {request_pro("Voice creation requires Pro.");return;}
+
     if let Some(mut launch)=try_consume_context::<NarrationLaunch>() {launch.request.set(Some(caption_segment));}
 }
 
 #[component]
 pub(super) fn NarrationTrigger() -> Element {
     rsx! {button {class:"editor-caption-generate",onclick:move |_|request_voiceover(None),
-        Volume2 {size:16},span {"Create voiceover"},span {class:"editor-pro-badge","Pro"}}}
+        Volume2 {size:16},span {"Create voiceover"},}}
 }
 
 #[derive(Clone,Copy)]
@@ -38,25 +38,25 @@ pub(super) struct NarrationFeedback {
 
 pub(super) fn can_export_voice(project:&ProjectManifest,id:&str)->bool {
     project.tracks.iter().flat_map(|track|&track.clips).find(|clip|clip.id==id)
-        .is_some_and(|clip|project.assets.iter().any(|asset|asset.id==clip.asset_id && asset.generated && asset.kind==kelios_project::AssetKind::Audio))
+        .is_some_and(|clip|project.assets.iter().any(|asset|asset.id==clip.asset_id && asset.kind==kelios_project::AssetKind::Audio))
 }
 
 #[derive(Deserialize)]
 struct VoiceExportResult {canceled:bool,destination:Option<String>}
 pub(super) fn export_voice_clip(id:String,session:Signal<Option<EditorSessionInfo>>,mut error:Signal<String>) {
     if editor_commands::editor_edits_pending(){error.set("Wait for the current edit to save before exporting.".into());return;}
-    if !pro_ui().access().ai_editing {request_pro("Voiceover export requires Pro.");return;}
+
     let Some(owner)=session.peek().as_ref().cloned() else{return;};
     if !can_export_voice(&owner.project,&id){return;}
     let Some(revision)=owner.edit_revision.clone() else{return;};
     let Some(mut feedback)=try_consume_context::<NarrationFeedback>() else{return;};
-    feedback.notice.set("Preparing voiceover export…".into());
+    feedback.notice.set("Preparing audio export…".into());
     spawn(async move {
         let result=caption_call::<VoiceExportResult>("export_editor_voice_clip",serde_json::json!({"clipId":id,"expectedRevision":revision})).await;
         if !session.peek().as_ref().is_some_and(|current|current.output_path==owner.output_path && current.native_session_id()==owner.native_session_id()){return;}
-        if feedback.notice.peek().as_str()=="Preparing voiceover export…"{feedback.notice.set(String::new());}
+        if feedback.notice.peek().as_str()=="Preparing audio export…"{feedback.notice.set(String::new());}
         match result {
-            Ok(result) if !result.canceled=>feedback.notice.set(format!("Voiceover exported: {}",result.destination.unwrap_or_default())),
+            Ok(result) if !result.canceled=>feedback.notice.set(format!("Audio exported: {}",result.destination.unwrap_or_default())),
             Ok(_)=>{},Err(message)=>error.set(message),
         }
     });
@@ -96,13 +96,16 @@ fn voiceover_elapsed(seconds:u64)->String {
 mod preview_tests {
     use super::*;
     #[test]
-    fn voice_export_only_targets_generated_audio_clips() {
+    fn audio_export_targets_imported_and_generated_audio_clips() {
         let mut project=ProjectManifest::new("export",5.0,30);
+        project.add_recording_track(TrackKind::Screen,"screen.mp4");
         for (id,generated) in [("voice",true),("music",false)] {
             project.assets.push(kelios_project::ProjectAsset{id:id.into(),kind:kelios_project::AssetKind::Audio,display_name:None,is_element:false,generated,relative_path:format!("{id}.wav"),duration_ticks:1_000_000,waveform:None});
             project.apply_edit(EditOperation::AddAssetToTimeline{asset_id:id.into(),timeline_start_ticks:0,as_element:false}).unwrap();
         }
-        for clip in project.tracks.iter().flat_map(|track|&track.clips) {assert_eq!(can_export_voice(&project,&clip.id),clip.asset_id=="voice");}
+        for clip in project.tracks.iter().flat_map(|track|&track.clips) {
+            assert_eq!(can_export_voice(&project,&clip.id),matches!(clip.asset_id.as_str(),"voice"|"music"));
+        }
         assert!(!can_export_voice(&project,"deleted"));
     }
     #[test]
@@ -229,7 +232,7 @@ pub(super) fn NarrationCreator(
         let Some(segment)=(launch.request)() else {return;};
         launch.request.set(None);
         if *busy.peek() || *applying.peek() {return;}
-        if !pro_ui().access().ai_editing {request_pro("Voice creation requires Pro.");return;}
+
         let track=session.peek().as_ref().and_then(|active|voiceover_caption_track(&active.project,segment.as_deref()));
         if segment.is_some() && track.is_none() {return;}
         caption_track.set(track);
@@ -417,7 +420,7 @@ pub(super) fn NarrationCreator(
             div {class:"app-dialog-body editor-tools-body voiceover-body",
                 div {class:"voiceover-intro",
                     span {class:"voiceover-icon",aria_hidden:"true",AudioLines {size:23,stroke_width:2}}
-                    div {h3 {if engine()=="voxcpm2"{"Multilingual narrator"}else{"English narrator"}} p {"Create a voiceover on your device."}}
+                    div {h3 {if engine()=="voxcpm2"{"Multilingual narrator"}else{"English narrator"}}}
                 }
                 section {class:"voiceover-configuration",aria_label:"Voice configuration",
                 label {class:"voiceover-script-label","Voice engine",
@@ -443,13 +446,12 @@ pub(super) fn NarrationCreator(
                     creator_audio_player::MicrophoneSamplePlayer {
                         source:if open(){voice_preview_source(&voice_id())}else{None},available:open()&&!busy()&&!applying(),
                         on_play:move |_|{if playing() {toggle_editor_preview(playing,playhead_seconds);}}}
-                    p {class:"voiceover-note","A short sample. Nothing is added to your project."}
                 }
                 }
                 }
                 section {class:"voiceover-content",aria_label:"Voiceover content",
                 if caption_track().is_some() && caption_segment().is_some() {
-                    p {class:"voiceover-note","Selected caption only. Adds a new audio clip; existing audio is kept."}
+                    p {class:"voiceover-note","Selected caption only"}
                 }
                 div {class:"segmented app-choice-switch voiceover-source-switch",role:"group",aria_label:"Voiceover source",
                 button {class:if caption_track().is_some(){"seg active"}else{"seg"},aria_pressed:caption_track().is_some(),disabled:busy()||applying()||!has_captions,
@@ -478,7 +480,7 @@ pub(super) fn NarrationCreator(
                             if transcript.segments.len()>50 {p {class:"voiceover-note","Showing the first 50 clips. All captions will be used."}}
                         }
                     }
-                    p {class:"voiceover-note","Starts at normal speed. If needed, speech speeds up only enough to fit—up to 20%. Voice clips match your captions’ start and end. Longer lines need more caption time or shorter text."}
+                    InfoHint {label:"Caption voiceover timing",text:"Starts at normal speed. If needed, speech speeds up only enough to fit—up to 20%. Voice clips match your captions’ start and end. Longer lines need more caption time or shorter text. Adds a new audio clip; existing audio is kept."}
                 } else {
                     label {class:"voiceover-script-label voiceover-writing-area","Your script",
                         textarea {class:"app-text-field",aria_label:"Voiceover text",rows:"5",maxlength:"4000",value:"{text}",disabled:busy()||applying(),placeholder:"What would you like the narrator to say?",oninput:move |event|text.set(event.value())}}
@@ -517,11 +519,7 @@ pub(super) fn NarrationCreator(
                             span {class:"voiceover-generation-fill",style:format!("width:{:.3}%;",if section_total()>0 {section_completed().min(section_total()) as f64*100.0/section_total() as f64}
                                 else if total()>1 {completed().min(total()) as f64*100.0/total() as f64}else{0.0})}
                         }
-                            p {class:"voiceover-generation-hint",
-                                if applying() {"Finishing the saved audio. Your existing media is kept."}
-                                else if engine()=="voxcpm2" {"VoxCPM2 can take several minutes, especially for voice cloning on CPU. You can cancel generation below."}
-                                else {"Generating speech on your device. You can cancel generation below."}
-                            }
+                        if !applying() && engine()=="voxcpm2" {p {class:"voiceover-generation-hint","VoxCPM2 can take several minutes on CPU."}}
                     }
                 }
                 button {class:"secondary compact",disabled:applying(),onclick:move |_|{cancel.call(());open.set(false);},if busy(){"Cancel generation"}else if vox.installing(){"Continue editing"}else{"Close"}}

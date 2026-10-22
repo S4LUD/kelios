@@ -29,13 +29,12 @@
 .editor-tools-heading > strong { flex:1; color:var(--text); font-size:17px; font-weight:650; letter-spacing:-.02em; line-height:1.3; }
 button.editor-creator-trigger, button.editor-caption-generate, button.editor-transcript-import, button.editor-caption-playhead { display:inline-flex; width:auto; min-width:0; min-height:32px; padding:6px 10px; align-items:center; justify-content:center; gap:8px; color:var(--text-soft); background:var(--control-surface); border:1px solid var(--line-strong); border-radius:8px; box-shadow:none; font-size:12px; font-weight:550; line-height:1.4; }
 button.editor-creator-trigger:hover, button.editor-caption-generate:hover, button.editor-transcript-import:hover, button.editor-caption-playhead:hover { color:var(--text); background:var(--control-surface-hover); filter:none; transform:none; }
-.editor-pro-badge { display:inline-flex; min-height:20px; padding:2px 7px; flex:0 0 auto; align-items:center; justify-content:center; color:#a9edfa; background:rgba(169,237,250,.12); border:1px solid rgba(169,237,250,.35); border-radius:6px; font-size:10px; font-weight:750; letter-spacing:.06em; line-height:1; text-transform:uppercase; white-space:nowrap; }
 button.editor-caption-generate { width:100%; justify-content:center; }
 /* A direct drawer action must not inherit global button { flex:1 }, which
    consumes spare vertical space in the Audio panel's column layout. */
 .editor-tools-body > button.editor-caption-generate { flex:0 0 auto; }
 button.editor-caption-generate, button.editor-transcript-import, button.editor-caption-playhead { border:0; }
-button.editor-caption-generate > span:not(.editor-pro-badge) { flex:0 1 auto; text-align:center; }
+button.editor-caption-generate > span { flex:0 1 auto; text-align:center; }
 .editor-tools-content { display: flex; min-width: 0; min-height: 0; padding: 0; flex:1; flex-direction: column; }
 .editor-tools-content > header h2 { flex:1; }
 .editor-tools-content > header { display: flex; min-height: 60px; padding: 12px 18px; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid rgba(255,255,255,.07); }

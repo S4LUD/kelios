@@ -1,0 +1,25 @@
+// Offline wiring guards. Actual export pixels are tested by Rust/FFmpeg.
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+const controls=read('src/app/features/editor/editor_tools/element_controls.rs');
+for(const field of ['blur-width','blur-height','blur-strength']) assert(controls.includes(field));
+assert(controls.includes('if let Some(blur)=visual.region_blur'));
+assert(controls.includes('does not track moving subjects'));
+assert(controls.includes('review the exported video'));
+assert(read('src/app/features/editor/editor_tools/elements_panel.rs').includes('Add blur region'));
+assert(read('assets/native-editor-preview.js').includes('!stage.querySelector(".editor-preview-blur-region")'));
+const preview=read('src/app/features/editor/preview/element_drag.rs');
+assert(preview.includes('visual.blur_rect_milli()'));
+assert(preview.includes('f64::from(blur.strength_percent)/5000.0'));
+const css=read('assets/editor/06-preview.css');
+assert(css.includes('backdrop-filter:blur(var(--region-blur-sigma))'));
+assert(css.includes('.editor-preview-blur-region { z-index:7; background:#76849e; }'));
+const graph=read('crates/kelios-encode/src/editor_export_graph.rs');
+assert(graph.includes('clip.visual.blur_rect_milli()'));
+assert(graph.includes('f64::from(blur.strength_percent)/5000.0'));
+assert(graph.includes("gte(t,{start:.6})*lt(t,{end:.6})"));
+assert(graph.indexOf('append_region_blurs(project,')<graph.indexOf('if super::editor_caption_export::prepare_caption_script('));
+assert(read('crates/kelios-encode/src/export_graph/media_overlays.rs').includes('if clip.visual.region_blur.is_some() {continue;}'));
+assert(Number(read('crates/kelios-project/src/lib.rs').match(/CURRENT_SCHEMA_VERSION: u32 = (\d+)/)?.[1])>=29);
+console.log('PASS: region blur UI, WebView fallback, shared geometry/strength, timed export and version gating. Desktop visuals not covered.');

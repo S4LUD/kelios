@@ -153,6 +153,10 @@ impl ProjectManifest {
                 self.captions_enabled = enabled;
             }
             EditOperation::SetCaptionStyle { style } => self.caption_style = style,
+            EditOperation::SetCaptionHighlight {enabled,color_rgb} => {
+                if color_rgb>0xffffff {return Err(ProjectEditError::InvalidTranscriptText);}
+                self.caption_highlight=CaptionHighlight{enabled,color_rgb};
+            }
             EditOperation::AddCaption {
                 start_ticks,
                 end_ticks,

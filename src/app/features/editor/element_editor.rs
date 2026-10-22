@@ -231,6 +231,7 @@ pub(super) fn SelectedElementEditor(
     } else {
         match design.as_ref().map(|design| design.kind.as_str()) {
             Some("text") => "Text",
+            Some("blur") => "Blur region",
             Some("rectangle") => "Rectangle",
             Some("circle") => "Circle",
             Some("arrow") => "Arrow",
@@ -248,7 +249,7 @@ pub(super) fn SelectedElementEditor(
             on_trim:move |_|submit_editor_edit(EditOperation::TrimAudioToVideoEnd{clip_id:selected_clip()},session,busy,error,can_undo,can_redo),
                 div { class: "app-dialog-body editor-tools-body element-settings-body",
                     id:"editor-element-settings-body", role:"region", aria_label:if audio {"Audio settings controls"}else{"Element settings controls"}, tabindex:"0",
-                    p { class: "editor-panel-hint", if audio {"Drag the title bar to move this window. Changes apply to playback and export."}else{"Drag the title bar to move this window. Changes appear in the preview."} }
+                    InfoHint {label:"Clip settings",text:if audio {"Drag the title bar to move this window. Changes apply to playback and export."}else{"Drag the title bar to move this window. Changes appear in the preview."}}
                     if audio {
                         editor_tools_panel::AudioClipControls {key:"{clip.id}",clip,session,busy,error,can_undo,can_redo}
                     } else {
@@ -409,7 +410,7 @@ fn ElementContextMenu(
                     disabled:busy()||editor_commands::editor_edits_pending(),
                     title:"Save this clip as WAV with its trims, speed, volume, fades and mute applied",
                     onclick:move |_|{if let Some(export)=on_export{export.call(());}},
-                    lucide_dioxus::Download {size:15} "Export voiceover…"}
+                    lucide_dioxus::Download {size:15} "Export audio…"}
             }
         }
     }

@@ -205,6 +205,7 @@ pub fn instruction(call: ValidatedCall) -> Result<Instruction, String> {
                 entrance_animation: a.entrance.map(|v| enum_value(&v)).transpose()?,
                 exit_animation: a.exit.map(|v| enum_value(&v)).transpose()?,
                 animation_duration_ticks: a.animation_duration.map(|v| v.value()).transpose()?,
+                region_blur: None,
             };
             if patch == ElementVisualPatch::default() {
                 return Err("empty element patch".into());

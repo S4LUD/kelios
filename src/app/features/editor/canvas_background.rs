@@ -59,7 +59,7 @@ pub(super) fn CanvasBackgroundControls(
             inert:(shown.mode!=CanvasBackgroundMode::BlurredVideo).then_some(""),aria_hidden:shown.mode!=CanvasBackgroundMode::BlurredVideo,
             div {class:"canvas-ambient-options-inner",
             if background_visible {
-            p {class:"editor-panel-hint","A frosted-glass backdrop with soft diffusion and a subtle sheen. Your video stays sharp."}
+            InfoHint {label:"Glass background",text:"A frosted-glass backdrop with soft diffusion and a subtle sheen. Your video stays sharp."}
             for (blur,label,value) in [(true,"Glass strength",shown.blur_percent),(false,"Background dimming",shown.dim_percent)] {
                     label {class:"editor-canvas-setting",span {"{label}: {value}%"}
                         SettingsSlider {class:"canvas-ambient-slider",aria_label:label,value:f64::from(value),min:0.0,max:100.0,step:1.0,disabled:busy(),

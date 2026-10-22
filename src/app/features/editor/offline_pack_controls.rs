@@ -65,11 +65,11 @@ pub(in super::super) fn OfflinePackControl(
                                 p {"{job.elapsed_seconds / 60}:{job.elapsed_seconds % 60:02} elapsed"}
                                 if job.state=="downloading" {p {"File {job.file_index} / {job.file_count} · {job.amount()} · {size(job.bytes_per_second)}/s"}}
                             }
-                            p {class:"voiceover-note","You can close this dialog and keep editing. Installation continues in the background."}
+                            InfoHint {label:"Background download",text:"You can close this dialog and keep editing. Installation continues in the background."}
                             button {r#type:"button",class:"secondary compact",onclick:move |_|{let id=cancel_id.clone();spawn(async move{if let Err(e)=caption_call::<bool>("cancel_editor_offline_pack_download",serde_json::json!({"packId":id})).await {if let Ok(mut value)=error.try_write(){*value=e;}}});},"Cancel installation"}
                         }
                     }else {
-                        p {class:"voiceover-note","One-time download · approximately {size(view.download_bytes_hint)}. Works offline after installation."}
+                        p {class:"voiceover-note","Download: ~{size(view.download_bytes_hint)} · Offline after installation"}
                         if let Some(message)=job.error {p {role:"alert",class:"editor-caption-form-error","{message}"}}
                         if job.state=="canceled" {p {class:"voiceover-note","Installation canceled. Retry to resume the download."}}
                         button {r#type:"button",class:"app-primary-action",disabled:starting(),onclick:move |_|{

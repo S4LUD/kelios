@@ -13,7 +13,7 @@ async fn set_camera_picture(
     if !picture.neutral() {
         if let Err(error) = native_feature_access(&app)
             .await
-            .require(licensing::policy::Feature::AdvancedCamera)
+            .require(feature_policy::Feature::AdvancedCamera)
         {
             return OpResult::err(error);
         }
@@ -103,9 +103,13 @@ mod camera_picture_preferences_tests {
         };
         current.camera_picture.brightness = 25;
         current.camera_zoom_percent=175;
+        current.camera_avatar_zoom_percent=225;
+        current.camera_avatar_vertical_percent=20;
         preserve_live_camera_appearance(&mut submitted, &current);
         assert_eq!(submitted.camera_picture, current.camera_picture);
         assert_eq!(submitted.camera_zoom_percent,175);
+        assert_eq!(submitted.camera_avatar_zoom_percent,225);
+        assert_eq!(submitted.camera_avatar_vertical_percent,20);
         assert_eq!(submitted.camera_background, current.camera_background);
         assert_eq!(
             submitted.camera_background_path,

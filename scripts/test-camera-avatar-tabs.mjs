@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+const panel=read('src/app/features/recorder/camera_controls.rs');
+const avatar=read('src/app/features/recorder/camera_avatar.rs');
+const css=read('assets/overlays/02-floating-controls.css');
+assert.match(panel,/class:"camera-avatar-tab",hidden:tab\(\)!="avatar",\s*super::camera_avatar::CameraAvatarControls/);
+assert.doesNotMatch(panel,/if tab\(\)=="avatar"\s*\{\s*super::camera_avatar::CameraAvatarControls/);
+assert.match(panel,/else if tab\(\)=="enhance"/);
+assert.match(panel,/class:"camera-appearance-footer",hidden:tab\(\)=="avatar"/);
+assert.match(css,/\.camera-appearance-footer\[hidden\]\s*\{display:none;/);
+assert.match(css,/#camera-appearance-panel\s*\{[^}]*height:min\(560px,var\(--camera-popup-max-height,560px\)\)/);
+assert.match(css,/\.camera-avatar-tab\[hidden\]\s*\{display:none;/);
+assert.doesNotMatch(avatar,/fit_recording_menu_to_content|use_reactive!/);
+assert.doesNotMatch(panel,/let layout = \(tab\(\)/);
+console.log('PASS: Avatar stays mounted, inactive content is hidden, panel height is stable and status polling cannot resize the host. Live desktop paint remains manual QA.');

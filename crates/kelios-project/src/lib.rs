@@ -20,7 +20,7 @@ pub use video_effect_scopes::{
     ResolvedVideoFilterScope, TransitionEditScope, VideoCut, VideoFilterScope,
 };
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 28;
+pub const CURRENT_SCHEMA_VERSION: u32 = 30;
 pub const MIN_CURSOR_SIZE_PERCENT: u16 = 50;
 pub const MAX_CURSOR_SIZE_PERCENT: u16 = 200;
 pub const fn default_cursor_size_percent() -> u16 {
@@ -30,6 +30,7 @@ pub fn cursor_size_scale(percent: u16) -> f64 {
     f64::from(percent.clamp(MIN_CURSOR_SIZE_PERCENT, MAX_CURSOR_SIZE_PERCENT)) / 100.0
 }
 pub const TIMELINE_TICKS_PER_SECOND: u32 = 1_000_000;
+#[cfg(test)] mod region_blur_tests;
 
 #[path = "schema/elements.rs"]
 mod elements_schema;
@@ -56,11 +57,14 @@ pub use timeline_schema::{FrameRate, ProjectTrack, Timebase, TimelineClip, Track
 #[path = "schema/transcripts.rs"]
 mod transcripts_schema;
 pub use transcripts_schema::{CaptionStyle, TranscriptSegment, TranscriptTrack, TranscriptWord};
+mod caption_highlight;
+pub use caption_highlight::{CaptionHighlight, CaptionSync, SyncedCaptionWord, CaptionSyncState};
+#[cfg(test)] mod caption_highlight_tests;
 
 #[path = "schema/visual.rs"]
 mod visual_schema;
 pub use visual_schema::{
-    CompositionRect, ElementAnimation, ElementVisualPatch, VisualAdjustment, VisualMask,
+    CompositionRect, ElementAnimation, ElementVisualPatch, VisualAdjustment, VisualMask, RegionBlur,
     default_camera_composition,
 };
 

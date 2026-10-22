@@ -1,6 +1,9 @@
 // Whole edited-track captions: local English recognition, bounded source chunks,
 // cancellation, immutable revision ownership and review before publication.
 struct CaptionJob {
+    sync_words:bool,
+    track_id:String,
+    caption_snapshot:Option<TranscriptTrack>,
     id: String,
     revision: EditorRevision,
     output_path: String,
@@ -15,6 +18,7 @@ fn caption_job_slot() -> &'static Mutex<Option<CaptionJob>> {
 }
 #[derive(Serialize)]
 struct CaptionJobStatus {
+    sync_words:bool,
     id: String,
     state: String,
     completed: u64,
@@ -26,6 +30,7 @@ struct CaptionJobStatus {
 #[tauri::command]
 async fn begin_editor_captions(
     track_id: String,
+    sync_words:Option<bool>,
     expected_revision: EditorRevision,
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
@@ -35,11 +40,12 @@ async fn begin_editor_captions(
     }
     if let Err(e) = native_feature_access(&app)
         .await
-        .require(licensing::policy::Feature::CreatorTools)
+        .require(feature_policy::Feature::CreatorTools)
     {
         return OpResult::err(e);
     }
     let state = app.state::<AppState>();
+    let sync_words=sync_words.unwrap_or(false);
     let session = {
         let _coordinator = state.20.lock().unwrap();
         match state.10.lock().unwrap().clone() {
@@ -49,6 +55,13 @@ async fn begin_editor_captions(
     };
     if let Err(e) = expected_revision.require_current(&session.edit_revision) {
         return OpResult::err(e);
+    }
+    if sync_words && session.project.transcripts.first().is_none_or(|t|t.segments.is_empty()) {
+        return OpResult::err("Add captions before syncing words.");
+    }
+    if sync_words && session.project.transcripts.first().is_some_and(|track|
+        !matches!(track.language.as_str(),"und"|"en"|"en-US"|"en-GB") || track.segments.iter().any(|segment|segment.text().chars().any(|ch|ch.is_alphabetic()&&!ch.is_ascii()))) {
+        return OpResult::err("Word sync currently supports English audio and captions only.");
     }
     let chunks = match kelios_project::caption_chunks(&session.project, &track_id) {
         Ok(c) => c,
@@ -63,6 +76,10 @@ async fn begin_editor_captions(
     let completed = Arc::new(AtomicU64::new(0));
     let outcome = Arc::new(Mutex::new(None));
     let mut slot = caption_job_slot().lock().unwrap();
+    if slot.as_ref().is_some_and(|job|job.sync_words && !job.cancel.load(Ordering::Acquire)
+        && job.outcome.lock().unwrap().as_ref().is_some_and(Result::is_ok)) {
+        return OpResult::err("Apply or discard the existing caption word timing before starting another caption job.");
+    }
     if slot
         .as_ref()
         .is_some_and(|j| j.outcome.lock().unwrap().is_none())
@@ -70,6 +87,7 @@ async fn begin_editor_captions(
         return OpResult::err("A caption job is still running. Cancel it before starting another.");
     }
     *slot = Some(CaptionJob {
+        sync_words,track_id:track_id.clone(),caption_snapshot:sync_words.then(||session.project.transcripts[0].clone()),
         id: id.clone(),
         revision: expected_revision.clone(),
         output_path: session.output_path.clone(),
@@ -200,6 +218,11 @@ async fn begin_editor_captions(
                 }
                 let mut transcript = kelios_project::generated_captions(track_id, words, ticks)?;
                 transcript.language = "en".into();
+                if sync_words {
+                    let mut candidate=session.project.clone();
+                    let measured=transcript.segments.iter().flat_map(|segment|segment.words.clone()).collect::<Vec<_>>();
+                    candidate.sync_caption_words(transcript.source_track_id.as_deref().ok_or("Audio track is unavailable.")?,&measured)?;
+                }
                 Ok(transcript)
             },
         ))
@@ -228,15 +251,16 @@ fn get_editor_caption_status(
         Some(Ok(t)) => (
             "ready",
             None,
-            t.segments.iter().map(|s| s.words.len()).sum(),
+            if job.sync_words {job.caption_snapshot.as_ref().map_or(0,|t|t.segments.iter().map(|s|s.text().split_whitespace().count()).sum())}else{t.segments.iter().map(|s| s.words.len()).sum()},
         ),
         Some(Err(e)) => ("failed", Some(e.clone()), 0),
     };
     let preview = match result.as_ref() {
-        Some(Ok(t)) => t.segments.iter().take(10).cloned().collect(),
+        Some(Ok(t)) => job.caption_snapshot.as_ref().unwrap_or(t).segments.iter().take(10).cloned().collect(),
         _ => Vec::new(),
     };
     OpResult::ok(CaptionJobStatus {
+        sync_words:job.sync_words,
         id: job.id.clone(),
         state: state.into(),
         completed: job.completed.load(Ordering::Acquire),
@@ -266,6 +290,7 @@ async fn apply_editor_captions(
     if !editor_proposal_caller_allowed(&window) {
         return OpResult::err("Trusted editor required.");
     }
+    if let Err(e)=native_feature_access(&app).await.require(feature_policy::Feature::CreatorTools){return OpResult::err(e);}
     tauri::async_runtime::spawn_blocking(move || {
         let slot = caption_job_slot().lock().unwrap();
         let Some(job) = slot.as_ref().filter(|j| j.id == request_id) else {
@@ -295,8 +320,16 @@ async fn apply_editor_captions(
             Err(e) => return OpResult::err(e),
         };
         let mut candidate = current.project.clone();
-        candidate.transcripts.clear();
-        candidate.transcripts.push(transcript);
+        let measured=transcript.segments.iter().flat_map(|segment|segment.words.clone()).collect::<Vec<_>>();
+        if job.sync_words {
+            if let Err(e)=candidate.sync_caption_words(&job.track_id,&measured){return OpResult::err(e);}
+        } else {
+            candidate.transcripts.clear();
+            candidate.transcripts.push(transcript);
+            candidate.caption_word_sync.clear();
+            // These are measured ASR words, not the estimated SRT/manual clock.
+            let _=candidate.sync_caption_words(&job.track_id,&measured);
+        }
         candidate.captions_enabled = true;
         let mut history = state.12.lock().unwrap();
         history.ensure_project(&current.output_path);
@@ -305,7 +338,7 @@ async fn apply_editor_captions(
             &current.project,
             &candidate,
             &mut history,
-            "Generated captions".into(),
+            if job.sync_words {"Synced caption words"}else{"Generated captions"}.into(),
             |p| persist_editor_project(&app, &path, p),
         ) {
             return OpResult::err(e);

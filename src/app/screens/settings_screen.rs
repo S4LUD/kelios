@@ -35,7 +35,6 @@ pub(super) fn SettingsScreen(
         .unwrap_or_else(|| "Unavailable".to_owned());
         app_version.set(Some(version));
     });
-    let license = pro_ui();
     let section_title = match settings_section.read().as_str() {
         "general" => "General",
         "recording" => "Recording",
@@ -43,7 +42,6 @@ pub(super) fn SettingsScreen(
         "camera" => "Camera",
         "cursor" => "Cursor",
         "zoom" => "Smart Zoom",
-        "license" => "License",
         "feedback" => "Feedback",
         _ => "Settings",
     };
@@ -148,7 +146,7 @@ pub(super) fn SettingsScreen(
               if settings_section.read().is_empty() {
                 nav { class: "settings-menu", aria_label: "Settings sections",
                   for (value, label) in [("general","General"),("recording","Recording"),("audio","Audio"),("camera","Camera"),
-                    ("cursor","Cursor"),("zoom","Smart Zoom"),("license","License"),("feedback","Feedback")] {
+                    ("cursor","Cursor"),("zoom","Smart Zoom"),("feedback","Feedback")] {
                     button { class: "settings-menu-button", r#type: "button",
                       aria_label: format!("Open {label} settings"), aria_controls: format!("settings-category-{value}"),
                       onclick: move |_| settings_section.set(value.to_string()),
@@ -160,16 +158,16 @@ pub(super) fn SettingsScreen(
               }
               div { class: "settings-category", id: "settings-category-general", hidden: settings_section.read().as_str() != "general",
                 section { class: "settings-panel",
-                div { class: "panel-heading", h3 { "App behavior" } p { "Recording notifications and window behavior" } }
+                div { class: "panel-heading", h3 { "App behavior" } }
                 ToggleRow { label: "Recording-complete notification", note: "Show a native system notification after saving.", value: notifications, disabled: busy() || recording }
                 ToggleRow { label: "Minimize while recording", note: "Hide the main Kelios window and taskbar entry during capture.", value: minimize, disabled: busy() || recording }
             }
               }
               div { class: "settings-category", id: "settings-category-recording", hidden: settings_section.read().as_str() != "recording",
                 section { class: "settings-panel",
-                  div { class: "panel-heading", h3 { "Recording" } p { "Defaults for new recordings" } }
+                  div { class: "panel-heading", h3 { "Recording" } }
                   div { class: "format-row",
-                    div { class: "setting-copy", span { class: "format-label", "Countdown" } span { class: "setting-note", "Delay before recording begins" } }
+                    div { class: "setting-copy", span { class: "format-label", "Countdown" } }
                     div { class: "segmented",
                         for value in [0u64, 3, 5, 10] {
                             button { class: if countdown() == value { "seg active" } else { "seg" }, disabled: busy() || recording, onclick: move |_| countdown.set(value), if value == 0 { "Off" } else { "{value}s" } }
@@ -190,13 +188,18 @@ pub(super) fn SettingsScreen(
               }
               div { class: "settings-category", id: "settings-category-camera", hidden: settings_section.read().as_str() != "camera",
                 CameraSettings { recording, busy, cam_devices: camera_devices, camera_sel: preferences.camera, camera_background: preferences.camera_background, camera_background_name: preferences.camera_background_name, camera_background_path: preferences.camera_background_path, camera_background_color: preferences.camera_background_color, camera_background_busy, corner: preferences.camera_corner, show_corner: true, error }
+                if settings_section.read().as_str() == "camera" {
+                    section {class:"settings-panel settings-camera-avatar",
+                        super::camera_avatar::CameraAvatarControls {settings:true}
+                    }
+                }
             section { class: "settings-panel",
-                div { class: "panel-heading", h3 { "Camera appearance" } p { "Default shape and size; drag the preview to set its position" } }
+                div { class: "panel-heading", h3 { "Camera appearance" } InfoHint {label:"Camera appearance",text:"Default shape and size. Drag the preview to change its position."} }
                 div { class: "format-row", span { class: "format-label", "Shape" }
                     div { class: "segmented",
                         button { class: if camera_shape() == "circle" { "seg active" } else { "seg" }, disabled: busy() || recording, onclick: move |_| update_camera_appearance(String::from("circle"), camera_size(), camera_shape, camera_size, error), "Circle" }
-                        button { class: if camera_shape() == "rectangle" { "seg active" } else { "seg" }, disabled: busy() || recording, onclick: move |_| { if license.access().advanced_camera { spawn(update_camera_appearance(String::from("rectangle"), camera_size(), camera_shape, camera_size, error)); } else { request_pro("Custom camera shapes require Pro. Circle, basic size and position remain Free."); } }, "Rectangle · Pro" }
-                        button { class: if camera_shape() == "portrait" { "seg active" } else { "seg" }, disabled: busy() || recording, onclick: move |_| { if license.access().advanced_camera { spawn(update_camera_appearance(String::from("portrait"), camera_size(), camera_shape, camera_size, error)); } else { request_pro("Portrait camera styling requires Pro."); } }, "Portrait · Pro" }
+                        button { class: if camera_shape() == "rectangle" { "seg active" } else { "seg" }, disabled: busy() || recording, onclick: move |_| { spawn(update_camera_appearance(String::from("rectangle"), camera_size(), camera_shape, camera_size, error)); }, "Rectangle" }
+                        button { class: if camera_shape() == "portrait" { "seg active" } else { "seg" }, disabled: busy() || recording, onclick: move |_| { spawn(update_camera_appearance(String::from("portrait"), camera_size(), camera_shape, camera_size, error)); }, "Portrait" }
                     }
                 }
                 div { class: "format-row", span { class: "format-label", "Size" }
@@ -209,7 +212,7 @@ pub(super) fn SettingsScreen(
                 div { class: "format-row",
                     div { class: "setting-copy",
                         span { class: "format-label", "Mirror camera" }
-                        span { class: "setting-note", "Flip the preview and recorded camera track horizontally" }
+                        InfoHint {label:"Mirror camera",text:"Flips the preview and recorded camera track horizontally."}
                     }
                     div { class: "segmented",
                         button { class: if (preferences.camera_mirror)() { "seg active" } else { "seg" }, disabled: busy() || recording, onclick: move |_| set_camera_mirror(true), "On" }
@@ -224,7 +227,7 @@ pub(super) fn SettingsScreen(
                   div { class: "format-row cursor-size-setting",
                     div { class: "setting-copy",
                         span { class: "format-label", "Cursor size" }
-                        span { class: "setting-note", "Custom size · Pro" }
+                        span { class: "setting-note", "Custom size" }
                     }
                     div { class: "volume-control",
                         SettingsSlider {
@@ -234,14 +237,10 @@ pub(super) fn SettingsScreen(
                             max: f64::from(kelios_project::MAX_CURSOR_SIZE_PERCENT),
                             step: 5.0, value: f64::from(cursor_size()),
                             disabled: busy() || recording,
-                            oninput: move |value: f64| { if license.access().advanced_cursor || value.round() as u16 == 100 { cursor_size.set(value.round() as u16); } else { request_pro("Custom cursor size requires Pro. The default 100% cursor remains Free."); } },
+                            oninput: move |value: f64| { cursor_size.set(value.round() as u16); },
                             oncommit: move |_value: f64| {},
                         }
                         output { class: "volume-value", "{cursor_size}%" }
-                        if !license.access().advanced_cursor && cursor_size() != 100 {
-                            button { class: "license-secondary", disabled: busy() || recording,
-                                onclick: move |_| cursor_size.set(100), "Default" }
-                        }
                     }
                     div { class: "cursor-size-preview", aria_label: "Cursor previews",
                         for (label, source) in SETTINGS_CURSOR_PREVIEWS.iter() {
@@ -262,21 +261,18 @@ pub(super) fn SettingsScreen(
               div { class: "settings-category", id: "settings-category-zoom", hidden: settings_section.read().as_str() != "zoom",
                 section { class: "settings-panel",
                   div { class: "panel-heading", h3 { "Smart Zoom" } p { "Automatically follow clicks and typing" } }
-                  ToggleRow { label: "Smart Zoom", note: if license.access().smart_zoom { "Follow clicks and typing. Original media stays untouched." } else { "Free preview · Applying and exporting Smart Zoom requires Pro." }, value: preferences.auto_zoom_enabled, disabled: busy() || recording }
+                  ToggleRow { label: "Smart Zoom", note: "Follow clicks and typing. Original media stays untouched.", value: preferences.auto_zoom_enabled, disabled: busy() || recording }
                 if *preferences.auto_zoom_enabled.read() {
                     ChoiceRow { label: "Zoom intensity", values: vec![("subtle", "Subtle"), ("balanced", "Balanced"), ("close", "Close")], selected: preferences.auto_zoom_intensity, disabled: busy() || recording }
                     ChoiceRow { label: "Zoom motion", values: vec![("smooth", "Smooth"), ("responsive", "Responsive")], selected: preferences.auto_zoom_motion, disabled: busy() || recording }
                 }
                 }
               }
-              div { class: "settings-category", id: "settings-category-license", hidden: settings_section.read().as_str() != "license",
-                license_settings::LicenseSettings {}
-              }
               div { class: "settings-category", id: "settings-category-feedback", hidden: settings_section.read().as_str() != "feedback",
                 feedback_settings::FeedbackSettings {}
               }
               if !error.read().is_empty() { p { class: "error", "{error}" } }
-              if !matches!(settings_section.read().as_str(), "feedback" | "license") && preferences.autosave_status.read().as_str() == "error" {
+              if !matches!(settings_section.read().as_str(), "feedback") && preferences.autosave_status.read().as_str() == "error" {
                 p { class: "settings-autosave-error", role: "alert",
                     title: preferences.autosave_error.read().clone(),
                     "Couldn't save settings"
@@ -316,7 +312,7 @@ async fn update_camera_appearance(
 #[component]
 fn ToggleRow(label: String, note: String, value: Signal<bool>, disabled: bool) -> Element {
     let mut value = value;
-    rsx! { div { class: "format-row", div { class: "setting-copy", span { class: "format-label", "{label}" } span { class: "setting-note setting-note-wrap", "{note}" } } div { class: "segmented", button { class: if value() { "seg active" } else { "seg" }, disabled, onclick: move |_| value.set(true), "On" } button { class: if !value() { "seg active" } else { "seg" }, disabled, onclick: move |_| value.set(false), "Off" } } } }
+    rsx! { div { class: "format-row", div { class: "setting-copy", span { class: "format-label", "{label}" } if note.starts_with("Required") {span {class:"setting-note setting-note-wrap","{note}"}} else if !note.is_empty() {InfoHint {label:label.clone(),text:note}} } div { class: "segmented", button { class: if value() { "seg active" } else { "seg" }, disabled, onclick: move |_| value.set(true), "On" } button { class: if !value() { "seg active" } else { "seg" }, disabled, onclick: move |_| value.set(false), "Off" } } } }
 }
 
 #[component]

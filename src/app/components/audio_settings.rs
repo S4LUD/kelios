@@ -34,7 +34,6 @@ pub(super) fn AudioSettings(
             div {
                 class: "panel-heading",
                 h3 { "Audio" }
-                p { "Microphone and system sound sources" }
             }
          div {
             class: "format-row",
@@ -86,7 +85,6 @@ pub(super) fn AudioSettings(
             class: "format-row",
             div { class: "setting-copy",
                 span { class: "format-label", "Microphone volume" }
-                span { class: "setting-note", "Recorded input gain" }
             }
             div { class: "volume-control",
                 SettingsSlider {
@@ -108,14 +106,11 @@ pub(super) fn AudioSettings(
             div {
                 class: "setting-copy",
                 span { class: "format-label", "Voice processing" }
-                span {
-                    class: "setting-note setting-note-wrap",
-                    {match voice_processing.read().as_str() {
+                InfoHint {label:"Voice processing",text:match voice_processing.read().as_str() {
                         "off" => "Raw microphone audio without processing.",
                         "studio" => "Noise reduction, voice leveling, EQ, and compression after recording.",
                         _ => "Noise reduction after recording. Original audio is kept.",
-                    }}
-                }
+                    }.to_owned()}
             }
             div {
                 class: "segmented voice-processing-options",
@@ -142,7 +137,7 @@ pub(super) fn AudioSettings(
          div { class: "format-row voice-processing-row",
             div { class: "setting-copy",
                 span { class: "format-label", "Noise suppression" }
-                span { class: "setting-note setting-note-wrap", "Processes your microphone after recording, entirely offline." }
+                InfoHint {label:"Noise suppression",text:"Processes your microphone after recording, entirely offline."}
             }
             SettingsSelect {
                 aria_label: "Noise suppression model",
@@ -204,7 +199,6 @@ pub(super) fn AudioSettings(
             class: "format-row",
             div { class: "setting-copy",
                 span { class: "format-label", "System audio volume" }
-                span { class: "setting-note", "Recorded input gain" }
             }
             div { class: "volume-control",
                 SettingsSlider {

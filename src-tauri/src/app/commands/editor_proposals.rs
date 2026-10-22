@@ -88,7 +88,7 @@ async fn begin_editor_proposal_preparation(
     if !editor_proposal_caller_allowed(&window) {
         return OpResult::err("proposal commands require the trusted Windows editor window");
     }
-    if let Err(e) = native_feature_access(&app).await.require(licensing::policy::Feature::AiEditing) { return OpResult::err(e); }
+    if let Err(e) = native_feature_access(&app).await.require(feature_policy::Feature::AiEditing) { return OpResult::err(e); }
     match tauri::async_runtime::spawn_blocking(move || {
         let state: State<AppState> = app.state();
         begin_editor_proposal_preparation_blocking(expected_revision, state)

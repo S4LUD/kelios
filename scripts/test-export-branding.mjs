@@ -1,23 +1,26 @@
-import {readEditorCssSources} from './read-editor-css-sources.mjs';
-import {readEditorPreviewSources} from './read-editor-panel-sources.mjs';
+// License-free export regression contract. Rendering is covered by Rust/FFmpeg tests.
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {readFileSync,existsSync,readdirSync} from 'node:fs';
 const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
 const native=read('src-tauri/src/app/commands/editor_export.rs');
 const encode=read('crates/kelios-encode/src/editor_export.rs');
-const preview=readEditorPreviewSources();
-assert.equal((native.match(/licensed_export_quality\(requested_quality, access\)/g)||[]).length,2,'Authorize before and after the destination picker');
-assert.match(native,/Quality::Standard \| Quality::FreeStandard => Ok\(if access.high_export \{ Quality::Standard \} else \{ Quality::FreeStandard \}\)/);
-assert.match(encode,/quality != EditorExportQuality::Original/, 'Only Pro Original can stream-copy video');
-assert(encode.indexOf('kelios_project::EXPORT_WATERMARK_SVG.as_bytes()')>encode.indexOf('let capped = free_output_dimensions'));
-assert.match(encode,/eof_action=repeat:repeatlast=1:shortest=0/,'Static logo must persist without shortening video');
-assert.match(preview,/if !license.access\(\).high_export && project.has_timeline_content\(\)/);
-assert.match(preview,/dangerous_inner_html:kelios_project::EXPORT_WATERMARK_SVG/);
-assert.match(read('src/app/features/editor/editor_export.rs'),/Free exports include the Kelios logo/);
-const svg=read('crates/kelios-project/assets/export-watermark.svg');
-assert.doesNotMatch(svg,/currentColor|prefers-color-scheme|<script|href=/);
-assert.match(readEditorCssSources(),/\.editor-export-watermark \{[^}]*pointer-events:none;/);
-const batch=read('src-tauri/src/app/commands/editor_batch_export.rs')+'\n'+read('src-tauri/src/app/commands/editor_batch_export/social.rs');
-assert.match(batch,/quality: preview_quality/,'Social previews must not accidentally brand Pro output');
-assert.match(batch,/licensed_export_quality\(export_quality, access\)/,'Batch exports must use the same native branding policy');
-console.log('PASS: native-only branding selection, final compositing, persistent logo, shared preview artwork and Free disclosure. Pixel rendering is verified by Rust/FFmpeg tests.');
+const policy=read('src-tauri/src/app/feature_policy.rs');
+for(const field of ['high_export','source_export','smart_zoom','advanced_cursor','advanced_camera','ai_editing'])
+  assert.match(policy,new RegExp(field+': true'));
+assert.match(policy,/pub fn require[^\n]*Ok\(\(\)\)/);
+assert.match(native,/Quality::FreeStandard => Quality::Standard/);
+assert.doesNotMatch(encode,/EXPORT_WATERMARK_SVG|kelios-export-watermark\.png|branded_output|free_output_dimensions/);
+assert.match(encode,/quality != EditorExportQuality::Original/,'Source quality retains lossless copy when valid');
+assert.match(native,/assert_eq!\(project, original\)/,'Legacy export options must preserve effects');
+for (const file of ['src/app/components/pro_features.rs','src/app/components/license_settings.rs','src-tauri/src/app/licensing/mod.rs'])
+  assert.equal(existsSync(new URL('../'+file,import.meta.url)),false,file+' must be retired');
+function sources(path) {
+  return readdirSync(new URL('../'+path,import.meta.url),{withFileTypes:true}).flatMap(entry=>
+    entry.isDirectory()?sources(path+'/'+entry.name):entry.name.endsWith('.rs')?[path+'/'+entry.name]:[]);
+}
+for (const path of sources('src')) assert.doesNotMatch(read(path),/request_pro|pro_ui\(|editor-pro-badge|"Activate Pro"|"License key"/,path);
+const root=read('src-tauri/src/lib.rs');
+assert.doesNotMatch(root,/get_license_features|get_license_status|update_license|licensing::Service/);
+assert.match(read('src-tauri/src/app/commands/feedback.rs'),/feedback_identity::Service/);
+assert.doesNotMatch(read('kelios-homepage/src/App.tsx'),/requires? Pro|Activate Pro/);
+console.log('PASS: all local capabilities enabled; no activation, Pro UI, export watermark or effect downgrades; feedback independent.');

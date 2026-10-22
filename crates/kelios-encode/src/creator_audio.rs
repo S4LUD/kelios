@@ -4,11 +4,20 @@ use super::*;
 use std::io::{Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
 pub fn decode_creator_audio(source: &Path, destination: &Path, cancel: &AtomicBool) -> Result<()> {
-    decode_creator_audio_filtered(source, destination, cancel, None)
+    decode_creator_audio_filtered(source, destination, cancel, None, 2)
 }
 
 /// Standalone, zero-based PCM16 WAV of a selected voice clip, as edited.
 pub fn export_voice_clip(source:&Path,destination:&Path,clip:&kelios_project::TimelineClip,ticks:u32,track_muted:bool,cancel:&AtomicBool)->Result<()> {
+    export_selected_clip(source,destination,clip,ticks,track_muted,cancel,1)
+}
+
+/// Standalone stereo PCM16 WAV of imported or generated audio, as edited.
+pub fn export_audio_clip(source:&Path,destination:&Path,clip:&kelios_project::TimelineClip,ticks:u32,track_muted:bool,cancel:&AtomicBool)->Result<()> {
+    export_selected_clip(source,destination,clip,ticks,track_muted,cancel,2)
+}
+
+fn export_selected_clip(source:&Path,destination:&Path,clip:&kelios_project::TimelineClip,ticks:u32,track_muted:bool,cancel:&AtomicBool,channels:u16)->Result<()> {
     if ticks==0 || clip.duration_ticks==0 || clip.source_duration_ticks()==0 {bail!("Invalid voice clip timing.");}
     let clock=f64::from(ticks);let duration=clip.duration_ticks as f64/clock;
     let start=clip.source_start_ticks as f64/clock;let span=clip.source_duration_ticks() as f64/clock;
@@ -22,7 +31,7 @@ pub fn export_voice_clip(source:&Path,destination:&Path,clip:&kelios_project::Ti
     if fade_in>0.0 {filter.push_str(&format!(",afade=t=in:st=0:d={fade_in:.9}"));}
     if fade_out>0.0 {filter.push_str(&format!(",afade=t=out:st={:.9}:d={fade_out:.9}",(duration-fade_out).max(0.0)));}
     filter.push_str(&format!(",aresample=48000,apad,atrim=end_sample={}",(duration*48000.0).round() as u64));
-    decode_creator_audio_filtered(source,destination,cancel,Some(&filter))
+    decode_creator_audio_filtered(source,destination,cancel,Some(&filter),channels)
 }
 
 /// Fit spoken audio into a caption window without changing pitch or silently
@@ -58,7 +67,7 @@ pub fn fit_caption_voice(
     let speed=caption_voice_fit_rate(probe.duration_s,seconds)?;
     let samples = (seconds * 48000.0).ceil() as u64;
     let filter = format!("aresample=48000,atempo={speed:.9},apad,atrim=end_sample={samples}");
-    decode_creator_audio_filtered(source, destination, cancel, Some(&filter))
+    decode_creator_audio_filtered(source, destination, cancel, Some(&filter), 1)
 }
 
 fn decode_creator_audio_filtered(
@@ -66,9 +75,10 @@ fn decode_creator_audio_filtered(
     destination: &Path,
     cancel: &AtomicBool,
     filter: Option<&str>,
+    channels:u16,
 ) -> Result<()> {
     let speech = filter.is_some();
-    let block = if speech { 2u64 } else { 8u64 };
+    let block = if speech { 2u64 } else { 4u64 } * u64::from(channels);
     if cancel.load(Ordering::Acquire) || source == destination || destination.exists() {
         bail!("invalid or canceled audio decode");
     }
@@ -83,7 +93,7 @@ fn decode_creator_audio_filtered(
             "0:a:0",
             "-vn",
             "-ac",
-            if speech { "1" } else { "2" },
+            &channels.to_string(),
             "-ar",
             "48000",
             "-f",
@@ -129,7 +139,7 @@ fn decode_creator_audio_filtered(
             header.extend_from_slice(b"WAVEfmt ");
             header.extend_from_slice(&16u32.to_le_bytes());
             header.extend_from_slice(&(if speech { 1u16 } else { 3u16 }).to_le_bytes());
-            header.extend_from_slice(&(if speech { 1u16 } else { 2u16 }).to_le_bytes());
+            header.extend_from_slice(&channels.to_le_bytes());
             header.extend_from_slice(&48000u32.to_le_bytes());
             header.extend_from_slice(&(48000 * block as u32).to_le_bytes());
             header.extend_from_slice(&(block as u16).to_le_bytes());
@@ -178,6 +188,39 @@ fn decode_creator_audio_filtered(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn imported_compressed_audio_export_keeps_stereo_and_selected_source_window() {
+        let dir=tempfile::tempdir().unwrap();
+        for (extension,codec) in [("mp3","libmp3lame"),("flac","flac")] {
+            let source=dir.path().join(format!("imported.{extension}"));
+            assert!(ffmpeg_command().args(["-v","error","-f","lavfi","-i",
+                "aevalsrc=if(lt(t\\,1)\\,0.2*sin(2*PI*440*t)\\,0.2*sin(2*PI*880*t))|0.1*sin(2*PI*220*t):s=48000:d=3",
+                "-c:a",codec]).arg(&source).status().unwrap().success());
+            let original=std::fs::read(&source).unwrap();
+            let mut project=kelios_project::ProjectManifest::new("audio-export",3.0,30);
+            project.assets.push(kelios_project::ProjectAsset{id:"audio".into(),kind:kelios_project::AssetKind::Audio,display_name:None,is_element:false,generated:false,relative_path:format!("imported.{extension}"),duration_ticks:3_000_000,waveform:None});
+            project.apply_edit(kelios_project::EditOperation::AddAssetToTimeline{asset_id:"audio".into(),timeline_start_ticks:0,as_element:false}).unwrap();
+            let id=project.tracks.iter().flat_map(|track|&track.clips).next().unwrap().id.clone();
+            project.apply_edit(kelios_project::EditOperation::TrimStart{clip_id:id.clone(),delta_ticks:1_000_000}).unwrap();
+            project.apply_edit(kelios_project::EditOperation::TrimEnd{clip_id:id,delta_ticks:1_200_000}).unwrap();
+            let clip=project.tracks.iter().flat_map(|track|&track.clips).next().unwrap();
+            let output=dir.path().join(format!("{extension}-export.wav"));
+            export_audio_clip(&source,&output,clip,1_000_000,false,&AtomicBool::new(false)).unwrap();
+            let bytes=std::fs::read(&output).unwrap();
+            assert_eq!(u16::from_le_bytes(bytes[22..24].try_into().unwrap()),2);
+            assert_eq!(u32::from_le_bytes(bytes[24..28].try_into().unwrap()),48000);
+            assert_eq!(u16::from_le_bytes(bytes[34..36].try_into().unwrap()),16);
+            assert_eq!(bytes.len(),44+38_400*4);
+            let samples=bytes[44..].chunks_exact(4).map(|frame|[
+                i16::from_le_bytes([frame[0],frame[1]]),i16::from_le_bytes([frame[2],frame[3]])
+            ]).collect::<Vec<_>>();
+            // The trim must take the 880 Hz second section, not the 440 Hz intro.
+            let crossings=|channel:usize|samples[12_000..26_400].windows(2).filter(|pair|pair[0][channel]<=0 && pair[1][channel]>0).count();
+            assert!((261..=267).contains(&crossings(0)),"{extension}: selected left-channel source window");
+            assert!((63..=69).contains(&crossings(1)),"{extension}: distinct right channel retained");
+            assert_eq!(std::fs::read(&source).unwrap(),original);
+        }
+    }
     #[test]
     fn selected_voice_export_applies_trim_tempo_gain_fades_and_mute() {
         let dir=std::env::temp_dir().join(format!("kelios-voice-export-test-{}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));

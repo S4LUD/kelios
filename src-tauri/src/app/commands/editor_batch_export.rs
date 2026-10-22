@@ -133,7 +133,7 @@ async fn begin_batch_export(
     }
     if let Err(e) = native_feature_access(&app)
         .await
-        .require(licensing::policy::Feature::CreatorTools)
+        .require(feature_policy::Feature::CreatorTools)
     {
         return OpResult::err(e);
     }
@@ -153,26 +153,26 @@ async fn begin_batch_export(
         }
     };
     let access = native_feature_access(&app).await;
-    if let Err(e) = access.require(licensing::policy::Feature::CreatorTools) {
+    if let Err(e) = access.require(feature_policy::Feature::CreatorTools) {
         return OpResult::err(e);
     }
     let export_quality = match quality.as_str() {
         "standard" => kelios_encode::EditorExportQuality::Standard,
         "high" => {
-            if let Err(e) = access.require(licensing::policy::Feature::HighExport) {
+            if let Err(e) = access.require(feature_policy::Feature::HighExport) {
                 return OpResult::err(e);
             }
             kelios_encode::EditorExportQuality::High
         }
         "original" => {
-            if let Err(e) = access.require(licensing::policy::Feature::SourceExport) {
+            if let Err(e) = access.require(feature_policy::Feature::SourceExport) {
                 return OpResult::err(e);
             }
             kelios_encode::EditorExportQuality::Original
         }
         _ => return OpResult::err("Invalid export quality."),
     };
-    let export_quality = match licensed_export_quality(export_quality, access) {
+    let export_quality = match normalize_export_quality(export_quality, access) {
         Ok(quality) => quality,
         Err(error) => return OpResult::err(error),
     };
@@ -205,7 +205,7 @@ async fn begin_batch_export(
                 }
                 protect_active_recording_path(&requested)?;
                 let (project_root, mut project) = read_editor_project(&requested)?;
-                prepare_licensed_export(&mut project, access, false).map_err(str::to_owned)?;
+                prepare_export_features(&mut project, access, false).map_err(str::to_owned)?;
                 let mut assets = Vec::new();
                 let mut dimensions = std::collections::HashMap::new();
                 for asset in &project.assets {

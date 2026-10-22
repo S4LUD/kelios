@@ -52,6 +52,7 @@ async fn start_native_aux_preview(
                         height: frame.height,
                         sequence: frame.sequence,
                         rgba: false,
+                        preserve_alpha:true,
                         retain_idle: false,
                     })
                 } else {
@@ -69,6 +70,7 @@ async fn start_native_aux_preview(
                         height: frame.height,
                         sequence: frame.sequence,
                         rgba: !frame.bgra,
+                        preserve_alpha:false,
                         retain_idle: true,
                     })
                 }

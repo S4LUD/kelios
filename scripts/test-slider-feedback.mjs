@@ -6,7 +6,7 @@ const source=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
 const panel=readEditorPanelSources();
 const shared=source('src/app/components/settings_slider.rs');
 assert(!/oninput:\s*move\s*\|_value:\s*f64\|\s*\{\s*\}/.test(panel),'Editor settings must not silently discard live slider values');
-assert.equal((panel.match(/SettingsValueSlider\s*\{/g)??[]).length,5,'Audio, element transforms and animation timing must use shared live readouts');
+assert.equal((panel.match(/SettingsValueSlider\s*\{/g)??[]).length,8,'Audio trims, audio settings, blur regions, element transforms and animation timing must use shared live readouts');
 assert(shared.includes('slider_readout_value(value,draft(),dragging(),saving && own_commit() && !live_value)'));
 assert(shared.includes('aria_value_text:readout'));
 assert(shared.includes('oninput:move |value:f64| {draft.set(value);dragging.set(true);oninput.call(value);}'));

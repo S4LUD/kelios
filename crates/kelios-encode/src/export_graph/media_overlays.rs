@@ -24,6 +24,7 @@ pub(super) fn append_media_overlays(
         })
         .enumerate()
     {
+        if clip.visual.region_blur.is_some() {continue;}
         let Some(asset) = project
             .assets
             .iter()

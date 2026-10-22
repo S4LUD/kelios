@@ -1,11 +1,18 @@
-/// Shows the camera bubble at the configured corner of the primary
-/// monitor's work area, so it sits above the taskbar instead of behind
-/// it. The screen recorder captures it naturally (Loom-style), so the
-/// engine bakes no PiP while the bubble is up.
+/// Uses the configured corner on first show or an explicit corner change.
+/// Re-showing the preview (including recording startup) preserves its origin.
 fn show_bubble(app: &tauri::AppHandle, corner: &str, width: f64, height: f64) {
     let Some(win) = app.get_webview_window("cam-bubble") else {
         return;
     };
+    let state = app.state::<AppState>();
+    let reposition = {
+        let bubble = state.3.lock().unwrap();
+        bubble.placement_corner.as_deref() != Some(corner)
+    };
+    if !reposition {
+        let _ = win.show();
+        return;
+    }
     let monitor = app.primary_monitor().ok().flatten();
     let scale = monitor
         .as_ref()
@@ -41,10 +48,12 @@ fn show_bubble(app: &tauri::AppHandle, corner: &str, width: f64, height: f64) {
         width: width as u32,
         height: height as u32,
     }));
-    let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition {
+    if win.set_position(tauri::Position::Physical(tauri::PhysicalPosition {
         x: x.round() as i32,
         y: y.round() as i32,
-    }));
+    })).is_ok() {
+        state.3.lock().unwrap().placement_corner = Some(corner.to_owned());
+    }
     let _ = win.show();
 }
 
@@ -385,7 +394,7 @@ async fn set_camera_bubble_appearance(
     let access = native_feature_access(&app).await;
     let state = app.state::<AppState>();
     if shape != CameraShape::Circle && state.3.lock().unwrap().shape != shape {
-        if let Err(e) = access.require(licensing::policy::Feature::AdvancedCamera) { return OpResult::err(e); }
+        if let Err(e) = access.require(feature_policy::Feature::AdvancedCamera) { return OpResult::err(e); }
     }
     let Some(window) = app.get_webview_window("cam-bubble") else {
         return OpResult::err("camera bubble window is unavailable");
@@ -428,7 +437,6 @@ fn set_bubble_controls_visible(app: &tauri::AppHandle, state: &State<AppState>, 
     if bubble.controls_visible == visible {
         return;
     }
-    let old_dimensions = bubble_window_dimensions(&bubble);
     bubble.controls_visible = visible;
     let new_dimensions = bubble_window_dimensions(&bubble);
     drop(bubble);
@@ -436,7 +444,9 @@ fn set_bubble_controls_visible(app: &tauri::AppHandle, state: &State<AppState>, 
     if !visible && was_visible {
         let _ = win.hide();
     }
-    apply_bubble_dimensions(&win, old_dimensions, new_dimensions);
+    // The controller is below the preview. Adding/removing it must not move
+    // the preview's desktop origin or clamp it onto a different position.
+    apply_bubble_shape_dimensions(&win, new_dimensions);
     if !visible && was_visible {
         // Give WebView one paint while hidden. Capture starts only after this
         // function returns, so the idle controller cannot leak into frame 1.

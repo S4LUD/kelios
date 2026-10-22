@@ -84,7 +84,7 @@ pub(super) fn render_clip_menu(
                                 clip_speed_menu.set(None);
                                 if session.peek().as_ref().is_some_and(|s|s.output_path==owner.0 && s.native_session_id()==owner.1){narration_creator::export_voice_clip(id.clone(),session,error);}
                             }},
-                            lucide_dioxus::Download {size:15} "Export voiceover…"}
+                            lucide_dioxus::Download {size:15} "Export audio…"}
                     }
                     button { disabled:busy() || !project.audio_duration_trimmed_to_video(&menu.clip_id).is_ok_and(|duration|project.tracks.iter().flat_map(|track|&track.clips).any(|clip|clip.id==menu.clip_id && duration<clip.duration_ticks)),
                         onclick:{let id=menu.clip_id.clone(); move |_| {

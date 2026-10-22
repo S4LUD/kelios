@@ -52,7 +52,7 @@ pub(super) fn run_inference(
     let mut smoothed_at = None::<Instant>;
     let mut last_report = Instant::now();
     while !stop.load(Ordering::Acquire) {
-        if matches!(settings.read().unwrap().background, BackgroundEffect::None) {
+        if {let effects=settings.read().unwrap();effects.avatar.is_some() || matches!(effects.background, BackgroundEffect::None)} {
             masks.lock().unwrap().take();
             stabilizer.clear();
             smoothed_at = None;

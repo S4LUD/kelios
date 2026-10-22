@@ -43,9 +43,19 @@
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
+.context-help {display:inline-flex;flex:0 0 auto;align-items:center;vertical-align:middle;color:var(--text-soft);}
+:root .context-help > button.context-help-toggle {display:inline-flex;flex:0 0 26px;align-items:center;justify-content:center;width:26px;min-width:26px;height:26px;min-height:26px;margin:0;padding:0;border:0 !important;border-radius:0;color:var(--text-soft);background:transparent !important;box-shadow:none !important;cursor:pointer;vertical-align:middle;}
+.context-help > .context-help-toggle:hover {color:var(--text);}
+.context-help-tooltip {position:fixed;inset:auto;margin:0;width:max-content;max-width:min(300px,calc(100vw - 24px));max-height:min(260px,calc(100dvh - 24px));overflow:auto;padding:10px 12px;border:1px solid var(--line-strong);border-radius:9px;color:var(--text);background:var(--surface-raised);box-shadow:0 8px 28px rgba(0,0,0,.28);font:400 12px/1.6 var(--font);white-space:pre-line;overflow-wrap:anywhere;}
+.context-help-tooltip::backdrop {background:transparent;}
+.setting-copy:has(> .context-help) {display:flex;flex-direction:row;flex-wrap:nowrap;align-items:center;gap:6px;}
+.context-help-action {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px;}
+.context-help-heading,.panel-heading:has(> .context-help) {display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:4px 8px;}
+.context-help-heading > .context-help,.panel-heading > .context-help {margin-left:auto;}
 html { background: var(--bg); }
 
-:where(button, input, select, textarea, a[href]):focus { outline: 0; }
+/* Keep keyboard navigation without focus rings or glow, including tabindex targets. */
+:focus, :focus-visible {outline:none !important;outline-offset:0 !important;box-shadow:none !important;}
 .app-text-field { box-sizing:border-box; width:100%; min-height:36px; padding:9px 10px; border:1px solid var(--dropdown-border); border-radius:9px; background:var(--dropdown-trigger); color:var(--text); font:inherit; line-height:1.5; }
 textarea.app-text-field { min-height:100px; resize:vertical; }
 :where(button, input, select, textarea, a[href]):focus-visible {

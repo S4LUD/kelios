@@ -96,6 +96,7 @@ pub(in crate::app) struct EditorImportAssetsArgs {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(in crate::app) struct EditorCreateElementArgs {
+    pub(in crate::app) expected_revision: EditorRevisionInfo,
     pub(in crate::app) kind: String,
     pub(in crate::app) timeline_start_ticks: u64,
     pub(in crate::app) text: Option<String>,

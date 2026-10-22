@@ -77,13 +77,14 @@ pub enum BackgroundEffect {
 
 #[derive(Clone)]
 pub struct CameraEffects {
+    pub avatar: Option<Arc<crate::avatar::AvatarConfig>>,
     pub background: BackgroundEffect,
     pub mirror: bool,
     pub picture: kelios_project::CameraPicture,
     pub zoom_percent: u16,
 }
 impl Default for CameraEffects {
-    fn default()->Self {Self{background:BackgroundEffect::None,mirror:false,picture:Default::default(),zoom_percent:100}}
+    fn default()->Self {Self{avatar:None,background:BackgroundEffect::None,mirror:false,picture:Default::default(),zoom_percent:100}}
 }
 
 pub type BackgroundSettings = Arc<RwLock<CameraEffects>>;
@@ -139,20 +140,22 @@ pub fn spawn_background_pipeline(
     settings: BackgroundSettings,
     stop: Arc<AtomicBool>,
 ) -> Result<Vec<JoinHandle<()>>> {
+    let avatar=crate::avatar::spawn_tracker(raw.clone(),settings.clone(),stop.clone())?;
     let masks = Arc::new(Mutex::new(None::<PersonMask>));
     let infer_raw = raw.clone();
     let infer_settings = settings.clone();
     let infer_stop = stop.clone();
     let infer_masks = masks.clone();
-    let inference = std::thread::Builder::new()
+    let inference = match std::thread::Builder::new()
         .name("kelios-cam-mask".into())
         .spawn(move || run_inference(infer_raw, infer_masks, infer_settings, infer_stop))
-        .context("could not start camera segmentation worker")?;
-    let compositor = std::thread::Builder::new()
+        .context("could not start camera segmentation worker") {Ok(handle)=>handle,Err(error)=>{stop.store(true,Ordering::Release);let _=avatar.join();return Err(error);}};
+    let compose_stop=stop.clone();
+    let compositor = match std::thread::Builder::new()
         .name("kelios-cam-compose".into())
-        .spawn(move || run_compositor(raw, output, masks, settings, stop))
-        .context("could not start camera compositor worker")?;
-    Ok(vec![inference, compositor])
+        .spawn(move || run_compositor(raw, output, masks, settings, compose_stop))
+        .context("could not start camera compositor worker") {Ok(handle)=>handle,Err(error)=>{stop.store(true,Ordering::Release);let _=inference.join();let _=avatar.join();return Err(error);}};
+    Ok(vec![inference, compositor, avatar])
 }
 
 fn run_compositor(
@@ -169,7 +172,9 @@ fn run_compositor(
             std::thread::sleep(Duration::from_millis(4));
             continue;
         };
-        let effects = settings.read().unwrap().clone();
+        // Keep publication and mode changes ordered. Never publish a raw
+        // render that was started before Avatar was enabled.
+        let effects = settings.read().unwrap();
         let mask = masks.lock().unwrap().clone();
         if let Some(composed) = compositor.render(&frame, mask.as_ref(), &effects) {
             *output.lock().unwrap() = Some(composed);
@@ -199,6 +204,7 @@ struct RenderKey {
 }
 #[derive(Default)]
 struct BackgroundCompositor {
+    avatar: crate::avatar::AvatarRenderer,
     motion: motion::MaskMotion,
     picture: picture::PictureProcessor,
     last: Option<RenderKey>,
@@ -229,6 +235,16 @@ impl BackgroundCompositor {
         if raw.width == 0 || raw.height == 0 || raw.data.len() != bytes {
             return None;
         }
+        if let Some(avatar)=&effects.avatar {
+            self.last=None;
+            self.last_good=None;
+            let mut frame=self.avatar.render(raw,avatar,now)?;
+            self.sequence=self.sequence.saturating_add(1);
+            frame.sequence=self.sequence;
+            return Some(frame);
+        }
+        // Drop GPU model resources promptly when avatar mode is turned off.
+        self.avatar=crate::avatar::AvatarRenderer::default();
         let effect = match &effects.background {
             BackgroundEffect::None => EffectKey::None,
             BackgroundEffect::Blur => EffectKey::Blur,
@@ -351,6 +367,21 @@ impl BackgroundCompositor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn avatar_and_camera_zoom_are_isolated_and_raw_tracking_pixels_stay_unchanged(){
+        let raw=CamFrame{data:[20,60,140,255].repeat(80*60).into(),width:80,height:60,sequence:1};
+        let original=raw.data.clone();let avatar=Arc::new(crate::avatar::AvatarConfig::waiting());
+        avatar.zoom_percent.store(225,Ordering::Release);
+        let normal=CameraEffects{avatar:Some(avatar.clone()),zoom_percent:100,..Default::default()};
+        let zoomed=CameraEffects{zoom_percent:300,..normal.clone()};
+        let now=Instant::now();
+        let a=BackgroundCompositor::default().render_at(&raw,None,&normal,now).unwrap();
+        let b=BackgroundCompositor::default().render_at(&raw,None,&zoomed,now).unwrap();
+        assert_eq!(a.data,b.data,"Webcam zoom leaked into avatar composition");
+        assert_eq!(raw.data,original,"Avatar processing modified raw tracker input");
+        assert_eq!(avatar.zoom_percent.load(Ordering::Acquire),225);
+        assert_eq!(normal.zoom_percent,100);assert_eq!(zoomed.zoom_percent,300);
+    }
     #[test]
     #[ignore = "Explicit synthetic timing probe; no camera capture or app launch"]
     fn camera_background_timing() {

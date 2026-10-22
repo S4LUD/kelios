@@ -61,6 +61,7 @@ impl ProjectManifest {
     /// Applies one non-destructive edit transactionally. The manifest is only
     /// replaced after the complete result passes project validation.
     pub fn apply_edit(&mut self, operation: EditOperation) -> Result<(), ProjectEditError> {
+        let split_audio=if let EditOperation::Split{clip_id,..}=&operation {Some(clip_id.clone())}else{None};
         let copied_filter = match &operation {
             EditOperation::Split { clip_id, .. } | EditOperation::DuplicateVideo { clip_id } => {
                 self.clip_video_adjustments.get(clip_id).copied()
@@ -157,6 +158,9 @@ impl ProjectManifest {
             edited.refresh_edited_duration()?;
         }
         edited.retire_unused_voiceovers();
+        if let Some(id)=split_audio {for sync in edited.caption_word_sync.values_mut().filter(|sync|sync.audio_clip_id==id){sync.outdated=true;}}
+        let caption_ids=edited.transcripts.iter().flat_map(|track|&track.segments).map(|segment|segment.id.as_str()).collect::<HashSet<_>>();
+        edited.caption_word_sync.retain(|id,_|caption_ids.contains(id.as_str()));
         edited.validate().map_err(ProjectEditError::InvalidResult)?;
         *self = edited;
         Ok(())
@@ -198,6 +202,7 @@ impl ProjectManifest {
             }
             operation @ (EditOperation::SetCaptionsEnabled { .. }
             | EditOperation::SetCaptionStyle { .. }
+            | EditOperation::SetCaptionHighlight { .. }
             | EditOperation::AddCaption { .. }
             | EditOperation::RemoveCaption { .. }
             | EditOperation::SetCaptionTiming { .. }

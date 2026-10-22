@@ -25,10 +25,10 @@ fn set_editor_export_interaction_locked(locked: bool) {
 }
 
 #[cfg(test)]
-mod license_export_wire_tests {
+mod export_wire_tests {
     use super::*;
     #[test]
-    fn free_export_confirmation_reaches_the_native_camel_case_argument() {
+    fn legacy_export_confirmation_reaches_the_native_camel_case_argument() {
         let value = serde_json::to_value(EditorExportArgs { quality:"standard".into(),free_compatible:true }).unwrap();
         assert_eq!(value["freeCompatible"],true);
         assert!(value.get("free_compatible").is_none());
@@ -44,8 +44,6 @@ pub(super) fn EditorExportControl(project_path: String,has_content:bool,mut laun
     let mut show_completion = use_signal(|| false);
     let mut show_quality_picker = use_signal(|| false);
     let mut selected_quality = use_signal(|| String::from("high"));
-    let license = pro_ui();
-    let mut free_compatible = use_signal(|| false);
     let mut export_starting = use_signal(|| false);
     // The rail owns only the trigger. Modal/progress controls stay outside the
     // inert workspace so Cancel and completion actions remain usable mid-export.
@@ -53,13 +51,11 @@ pub(super) fn EditorExportControl(project_path: String,has_content:bool,mut laun
         if !launch() { return; }
         launch.set(false);
         if export_starting() || !has_content || matches!(status.peek().state.as_str(),"running"|"busy_other") { return; }
-        if !license.access().high_export { selected_quality.set("standard".into()); }
-        free_compatible.set(false);
         show_quality_picker.set(true);
         spawn(async move {
             if let Ok(Some(quality))=automatic_captions::caption_call::<Option<String>>("get_brand_export_quality",serde_json::json!({})).await {
                 if show_quality_picker.try_read().ok().is_some_and(|open|*open)
-                    && match quality.as_str(){"high"=>license.access().high_export,"original"=>license.access().source_export,_=>true} {
+                    && matches!(quality.as_str(),"standard"|"high"|"original") {
                     selected_quality.set(quality);
                 }
             }
@@ -95,15 +91,11 @@ pub(super) fn EditorExportControl(project_path: String,has_content:bool,mut laun
                 role: "dialog",
                 aria_modal: "true",
                 aria_labelledby: "editor-export-quality-title",
-                aria_describedby: "editor-export-quality-description",
                 div { class: "editor-export-modal-backdrop", aria_hidden: "true" }
                 section { class: "editor-export-modal editor-export-quality-modal",
                     div { class: "editor-export-quality-heading",
-                        h2 { id: "editor-export-quality-title", "Choose export quality" }
-                        p {
-                            id: "editor-export-quality-description",
-                            {if license.access().high_export { "Export renders your edits into a new H.264 video without a watermark. Canvas can add space around the selected video resolution." } else { "Free exports include the Kelios logo and fit within 1280×720, or 720×1280 for portrait, including canvas padding. Original recordings stay unchanged. Pro removes the watermark." }}
-                        }
+                        h2 { id: "editor-export-quality-title", "Export video" }
+                                        InfoHint {label:"Video export",text:"Saves your edits as a new H.264 video. Original recordings stay unchanged. Canvas padding can change the final dimensions."}
                     }
                     div { class: "editor-export-quality-options", role: "group", aria_label: "Export quality",
                         button {
@@ -119,11 +111,11 @@ pub(super) fn EditorExportControl(project_path: String,has_content:bool,mut laun
                         button {
                             class: if selected_quality() == "high" { "editor-export-quality-option selected" } else { "editor-export-quality-option" },
                             aria_pressed: selected_quality() == "high",
-                            onclick: move |_| { if license.access().high_export { selected_quality.set("high".into()); } else { request_pro("High-quality export requires Pro. Standard export up to 720p remains available for Free."); } },
+                            onclick: move |_| { selected_quality.set("high".into()); },
                             span { class: "editor-export-quality-copy",
                                 span { class: "editor-export-quality-title-row",
                                     strong { "High" }
-                                    em { "Pro" }
+
                                 }
                                 small { "Video up to 1080p · Crisp, balanced output" }
                             }
@@ -132,22 +124,16 @@ pub(super) fn EditorExportControl(project_path: String,has_content:bool,mut laun
                         button {
                             class: if selected_quality() == "original" { "editor-export-quality-option selected" } else { "editor-export-quality-option" },
                             aria_pressed: selected_quality() == "original",
-                            onclick: move |_| { if license.access().source_export { selected_quality.set("original".into()); } else { request_pro("Source-resolution export requires Pro."); } },
+                            onclick: move |_| { selected_quality.set("original".into()); },
                             span { class: "editor-export-quality-copy",
-                                span {class:"editor-export-quality-title-row",strong { "Source resolution" } em {"Pro"}}
+                                span {class:"editor-export-quality-title-row",strong { "Source resolution" } }
                                 small { "No downscaling · Lossless video copy when possible" }
                             }
                             span { class: "editor-export-quality-check", aria_hidden: "true" }
                         }
                     }
                     div { class: "editor-export-modal-actions editor-export-quality-actions",
-                        if !error.read().is_empty() { p { class: "free-export-error", role: "alert", "{error}" } }
-                        if !license.access().smart_zoom || !license.access().advanced_camera || !license.access().advanced_cursor {
-                            label { class: "free-export-choice",
-                                input { r#type: "checkbox", checked: free_compatible(), disabled: export_starting(), onchange: move |event| free_compatible.set(event.checked()) }
-                                span { "Free-compatible export: no Smart Zoom, default cursor and camera shape. Saved edits stay unchanged." }
-                            }
-                        }
+                        if !error.read().is_empty() { p { class: "editor-export-error", role: "alert", "{error}" } }
                         button {
                             class: "secondary",
                             disabled: export_starting(),
@@ -163,7 +149,7 @@ pub(super) fn EditorExportControl(project_path: String,has_content:bool,mut laun
                                 dismissed_failure.set(String::new());
                                 let Ok(args) = serde_wasm_bindgen::to_value(&EditorExportArgs {
                                     quality: selected_quality(),
-                                    free_compatible: free_compatible(),
+                                    free_compatible: false,
                                 }) else {
                                     export_starting.set(false);
                                     error.set(String::from("Could not prepare export settings."));
@@ -203,7 +189,7 @@ pub(super) fn EditorExportControl(project_path: String,has_content:bool,mut laun
                     h2 { id: "editor-export-title", "Exporting video" }
                     p {
                         id: "editor-export-reminder",
-                        "Keep Kelios open. Please wait while we finish exporting your video."
+                        "Keep Kelios open."
                     }
                     div {
                         class: "editor-export-modal-progress",

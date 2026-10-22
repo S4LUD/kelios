@@ -29,6 +29,32 @@ pub struct VisualAdjustment {
     /// the live camera bubble composition for separate-media projects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub composition: Option<CompositionRect>,
+    /// Canvas-space rectangular blur. No rotation, crop, opacity or animation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region_blur: Option<RegionBlur>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegionBlur {
+    pub height_milli: u16,
+    pub strength_percent: u8,
+}
+impl VisualAdjustment {
+    pub fn constrain_blur_position(&mut self) {
+        if let Some([x,y,w,h])=self.blur_rect_milli() {
+            self.position_x_milli=i32::from(x)+i32::from(w)/2-500;
+            self.position_y_milli=i32::from(y)+i32::from(h)/2-500;
+        }
+    }
+    /// Clamp the region inside the frame identically in preview and export.
+    pub fn blur_rect_milli(self) -> Option<[u16;4]> {
+        let blur=self.region_blur?;
+        let w=self.scale_milli.clamp(1,1000);
+        let h=blur.height_milli.clamp(1,1000);
+        let x=(500+i64::from(self.position_x_milli)-i64::from(w)/2).clamp(0,i64::from(1000-w));
+        let y=(500+i64::from(self.position_y_milli)-i64::from(h)/2).clamp(0,i64::from(1000-h));
+        Some([x as u16,y as u16,w,h])
+    }
 }
 
 /// Only explicitly supplied fields are changed, preserving concurrent edits
@@ -43,6 +69,7 @@ pub struct ElementVisualPatch {
     pub entrance_animation: Option<ElementAnimation>,
     pub exit_animation: Option<ElementAnimation>,
     pub animation_duration_ticks: Option<u64>,
+    pub region_blur: Option<RegionBlur>,
 }
 
 impl ElementVisualPatch {
@@ -65,6 +92,7 @@ impl ElementVisualPatch {
             animation_duration_ticks: (previous.animation_duration_ticks
                 != next.animation_duration_ticks)
                 .then_some(next.animation_duration_ticks),
+            region_blur: (previous.region_blur != next.region_blur).then_some(next.region_blur).flatten(),
         }
     }
 }
@@ -113,6 +141,7 @@ impl Default for VisualAdjustment {
             animation_duration_ticks: 300_000,
             mask: VisualMask::None,
             composition: None,
+            region_blur: None,
         }
     }
 }

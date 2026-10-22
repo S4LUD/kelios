@@ -57,7 +57,7 @@ pub(super) fn CanvasFramingControls(
             }
         }
         if shown.fit==CanvasFit::Fill {
-            p {class:"editor-panel-hint",if following {"Follow Activity controls framing. Turn it off below to adjust the saved manual position."}else{"Fills the canvas without stretching. Position the part of the video you want to keep visible."}}
+            if following {p {class:"editor-panel-hint","Turn off Follow Activity to adjust position."}}else{InfoHint {label:"Fill canvas",text:"Fills the canvas without stretching. Position the part of the video you want to keep visible."}}
             for (horizontal,label,value) in [(true,"Horizontal position",shown.x_percent),(false,"Vertical position",shown.y_percent)] {
                 label {class:"editor-canvas-setting",span {"{label}: {value}%"}
                     SettingsSlider {class:"canvas-framing-slider",aria_label:label,value:f64::from(value),min:0.0,max:100.0,step:1.0,disabled:busy()||following,
@@ -83,7 +83,7 @@ pub(super) fn CanvasFramingControls(
                 },"Center video"
             }
         } else {
-            p {class:"editor-panel-hint","Shows the entire video. Empty space uses your chosen background."}
+            InfoHint {label:"Fit canvas",text:"Shows the entire video. Empty space uses your chosen background."}
         }
     }}
 }

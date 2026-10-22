@@ -192,6 +192,7 @@ pub enum EditOperation {
     SetCaptionStyle {
         style: CaptionStyle,
     },
+    SetCaptionHighlight {enabled:bool,color_rgb:u32},
     AddCaption {
         start_ticks: u64,
         end_ticks: u64,

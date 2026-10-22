@@ -48,7 +48,6 @@ button.project-selection-toggle { width: 84px; }
 .project-selection-delete-list { max-height: 160px; padding-left: 20px; overflow-y: auto; color: var(--project-text); font-size: 12px; }
 .project-selection-delete-list li { margin-bottom: 4px; overflow-wrap: anywhere; }
 .project-picker-card:hover,
-.project-picker-card:focus-within { background: var(--project-card-hover); box-shadow: 0 12px 28px rgba(22,28,48,.16); }
 button.project-picker-open { display: flex; width: 100%; min-width: 0; min-height: 0; padding: 0; align-items: stretch; flex-direction: column; color: var(--project-text); text-align: left; background: transparent; border: 0; border-radius: 0; box-shadow: none; }
 button.project-picker-open:hover { background: transparent; filter: none; transform: none; }
 .project-picker-thumbnail { display: grid; width: 100%; aspect-ratio: 16 / 9; place-items: center; overflow: hidden; color: var(--project-faint); background: rgba(36,43,67,.09); }

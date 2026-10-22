@@ -39,7 +39,6 @@ pub fn App() -> Element {
         return window;
     }
     let mut workspace = use_signal(|| String::from("recorder"));
-    pro_features::use_pro_ui();
     let workspace_transition = use_signal(|| WorkspaceTransition::Idle);
     let initial_editor_session = use_signal(|| None::<EditorSessionInfo>);
     let project_header=use_signal(||None::<project_name_editor::ProjectNameState>);
@@ -420,7 +419,6 @@ pub fn App() -> Element {
 
     rsx! {
         Stylesheets {}
-        ProFeatures {}
         PreferencesLoader { state: preferences, error }
         dev_recording_settings::DevRecordingAccessLoader { access: dev_recording_access }
         WindowChrome { maximizable: window_maximizable,project:if window_chrome::shows_project_name(&workspace.read()) {project_header()}else{None} }

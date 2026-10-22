@@ -212,14 +212,14 @@ pub fn overlay_pip(
             let ay = qy.max(0.0);
             let d = (ax * ax + ay * ay).sqrt() + qx.max(qy).min(0.0) - radius;
             let idx = ((py * width + px) * 4) as usize;
+            let s = (((py - y) * w + (px - x)) * 4) as usize;
+            let alpha=pip[s+3];
+            if alpha==0 {continue;}
             if d <= -border {
-                let s = (((py - y) * w + (px - x)) * 4) as usize;
-                frame[idx..idx + 4].copy_from_slice(&pip[s..s + 4]);
+                if alpha==255 {frame[idx..idx + 4].copy_from_slice(&pip[s..s + 4]);}
+                else {blend_pixel(&mut frame[idx..idx+4],pip[s+2],pip[s+1],pip[s],alpha);}
             } else if d <= 0.0 {
-                frame[idx] = INK.0;
-                frame[idx + 1] = INK.1;
-                frame[idx + 2] = INK.2;
-                frame[idx + 3] = 255;
+                blend_pixel(&mut frame[idx..idx+4],INK.2,INK.1,INK.0,alpha);
             }
         }
     }

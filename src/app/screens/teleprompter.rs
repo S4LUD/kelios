@@ -130,7 +130,7 @@ pub(super) fn TeleprompterScreen(workspace: Signal<String>) -> Element {
             header { class: "settings-screen-header teleprompter-settings-header",
                 div { class: "settings-back-area",
                     button { class: "app-back-button", aria_label: "Back to recorder", title: "Back to recorder", onclick: go_back, ArrowLeft { size: 18, stroke_width: 2 } }
-                    div { h1 { "Teleprompter" } p { "Your script stays visible to you and excluded from recordings." } }
+                    div { h1 { "Teleprompter" } InfoHint {label:"Teleprompter",text:"Your script stays visible to you and excluded from recordings."} }
                 }
                 div { class: "settings-save-area teleprompter-header-actions",
                     button {
@@ -168,7 +168,7 @@ pub(super) fn TeleprompterScreen(workspace: Signal<String>) -> Element {
                     TeleprompterRange { label: "Line spacing", value: current.document.line_height, min: 1.1, max: 2.2, step: 0.1, suffix: "×", onchange: move |value: f64| { let mut document = state.read().document.clone(); document.line_height = value; queue_save(document); } }
                     TeleprompterRange { label: "Background", value: current.document.opacity as f64, min: 35.0, max: 100.0, step: 1.0, suffix: "%", onchange: move |value: f64| { let mut document = state.read().document.clone(); document.opacity = value.round() as u32; queue_save(document); } }
                     div { class: "format-row teleprompter-option-row",
-                        div { class: "setting-copy", strong { class: "format-label", "Text alignment" } small { class: "setting-note", "Choose the easiest reading position" } }
+                        div { class: "setting-copy", strong { class: "format-label", "Text alignment" } }
                         div { class: "segmented",
                             button { class: if current.document.alignment == "left" { "seg active" } else { "seg" }, onclick: move |_| { let mut document = state.read().document.clone(); document.alignment = String::from("left"); queue_save(document); }, "Left" }
                             button { class: if current.document.alignment == "center" { "seg active" } else { "seg" }, onclick: move |_| { let mut document = state.read().document.clone(); document.alignment = String::from("center"); queue_save(document); }, "Center" }
@@ -176,7 +176,7 @@ pub(super) fn TeleprompterScreen(workspace: Signal<String>) -> Element {
                         }
                     }
                     div { class: "format-row teleprompter-option-row",
-                        div { class: "setting-copy", strong { class: "format-label", "Mirror text" } small { class: "setting-note", "Use with a physical teleprompter mirror" } }
+                        div { class: "setting-copy", strong { class: "format-label", "Mirror text" } InfoHint {label:"Mirror text",text:"Use with a physical teleprompter mirror."} }
                         div { class: "segmented",
                             button { class: if current.document.mirrored { "seg active" } else { "seg" }, onclick: move |_| { let mut document = state.read().document.clone(); document.mirrored = true; queue_save(document); }, "On" }
                             button { class: if !current.document.mirrored { "seg active" } else { "seg" }, onclick: move |_| { let mut document = state.read().document.clone(); document.mirrored = false; queue_save(document); }, "Off" }

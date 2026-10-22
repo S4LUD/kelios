@@ -217,9 +217,10 @@ pub(super) fn VideoAdjustmentPanel(
     let settings = if clip_id.is_none() {draft().unwrap_or(saved)}else{clip_draft().filter(|draft|Some(&draft.scope)==scope.as_ref()).map_or(saved,|draft|draft.settings)};
     rsx! {
         div { class: "editor-video-adjustments",
-            p {class:"editor-panel-hint",if clip_id.is_none() {
-                "These adjustments enhance the entire main video track. To enhance a single clip, right-click it and choose Enhance to open floating controls."
-            } else {"These adjustments affect only this clip. Whole-track adjustments still apply afterward."}}
+            p {class:"editor-panel-hint",if clip_id.is_none() {"Entire main video track"}else{"Selected clip only"}}
+            InfoHint {label:"Enhance scope",text:if clip_id.is_none() {
+                "To enhance a single clip, right-click it and choose Enhance to open floating controls."
+            } else {"Whole-track adjustments still apply afterward."}}
             if scope.is_none(){p {class:"editor-panel-hint",role:"status","No main video is available to enhance."}}
             for group in ["White Balance","Tone","Creative"] {
             section {class:"editor-adjustment-group",

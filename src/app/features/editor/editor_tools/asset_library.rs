@@ -74,7 +74,7 @@ pub(super) fn EditorAssetLibrary(
                     onclick:move |_|submit_editor_asset_import("recording_track",session,import_busy,error,can_undo,can_redo),
                     Clapperboard {size:15}if import_busy() {"Importing…"}else{"Import Kelios recording"}
                 }
-                p {class:"editor-panel-hint","Import original video, microphone, system audio and camera as separate clips. Project edits are not imported; the source stays unchanged."}
+                InfoHint {label:"Import Kelios recording",text:"Imports original video, microphone, system audio and camera as separate clips. Project edits are not imported; the source stays unchanged."}
             }
             button {
                 class: "app-primary-action editor-panel-primary-action",
@@ -96,7 +96,6 @@ pub(super) fn EditorAssetLibrary(
                         if audio { AudioLines { size: 18, stroke_width: 2 } } else { Clapperboard { size: 18, stroke_width: 2 } }
                     }
                     strong { if audio { "No audio yet" } else { "No media yet" } }
-                    p { if audio { "Import music, voiceovers, or sound effects." } else { "Import videos or images, then place them at the playhead." } }
                 }
             } else {
                 div { class: "editor-asset-list",
@@ -148,7 +147,7 @@ pub(super) fn EditorAssetLibrary(
                 }
             }
             if audio && selected_audio.is_some() {
-                p {class:"editor-panel-hint","Right-click an audio clip for actions, or double-click to open its settings."}
+                InfoHint {label:"Audio clip controls",text:"Right-click an audio clip for actions, or double-click to open its settings."}
             }
         }
     }

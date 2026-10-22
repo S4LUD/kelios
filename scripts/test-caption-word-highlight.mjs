@@ -1,0 +1,27 @@
+// Contract/lifecycle guards. Rust + real FFmpeg/model tests verify actual timing.
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+const model=read('crates/kelios-project/src/caption_highlight.rs');
+for(const text of ['source_start_ticks','audio_clip_id','CaptionSyncState::Outdated','clip.timeline_offset_at','Speech does not match','English audio and captions only','track.muted || clip.audio.muted'])assert(model.includes(text),text);
+const preview=read('src/app/features/editor/playback/recording_overlays.rs');
+assert(preview.includes('project.active_caption_word(segment,ticks)'));
+assert(preview.includes('document.create_element("span")'));
+assert(!preview.includes('set_inner_html'));
+assert(preview.includes('data-word-render'),'Do not rebuild caption DOM on every playback tick');
+const exp=read('crates/kelios-encode/src/editor_caption_export.rs');
+assert(exp.includes('project.caption_word_intervals(segment)'));
+assert(exp.includes('ass_text(&original[a..b])'),'Escape original text before adding ASS styling');
+const native=read('src-tauri/src/app/commands/editor_captions.rs');
+for(const text of ['sync_words:Option<bool>','caption_snapshot','candidate.sync_caption_words','job.revision.require_current','current.output_path != job.output_path','native_feature_access','persist_editor_candidate'])assert(native.includes(text),text);
+const ui=read('src/app/features/editor/automatic_captions.rs');
+assert(ui.includes('if sync_words {open.set(false);return;}'),'Closing sync must preserve its job');
+assert(ui.includes('Cancel sync'));
+assert(ui.includes('Continue editing'));
+assert(ui.includes('English only · Keeps your caption text'));
+assert(ui.includes('syncWords'));
+assert(ui.includes('if sync_words && !next.sync_words'),'Old native shells must not replace captions when word sync was requested');
+const root=read('src/app/screens/editor_window.rs');
+assert(root.includes('sync_words:true,launch:caption_sync_open'),'Background sync must be mounted at editor scope, not the captions tab');
+assert(read('src/app/features/editor/caption_timeline.rs').includes('Word timing outdated'));
+console.log('PASS: source-clock word highlight, text escaping, explicit English-only sync, background ownership/cancel and stale-data guards. Desktop paint remains manual QA.');

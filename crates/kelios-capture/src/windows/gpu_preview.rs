@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use windows::Win32::Graphics::{
     DirectComposition::*,
     Dxgi::{
-        Common::{DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM},
+        Common::{DXGI_ALPHA_MODE_IGNORE, DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM},
         DXGI_ERROR_WAS_STILL_DRAWING, DXGI_PRESENT_DO_NOT_WAIT, DXGI_SCALING_STRETCH,
         DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
         DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIFactory2, IDXGISwapChain1,
@@ -38,6 +38,7 @@ pub struct GpuPreviewPixels {
     pub height: u32,
     pub sequence: u64,
     pub rgba: bool,
+    pub preserve_alpha: bool,
     pub retain_idle: bool,
 }
 pub type GpuPreviewFeed = Arc<dyn Fn(&str) -> Option<GpuPreviewPixels> + Send + Sync>;

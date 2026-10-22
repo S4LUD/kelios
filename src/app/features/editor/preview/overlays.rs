@@ -135,7 +135,7 @@ pub(super) fn render_preview_overlays(
             rsx! { div {
                 key: "{overlay_id}",
                 id: "{element_id}",
-                class: if is_element && selected { "editor-preview-overlay-shell element selected" } else if is_element { "editor-preview-overlay-shell element" } else if overlay_visual.composition.is_some() {"editor-preview-overlay-shell recorded-camera"}else{ "editor-preview-overlay-shell" },
+                class: if overlay_visual.region_blur.is_some() {if selected {"editor-preview-overlay-shell element selected editor-preview-blur-region"}else{"editor-preview-overlay-shell element editor-preview-blur-region"}}else if is_element && selected { "editor-preview-overlay-shell element selected" } else if is_element { "editor-preview-overlay-shell element" } else if overlay_visual.composition.is_some() {"editor-preview-overlay-shell recorded-camera"}else{ "editor-preview-overlay-shell" },
                 style: "{overlay_shell_style}",
                 onclick: move |event| { if is_element { event.stop_propagation(); } },
                 oncontextmenu:move |event| {
@@ -195,7 +195,9 @@ pub(super) fn render_preview_overlays(
                 onlostpointercapture: move |event| finish_preview_element_drag(
                     element_drag, &lost_id, event.data().pointer_id(), on_edit,
                 ),
-                if overlay_kind == AssetKind::Image {
+                if overlay_visual.region_blur.is_some() {
+                    // Samples the composited WebView backdrop, not the marker asset.
+                } else if overlay_kind == AssetKind::Image {
                     img {
                         class: "editor-preview-overlay-media",
                         src: "{overlay_source}",

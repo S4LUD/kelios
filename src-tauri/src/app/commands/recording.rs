@@ -20,7 +20,7 @@ mod recording_start_tests {
     fn publication_releases_engine_and_authorization_before_window_dispatch() {
         let engine = Arc::new(Mutex::new(None::<u8>));
         let authority = Mutex::new(None);
-        let access = licensing::policy::FeatureAccess {
+        let access = feature_policy::FeatureAccess {
             advanced_camera: true,
             ..Default::default()
         };
@@ -92,9 +92,9 @@ impl Drop for RecordingStartLease<'_> {
 /// Return before any window dispatcher, device startup or thread join is used.
 fn publish_recording_start<T>(
     slot: &Mutex<Option<T>>,
-    authority: &Mutex<Option<licensing::policy::FeatureAccess>>,
+    authority: &Mutex<Option<feature_policy::FeatureAccess>>,
     handle: T,
-    access: licensing::policy::FeatureAccess,
+    access: feature_policy::FeatureAccess,
 ) {
     let mut slot = slot.lock().unwrap();
     *slot = Some(handle);
@@ -187,15 +187,16 @@ fn start_recording_blocking(
     auto_zoom_intensity: Option<String>,
     auto_zoom_motion: Option<String>,
     app: tauri::AppHandle,
-    access: licensing::policy::FeatureAccess,
+    access: feature_policy::FeatureAccess,
 ) -> OpResult<StartInfo> {
     let state = app.state::<AppState>();
     let preferences = read_preferences(&app);
+    restore_camera_avatar(&app, &preferences);
     let camera_requested = camera_device
         .as_ref()
         .is_some_and(|device| !device.is_empty());
     if preferences.cursor_size_percent != kelios_project::default_cursor_size_percent() {
-        if let Err(e) = access.require(licensing::policy::Feature::AdvancedCursor) {
+        if let Err(e) = access.require(feature_policy::Feature::AdvancedCursor) {
             return OpResult::err(e);
         }
     }
@@ -205,7 +206,7 @@ fn start_recording_blocking(
         && (preferences.camera_shape != CameraShape::Circle
             || preferences.camera_background != "none")
     {
-        if let Err(e) = access.require(licensing::policy::Feature::AdvancedCamera) {
+        if let Err(e) = access.require(feature_policy::Feature::AdvancedCamera) {
             return OpResult::err(e);
         }
     }
@@ -319,7 +320,7 @@ fn start_recording_blocking(
     set_bubble_controls_visible(&app, &state, true);
     let external_camera = {
         // A camera kept warm after Off is not a request to record it. This
-        // also prevents saved Pro styling from blocking camera-off Free takes.
+        // does not enable an unused camera track.
         let slot = if camera_requested {
             state
                 .1
@@ -382,7 +383,7 @@ fn start_recording_blocking(
                 kelios_cam::BackgroundEffect::None
             ))
     {
-        if let Err(e) = access.require(licensing::policy::Feature::AdvancedCamera) {
+        if let Err(e) = access.require(feature_policy::Feature::AdvancedCamera) {
             return OpResult::err(e);
         }
     }

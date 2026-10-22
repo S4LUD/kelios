@@ -27,6 +27,22 @@ bumped homepage version until the corresponding installer release is published.
 Both macOS buttons are deliberately disabled and show a Coming soon badge.
 There is no fabricated Mac download or promised availability date.
 
+## Hardware guidance
+
+The three homepage profiles are **recommended planning targets**, not measured
+minimum system requirements. The base 4-core / 16 GB RAM / 10 GB free SSD target
+is for everyday 1080p work; Kokoro retains 16 GB total RAM and reserves another
+5 GB for installation/cache. These targets have not been certified on low-end
+hardware and must not be relabelled as minimums without device testing.
+
+VoxCPM2's 8-core / 32 GB RAM / extra 25 GB free SSD recommendation uses the
+documented Ryzen 7 5700G Windows 11 smoke test as a reference. The observed
+approximately 11 GiB working set / 16 GiB committed memory and 5.7 GB pack size
+are recorded in `../docs/VOXCPM2.md`. Free-space targets allow for staging,
+download cache and update headroom; they are not exact installed sizes. Current
+Windows speech packs use CPU inference, not GPU acceleration. Mac hardware
+requirements remain unpublished until Mac runtime qualification.
+
 ## Showcase images
 
 The three empty `.showcase-surface` elements in `src/App.tsx` reserve space for

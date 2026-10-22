@@ -1,4 +1,7 @@
 // Reusable application chrome and settings controls.
+#[path = "components/info_hint.rs"]
+mod info_hint;
+use info_hint::InfoHint;
 #[path = "components/audio_settings.rs"]
 mod audio_settings;
 #[path = "components/audio_device_refresh.rs"]
@@ -27,11 +30,6 @@ mod settings_slider;
 mod color_wheel;
 #[path = "components/dev_recording_settings.rs"]
 mod dev_recording_settings;
-#[path = "components/license_settings.rs"]
-mod license_settings;
-#[path = "components/pro_features.rs"]
-mod pro_features;
-use pro_features::{pro_ui, request_pro, ProFeatures};
 #[path = "components/feedback_settings.rs"]
 mod feedback_settings;
 #[path = "components/invisible_notes.rs"]
@@ -128,6 +126,10 @@ mod camera_controls;
 mod camera_appearance_views;
 #[path = "features/recorder/camera_zoom.rs"]
 mod camera_zoom;
+#[path = "features/recorder/camera_avatar.rs"]
+mod camera_avatar;
+#[path = "features/recorder/avatar_framing.rs"]
+mod avatar_framing;
 #[path = "features/recorder/recording_settings.rs"]
 mod recording_settings;
 

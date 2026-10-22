@@ -68,10 +68,6 @@ mod element_drag_tests {
     }
 
     fn background_preview_fixture()->Element {
-        let pro=try_consume_context::<bool>().unwrap_or(false);
-        let access=use_signal(move ||crate::app::pro_features::FeatureAccess {high_export:pro,..Default::default()});
-        let prompt=use_signal(||None::<String>);
-        use_context_provider(||crate::app::pro_features::ProUi {access,prompt});
         let mut project=ProjectManifest::new("background-preview",2.0,30);
         project.add_recording_track(TrackKind::Screen,"screen.mp4");
         for (id,kind,is_element) in [("voice",AssetKind::Audio,false),("shape",AssetKind::Image,true)] {
@@ -100,13 +96,12 @@ mod element_drag_tests {
         assert!(debug.contains("data:image/png;base64,shape"),"The element must remain mounted");
         assert!(debug.contains("background-color:#2040C0"),"The selected canvas color must fill the empty content region");
         assert!(!debug.contains("editor-video-slot-a"),"An element must never become the main-video clock");
-        assert!(debug.contains("Kelios mark with fixed export colors"),"Free preview must mount the shared branding artwork");
+        assert!(!debug.contains("Kelios mark with fixed export colors"),"Preview must not mount export branding");
     }
 
     #[test]
-    fn pro_preview_does_not_mount_free_export_branding() {
+    fn preview_does_not_need_an_activation_context() {
         let mut dom=dioxus::dioxus_core::VirtualDom::new(background_preview_fixture);
-        dom.provide_root_context(true);
         let debug=format!("{:?}",dom.rebuild_to_vec().edits);
         assert!(!debug.contains("Kelios mark with fixed export colors"));
     }
@@ -129,7 +124,6 @@ pub(super) fn EditorPreview(
     #[props(default = false)] read_only: bool,
 ) -> Element {
     let playing = playing;
-    let license = pro_ui();
     let has_transitions = project
         .tracks
         .iter()
@@ -545,11 +539,6 @@ pub(super) fn EditorPreview(
                 }
                     }
                     }
-                if !license.access().high_export && project.has_timeline_content() {
-                    div {class:"editor-export-watermark",aria_hidden:"true",
-                        dangerous_inner_html:kelios_project::EXPORT_WATERMARK_SVG
-                    }
-                }
                 if !project.has_timeline_content() {
                     div {class:"editor-preview-empty-prompt",role:"status",
                         p {"Your timeline is empty"}

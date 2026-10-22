@@ -52,6 +52,11 @@ pub(super) fn preview_overlay_style(
     duration: u64,
     ticks: u64,
 ) -> String {
+    if let (Some([x,y,w,h]),Some(blur))=(visual.blur_rect_milli(),visual.region_blur) {
+        return format!("visibility:{};left:{:.3}%;top:{:.3}%;width:{:.3}%;height:{:.3}%;transform:none;--region-blur-sigma:calc(var(--preview-content-width,0px)*{:.6});",
+            if preview_overlay_active(start,duration,ticks){"visible"}else{"hidden"},
+            f64::from(x)/10.0,f64::from(y)/10.0,f64::from(w)/10.0,f64::from(h)/10.0,f64::from(blur.strength_percent)/5000.0);
+    }
     if !is_element && let Some(rect) = visual.composition {
         let size = if visual.mask == kelios_project::VisualMask::Circle {
             let side = format!(
@@ -241,6 +246,11 @@ pub(super) fn update_preview_element_drag(
                 .clamp(-1_000, 1_000);
         }
         PreviewElementDragKind::Resize => {
+            if let Some(mut blur)=current.original.region_blur {
+                current.current.scale_milli=(f64::from(current.original.scale_milli)+delta_x*2000.0/bounds.width()).round().clamp(1.0,1000.0) as u16;
+                blur.height_milli=(f64::from(blur.height_milli)+delta_y*2000.0/bounds.height()).round().clamp(1.0,1000.0) as u16;
+                current.current.region_blur=Some(blur);
+            } else {
             let angle = (f64::from(current.original.rotation_milli_degrees) / 1000.0).to_radians();
             let (sin, cos) = angle.sin_cos();
             current.current.scale_milli = resized_element_scale(
@@ -250,8 +260,10 @@ pub(super) fn update_preview_element_drag(
                 cos * delta_x + sin * delta_y,
                 -sin * delta_x + cos * delta_y,
             );
+            }
         }
     }
+    current.current.constrain_blur_position();
     element_editor::set_visual_preview(&current.clip_id, current.current, false);
     drag.set(Some(current));
 }

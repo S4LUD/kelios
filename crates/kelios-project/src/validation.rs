@@ -2,6 +2,12 @@ use super::*;
 
 impl ProjectManifest {
     pub fn validate(&self) -> Result<(), ProjectValidationError> {
+        if self.caption_highlight.color_rgb>0xffffff || self.caption_word_sync.len()>10_000
+            || self.caption_word_sync.values().map(|sync|sync.words.len()).sum::<usize>()>100_000
+            || self.caption_word_sync.values().map(|sync|sync.text.len()).sum::<usize>()>8*1024*1024
+            || self.caption_word_sync.iter().any(|(id,sync)|id.len()>512 || !sync.valid()) {
+            return Err(ProjectValidationError::InvalidTranscript);
+        }
         if self.timeline_speed_milli.is_some_and(|speed|!matches!(speed,250|500|1000|2000|3000)) {
             return Err(ProjectValidationError::InvalidTrackSpeed);
         }
@@ -51,7 +57,7 @@ impl ProjectManifest {
         }
         if self.element_designs.len() > self.assets.len() || self.element_designs.iter().any(|(id, design)| {
             !self.assets.iter().any(|asset| &asset.id == id && asset.kind == AssetKind::Image && asset.is_element && asset.generated)
-                || !matches!(design.kind.as_str(), "text" | "rectangle" | "circle" | "arrow" | "star" | "callout")
+                || !matches!(design.kind.as_str(), "text" | "rectangle" | "circle" | "arrow" | "star" | "callout" | "blur")
                 || design.font_family.is_empty() || design.font_family.len() > 128 || design.font_family.chars().any(char::is_control)
                 || design.text_size_percent == 0 || !design.text_style.is_valid()
                 || design.text.as_ref().is_some_and(|text| text.chars().count() > 80 || text.lines().count()>4 || text.chars().any(|c|c.is_control() && !(design.kind=="text" && c=='\n')))
@@ -223,6 +229,17 @@ impl ProjectManifest {
                     return Err(ProjectValidationError::ClipOutsideAsset(clip.id.clone()));
                 }
                 let visual = clip.visual;
+                if visual.region_blur.is_some_and(|blur| {
+                    track.kind!=TrackKind::Stickers || asset.kind!=AssetKind::Image
+                        || !(1..=1000).contains(&visual.scale_milli) || !(1..=1000).contains(&blur.height_milli)
+                        || !(1..=100).contains(&blur.strength_percent)
+                        || visual.opacity_milli!=1000 || visual.rotation_milli_degrees!=0
+                        || visual.entrance_animation!=ElementAnimation::None || visual.exit_animation!=ElementAnimation::None
+                        || visual.composition.is_some() || visual.mask!=VisualMask::None
+                        || visual.crop_left!=0 || visual.crop_top!=0 || visual.crop_right!=0 || visual.crop_bottom!=0
+                }) {
+                    return Err(ProjectValidationError::InvalidVisualAdjustment(clip.id.clone()));
+                }
                 if u32::from(visual.crop_left) + u32::from(visual.crop_right) >= 10_000
                     || u32::from(visual.crop_top) + u32::from(visual.crop_bottom) >= 10_000
                     || !(-100_000..=100_000).contains(&visual.position_x_milli)

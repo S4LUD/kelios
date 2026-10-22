@@ -106,8 +106,8 @@ pub(super) fn VoiceEnhancement(
         .unwrap_or_default();
     let has_voice_tracks = !voice_tracks.is_empty();
     rsx! {section {class:"creator-voice-panel",
-        h3 {span {"Enhance voice"}span {class:"editor-pro-badge","Pro"}}
-        p {class:"voice-enhancement-note","Reduce background noise and make speech clearer. Preview the result before applying."}
+        h3 {span {"Enhance voice"}}
+        InfoHint {label:"Enhance voice",text:"Reduces background noise and makes speech clearer. Preview the result before applying. Your original stays unchanged."}
         label {"Audio to enhance",SettingsSelect {disabled:busy()||applying()||!has_voice_tracks,aria_label:"Voice track",selected:track,on_change:move |_|cancel.call(()),
             options:voice_tracks,unavailable_label:if has_voice_tracks {"Choose spoken audio"}else{"No voice tracks available"}
         }}
@@ -121,7 +121,7 @@ pub(super) fn VoiceEnhancement(
         }
         if busy(){div {role:"status",aria_live:"polite",class:"creator-progress",progress {value:status().progress,max:1000,aria_label:"Voice enhancement progress"},span {"Enhancing your voice…"}}button {onclick:move |_|cancel.call(()),"Cancel"}}
         else if status().state=="ready" {
-            div {class:"voice-enhancement-review",h4 {"Compare the result"} p {class:"voice-enhancement-note","Listen to the original and enhanced samples."}}
+            div {class:"voice-enhancement-review",h4 {"Compare the result"}}
             div {class:"app-segmented-switch",role:"group",aria_label:"Audio comparison",for (value,label) in [("original","Original"),("processed","Enhanced")] {button {class:if comparison()==value{"active"}else{""},disabled:loading_sample()||applying(),aria_pressed:comparison()==value,onclick:move |_|{comparison.set(value.into());loading_sample.set(true);sample.set(None);let id=request();let version=epoch();spawn(async move {
                 match caption_call::<String>("get_editor_voice_preview",serde_json::json!({"requestId":id,"processed":value=="processed"})).await{Ok(encoded) if epoch.try_read().ok().is_some_and(|v|*v==version)=>sample.set(Some(format!("data:audio/wav;base64,{encoded}"))),Err(e) if epoch.try_read().ok().is_some_and(|v|*v==version)=>error.set(e),_=>{}}if loading_sample.try_read().is_ok(){loading_sample.set(false);}
             });},"{label}"}}}
@@ -133,13 +133,13 @@ pub(super) fn VoiceEnhancement(
                 },Err(e)=>error.set(e)}applying.set(false);
             });},if applying(){"Applying…"}else{"Apply enhanced voice"}}
             button {disabled:applying(),onclick:move |_|cancel.call(()),"Discard"}
-        } else {button {class:"app-primary-action",disabled:track().is_empty(),onclick:move |_|{if !pro_ui().access().ai_editing{request_pro("Voice enhancement requires Pro.");return;}
+        } else {button {class:"app-primary-action",disabled:track().is_empty(),onclick:move |_|{
             let Some(revision)=session.read().as_ref().and_then(|s|s.edit_revision.clone())else{return;};busy.set(true);error.set(String::new());let version=epoch();
             spawn(async move{match caption_call::<String>("begin_editor_voice",serde_json::json!({"trackId":track(),"backend":backend(),"mode":mode(),"expectedRevision":revision})).await{
                 Ok(id) if epoch.try_read().ok().is_some_and(|v|*v==version)=>request.set(id),Ok(id)=>{let args=serde_wasm_bindgen::to_value(&serde_json::json!({"requestId":id})).unwrap();let _=invoke("cancel_editor_voice",args).await;},Err(e) if epoch.try_read().ok().is_some_and(|v|*v==version)=>{busy.set(false);error.set(e);},_=>{}
             }});
         },"Preview enhanced voice"}}
-        p {class:"voice-enhancement-note","For spoken audio, not music. Your original stays unchanged."}
+        p {class:"voice-enhancement-note","For speech, not music."}
         if !error().is_empty(){p {role:"alert",class:"editor-caption-form-error","{error}"}}
     }}
 }

@@ -144,11 +144,15 @@ pub(crate) fn submit_editor_element_create(
     if busy() {
         return;
     }
+    let Some(owner)=session.peek().as_ref().and_then(|active|active.edit_revision.as_ref().map(|revision|(active.output_path.clone(),revision.session_id.clone()))) else{return;};
     busy.set(true);
     error.set(String::new());
     spawn(async move {
         let _transaction = wait_for_editor_edits().await;
+        let expected_revision=session.peek().as_ref().filter(|active|active.output_path==owner.0 && active.edit_revision.as_ref().is_some_and(|revision|revision.session_id==owner.1)).and_then(|active|active.edit_revision.clone());
+        let Some(expected_revision)=expected_revision else {if let Ok(mut value)=busy.try_write(){*value=false;}return;};
         let args = serde_wasm_bindgen::to_value(&EditorCreateElementArgs {
+            expected_revision,
             kind,
             timeline_start_ticks,
             text,

@@ -1,9 +1,19 @@
 // Native presentation of latest CPU-produced frames. No pixel IPC/canvas.
+fn premultiplied_feed_pixels(pixels:&[u8])->std::borrow::Cow<'_,[u8]>{
+    if pixels.chunks_exact(4).all(|p|p[3]==255){return std::borrow::Cow::Borrowed(pixels);}
+    let mut output=pixels.to_vec();for p in output.chunks_exact_mut(4){let a=u16::from(p[3]);for c in 0..3{p[c]=((u16::from(p[c])*a+127)/255) as u8;}}
+    std::borrow::Cow::Owned(output)
+}
+#[cfg(test)]mod alpha_feed_tests{
+    use super::*;
+    #[test]fn premultiplication_is_only_at_presentation_boundary(){assert!(matches!(premultiplied_feed_pixels(&[20,40,60,255]),std::borrow::Cow::Borrowed(_)));assert_eq!(&*premultiplied_feed_pixels(&[20,40,60,128,90,90,90,0]),&[10,20,30,128,0,0,0,0]);}
+}
 struct FeedTile {
     tile: GpuPreviewTile,
     state: Option<TileState>,
     sequence: Option<u64>,
     format: DXGI_FORMAT,
+    preserve_alpha: bool,
     last_frame: Instant,
 }
 
@@ -30,7 +40,7 @@ fn make_feed_state(
         BufferCount: 2,
         Scaling: DXGI_SCALING_STRETCH,
         SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-        AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+        AlphaMode: if pixels.preserve_alpha {DXGI_ALPHA_MODE_PREMULTIPLIED}else{DXGI_ALPHA_MODE_IGNORE},
         ..Default::default()
     };
     let (swap, container, image, scale, clip) = unsafe {
@@ -90,6 +100,7 @@ fn run_feed(
                     state: None,
                     sequence: None,
                     format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    preserve_alpha:false,
                     last_frame: Instant::now(),
                 });
                 entry.tile = tile.clone();
@@ -154,7 +165,7 @@ fn run_feed(
                 .state
                 .as_ref()
                 .is_none_or(|s| s.size != (pixels.width, pixels.height))
-                || entry.format != format;
+                || entry.format != format || entry.preserve_alpha!=pixels.preserve_alpha;
             if recreate {
                 if let Some(old) = entry.state.take() {
                     unsafe {
@@ -173,15 +184,17 @@ fn run_feed(
                 }
                 entry.state = Some(state);
                 entry.format = format;
+                entry.preserve_alpha=pixels.preserve_alpha;
             }
             let state = entry.state.as_ref().unwrap();
+            let upload=if pixels.preserve_alpha {premultiplied_feed_pixels(&pixels.data)}else{std::borrow::Cow::Borrowed(&*pixels.data)};
             unsafe {
                 let buffer: ID3D11Texture2D = state.swap.GetBuffer(0)?;
                 renderer.context.UpdateSubresource(
                     &buffer,
                     0,
                     None,
-                    pixels.data.as_ptr().cast(),
+                    upload.as_ptr().cast(),
                     pixels.width * 4,
                     0,
                 );

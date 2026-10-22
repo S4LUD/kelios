@@ -143,7 +143,7 @@ async fn begin_editor_local_analysis(
     window: tauri::WebviewWindow,
 ) -> OpResult<String> {
     if range.modality == "transcribe" {
-        if let Err(e) = native_feature_access(&app).await.require(licensing::policy::Feature::AiEditing) { return OpResult::err(e); }
+        if let Err(e) = native_feature_access(&app).await.require(feature_policy::Feature::AiEditing) { return OpResult::err(e); }
     }
     let state = app.state::<AppState>();
     if !editor_proposal_caller_allowed(&window) || !approve_local_analysis {

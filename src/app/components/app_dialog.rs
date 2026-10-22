@@ -84,7 +84,7 @@ pub(super) fn AppDialog(
                 onpointercancel: move |_| drag.set(None),
                 onlostpointercapture: move |_| drag.set(None),
                 h2 { id: heading_id, "{title}" }
-                button { class: "license-dialog-close", r#type: "button", aria_label: "Close dialog",
+                button { class: "app-dialog-close", r#type: "button", aria_label: "Close dialog",
                     disabled: close_disabled || closing(), onclick: move |_| request_close.call(()),
                     onpointerdown: move |event| event.stop_propagation(),
                     X { size: 18, stroke_width: 2 }

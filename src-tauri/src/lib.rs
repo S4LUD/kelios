@@ -58,14 +58,16 @@ mod state_audio_meters;
 mod state_history;
 #[path = "app/ai/mod.rs"]
 mod ai_connection;
-#[path = "app/licensing/mod.rs"]
-mod licensing;
+#[path = "app/feature_policy.rs"]
+mod feature_policy;
+#[path = "app/feedback_identity.rs"]
+mod feedback_identity;
 #[path = "app/speech/mod.rs"]
 mod local_speech;
 
 // Commands exposed to the Dioxus frontend.
 include!("app/commands/settings.rs");
-include!("app/commands/licensing.rs");
+include!("app/commands/feature_access.rs");
 include!("app/commands/feedback.rs");
 include!("app/commands/editor_coordination.rs");
 #[path = "app/commands/editor_transaction_store/files.rs"]
@@ -128,6 +130,9 @@ mod editor_import_elements;
 include!("app/commands/editor_import.rs");
 include!("app/commands/editor_transcript.rs");
 include!("app/commands/editor_captions.rs");
+#[cfg(test)]
+#[path="app/commands/editor_caption_sync_tests.rs"]
+mod editor_caption_sync_tests;
 include!("app/commands/editor_creator_tools.rs");
 include!("app/commands/editor_voice.rs");
 #[path = "app/commands/editor_narration/application.rs"]
@@ -168,6 +173,9 @@ include!("app/windows/invisible_notes.rs");
 // Camera preview and binary frame IPC.
 include!("app/media/camera.rs");
 include!("app/media/camera_picture.rs");
+#[path = "app/media/avatar_runtime.rs"]
+mod avatar_runtime;
+include!("app/media/camera_avatar.rs");
 include!("app/support/dev_camera_appearance.rs");
 include!("app/media/frames.rs");
 include!("app/media/source_previews.rs");
@@ -203,7 +211,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .manage(AppState::default())
-        .manage(licensing::Service::default())
+        .manage(feedback_identity::Service::default())
         .manage(FeedbackService::default())
         .manage(MicrophoneTestService::default())
         .on_page_load(|webview, _| {
@@ -217,16 +225,6 @@ pub fn run() {
             install_dev_page_reloader(app.handle().clone());
             install_system_tray(app)?;
             install_startup_fallback(app.handle().clone());
-            let licensing_app = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                if let Ok(target) = license_credential_target(&licensing_app) {
-                    loop {
-                        let service = licensing_app.state::<licensing::Service>();
-                        let _ = service.run(target.clone(), "status", None, String::new()).await;
-                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                    }
-                }
-            });
             #[cfg(target_os = "windows")]
             if let Err(err) = register_windows_notification_identity() {
                 eprintln!("could not register Kelios notification identity: {err}");
@@ -301,10 +299,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            get_license_status,
-            get_license_features,
             send_feedback,
-            update_license,
             start_recording,
             stop_recording,
             begin_microphone_test,
@@ -481,6 +476,14 @@ pub fn run() {
             set_camera_mirror,
             set_camera_picture,
             set_camera_zoom,
+            get_camera_avatar_state,
+            begin_camera_avatar_download,
+            cancel_camera_avatar_download,
+            set_camera_avatar,
+            choose_camera_avatar_art,
+            choose_camera_avatar_vrm,
+            set_camera_avatar_framing,
+            recenter_camera_avatar,
             set_camera_controls_menu,
             choose_camera_background,
             get_camera_frame,

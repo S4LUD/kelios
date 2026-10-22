@@ -43,7 +43,7 @@ async fn begin_editor_voice(
     }
     if let Err(e) = native_feature_access(&app)
         .await
-        .require(licensing::policy::Feature::CreatorTools)
+        .require(feature_policy::Feature::CreatorTools)
     {
         return OpResult::err(e);
     }

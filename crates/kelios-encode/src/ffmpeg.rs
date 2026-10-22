@@ -53,6 +53,7 @@ pub(super) fn ffmpeg_path() -> PathBuf {
 pub struct MediaProbe {
     /// Conservative MP4 stream-copy eligibility; unknown codecs are rendered.
     pub video_h264: bool,
+    pub video_alpha_vp9: bool,
     pub duration_s: f64,
     pub fps: u32,
     pub has_audio: bool,
@@ -79,6 +80,7 @@ pub fn probe_media(path: &Path) -> Result<MediaProbe> {
         .or_else(|| dimensions.map(|_| 0.0))
         .with_context(|| format!("could not determine duration for {}", path.display()))?;
     Ok(MediaProbe {
+        video_alpha_vp9:description.lines().any(|l|l.contains("Video: vp9")) && description.lines().any(|l|l.trim().to_ascii_lowercase().split_once(':').is_some_and(|(key,value)|key.trim()=="alpha_mode" && value.trim()=="1")),
         video_h264: description
             .lines()
             .filter_map(|line| {

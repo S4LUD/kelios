@@ -240,7 +240,7 @@ async fn set_recording_camera_enabled(enabled: bool, app: tauri::AppHandle) -> O
                 kelios_cam::BackgroundEffect::None
             )
         {
-            if let Err(e) = access.require(licensing::policy::Feature::AdvancedCamera) {
+            if let Err(e) = access.require(feature_policy::Feature::AdvancedCamera) {
                 return OpResult::err(e);
             }
         }
@@ -269,7 +269,7 @@ async fn set_recording_camera_device(
                 kelios_cam::BackgroundEffect::None
             )
         {
-            if let Err(e) = access.require(licensing::policy::Feature::AdvancedCamera) {
+            if let Err(e) = access.require(feature_policy::Feature::AdvancedCamera) {
                 return OpResult::err(e);
             }
         }
@@ -296,7 +296,7 @@ async fn set_recording_zoom(scale: f32, app: tauri::AppHandle) -> OpResult<()> {
     if scale > 1.0 {
         if let Err(e) = recording_feature_access(&app)
             .await
-            .require(licensing::policy::Feature::SmartZoom)
+            .require(feature_policy::Feature::SmartZoom)
         {
             return OpResult::err(e);
         }

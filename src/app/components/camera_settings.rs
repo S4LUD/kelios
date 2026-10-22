@@ -18,12 +18,11 @@ pub(super) fn CameraSettings(
     let camera_sel = camera_sel;
     let mut corner = corner;
     let mut color_revision = use_signal(|| 0u64);
-    let license = pro_ui();
 
     let set_background = move |kind: &'static str| {
         to_owned![camera_background, camera_background_color, camera_background_busy, error];
         async move {
-            if kind != "none" && !license.access().advanced_camera { request_pro("Camera backgrounds require Pro. Camera recording, basic size and position remain Free."); return; }
+
             camera_background_busy.set(true);
             let args = serde_wasm_bindgen::to_value(&CameraBackgroundArgs {
                 kind: kind.to_owned(),
@@ -47,7 +46,7 @@ pub(super) fn CameraSettings(
     };
 
     let mut set_color = move |value: String| {
-        if !license.access().advanced_camera { request_pro("Custom camera backgrounds require Pro."); return; }
+
         to_owned![camera_background, camera_background_color, camera_background_busy, error];
         camera_background_color.set(value.clone());
         camera_background.set(String::from("color"));
@@ -89,7 +88,7 @@ pub(super) fn CameraSettings(
             error
         ];
         async move {
-            if !license.access().advanced_camera { request_pro("Custom camera backgrounds require Pro."); return; }
+
             camera_background_busy.set(true);
             match serde_wasm_bindgen::from_value::<BackgroundChoiceResp>(
                 invoke("choose_camera_background", JsValue::UNDEFINED).await,
@@ -121,7 +120,6 @@ pub(super) fn CameraSettings(
             div {
                 class: "panel-heading",
                 h3 { "Camera" }
-                p { if show_corner { "Default source, background, and placement" } else { "Source and background for the next session" } }
             }
          div {
             class: "format-row",
@@ -141,7 +139,7 @@ pub(super) fn CameraSettings(
                 if camera_background.read().as_str() == "image" && !camera_background_name.read().is_empty() {
                     span { class: "setting-note", title: "{camera_background_name}", "{camera_background_name}" }
                 } else {
-                    span { class: "setting-note", "Pro · AI person cutout" }
+                    span { class: "setting-note", "AI person cutout" }
                 }
             }
             div {

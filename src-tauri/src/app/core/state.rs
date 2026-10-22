@@ -187,6 +187,8 @@ struct BubbleState {
     size_index: usize,
     shape: CameraShape,
     controls_visible: bool,
+    // Session-only: repeated Show calls must not undo a user's native drag.
+    placement_corner: Option<String>,
 }
 
 impl Default for BubbleState {
@@ -195,6 +197,7 @@ impl Default for BubbleState {
             size_index: 1,
             shape: CameraShape::Circle,
             controls_visible: true,
+            placement_corner: None,
         }
     }
 }

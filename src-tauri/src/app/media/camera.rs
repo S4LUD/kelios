@@ -11,6 +11,7 @@ async fn start_camera_preview(device: Option<String>, app: tauri::AppHandle) -> 
     match tauri::async_runtime::spawn_blocking(move || {
         let state: State<AppState> = app.state();
         let _transition = state.5.lock().unwrap();
+        restore_camera_avatar(&app, &read_preferences(&app));
         if state.4.load(Ordering::Acquire) != generation {
             return OpResult::ok(());
         }
@@ -186,7 +187,7 @@ async fn set_camera_background(
     app: tauri::AppHandle,
 ) -> OpResult<String> {
     if kind != "none" {
-        if let Err(e) = native_feature_access(&app).await.require(licensing::policy::Feature::AdvancedCamera) { return OpResult::err(e); }
+        if let Err(e) = native_feature_access(&app).await.require(feature_policy::Feature::AdvancedCamera) { return OpResult::err(e); }
     }
     match tauri::async_runtime::spawn_blocking(move || {
         let requested_path = path.filter(|value| !value.is_empty());
@@ -253,7 +254,7 @@ async fn set_camera_background(
 /// fails.
 #[tauri::command]
 async fn choose_camera_background(app: tauri::AppHandle) -> OpResult<BackgroundChoice> {
-    if let Err(e) = native_feature_access(&app).await.require(licensing::policy::Feature::AdvancedCamera) { return OpResult::err(e); }
+    if let Err(e) = native_feature_access(&app).await.require(feature_policy::Feature::AdvancedCamera) { return OpResult::err(e); }
     match tauri::async_runtime::spawn_blocking(move || {
         let Some(path) = rfd::FileDialog::new()
             .set_title("Choose camera background")

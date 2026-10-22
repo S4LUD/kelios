@@ -26,7 +26,7 @@ pub(super) fn get_editor_voxcpm_status(app:tauri::AppHandle,window:tauri::Webvie
 #[tauri::command]
 pub(super) async fn install_editor_voxcpm_pack(app:tauri::AppHandle,window:tauri::WebviewWindow)->OpResult<bool> {
     if !editor_proposal_caller_allowed(&window){return OpResult::err("Trusted editor required.");}
-    if let Err(e)=native_feature_access(&app).await.require(licensing::policy::Feature::CreatorTools){return OpResult::err(e);}
+    if let Err(e)=native_feature_access(&app).await.require(feature_policy::Feature::CreatorTools){return OpResult::err(e);}
     use tauri::Manager;
     let destination=match app.path().app_data_dir(){Ok(root)=>root.join("voice-packs/voxcpm2"),Err(_)=>return OpResult::err("Voice pack storage is unavailable.")};
     if local_speech::voxcpm::installed(&destination){return OpResult::ok(true);}
@@ -65,7 +65,7 @@ pub(super) fn cancel_editor_voxcpm_install(window:tauri::WebviewWindow)->OpResul
 #[tauri::command]
 pub(super) async fn choose_editor_voice_reference(app:tauri::AppHandle,window:tauri::WebviewWindow)->OpResult<Option<ReferenceInfo>> {
     if !editor_proposal_caller_allowed(&window){return OpResult::err("Trusted editor required.");}
-    if let Err(e)=native_feature_access(&app).await.require(licensing::policy::Feature::CreatorTools){return OpResult::err(e);}
+    if let Err(e)=native_feature_access(&app).await.require(feature_policy::Feature::CreatorTools){return OpResult::err(e);}
     let result=tauri::async_runtime::spawn_blocking(||->Result<Option<ReferenceInfo>,String>{
         let Some(path)=rfd::FileDialog::new().set_title("Choose an authorized voice reference (1–30 seconds)")
             .add_filter("Audio",&["wav","mp3","m4a","flac","ogg"]).pick_file() else {return Ok(None);};

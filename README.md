@@ -303,7 +303,7 @@ boundaries, not live-model editing quality.
 ## Feedback
 
 Settings → Feedback lets users send a message, bug report, or idea to the Kelios
-team. It works without a license and never automatically attaches recordings,
+team. It requires no account and never automatically attaches recordings,
 screenshots, logs, or credentials. Messages are relayed through a Supabase Edge
 Function; the Discord webhook is stored only in Supabase Vault, not in the app.
 

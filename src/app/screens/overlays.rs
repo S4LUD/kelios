@@ -189,6 +189,7 @@ pub(super) fn RecordingPreview() -> Element {
             })
             .unwrap();
             let raw = invoke("get_recording_preview_frame", args).await;
+            if *native.peek() {continue;}
             if let Some(sequence) = blit_rgba_frame(&raw, "recording-preview-canvas") {
                 last_sequence = Some(sequence);
                 live.set(true);
@@ -261,6 +262,7 @@ pub(super) fn Bubble() -> Element {
             })
             .unwrap();
             let raw = invoke("get_camera_frame", args).await;
+            if *native.peek() {continue;}
             if let Some(sequence) = blit_rgba_frame(&raw, "cam-preview") {
                 last_sequence = Some(sequence);
                 idle_polls = 0;

@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
+const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+const source=read('assets/native-live-preview.js');
+let clearCount=0,stop,frame,status;
+const canvas={dataset:{},width:480,height:270,getContext:()=>({clearRect(...args){assert.deepEqual(args,[0,0,480,270]);clearCount++;}}),getBoundingClientRect:()=>({left:0,top:0,width:240,height:240})};
+const calls=[];let receives=0;
+const context={document:{getElementById:()=>canvas,hidden:false,querySelector:()=>null},window:{devicePixelRatio:1,__TAURI__:{core:{async invoke(command){calls.push(command);if(command==='start_native_aux_preview'){assert.equal(canvas.dataset.nativePreview,'true','Hide the stale fallback before activating transparent GPU output');assert.equal(clearCount,1);}return {ok:true,data:1};}}}},getComputedStyle:()=>({borderTopLeftRadius:'50%',objectFit:'cover'}),innerWidth:240,innerHeight:296,performance:{now:()=>3000},requestAnimationFrame:fn=>{frame=fn;return 1;},cancelAnimationFrame:()=>{},dioxus:{recv:()=>++receives===1?Promise.resolve({canvas:'cam-preview'}):new Promise(resolve=>stop=resolve),send:reply=>status=reply.status}};
+const run=vm.runInNewContext('(async()=>{'+source+'})()',context);
+await new Promise(resolve=>setImmediate(resolve));
+assert.equal(typeof frame,'function');await frame();assert.equal(status,1);
+assert.equal(canvas.dataset.nativePreview,'true');
+stop({stop:true});await run;assert.equal(canvas.dataset.nativePreview,undefined);assert(calls.includes('stop_native_aux_preview'));
+assert.match(read('assets/overlays/05-camera.css'),/canvas\[data-native-preview="true"\]\s*\{opacity:0;/,'Hide only the fallback bitmap, not its native geometry');
+const overlays=read('src/app/screens/overlays.rs');
+for(const command of ['get_camera_frame','get_recording_preview_frame'])assert.match(overlays,new RegExp('invoke\\("'+command+'", args\\)\\.await;\\s*if \\*native\\.peek\\(\\) \\{continue;\\}'),'Ignore fallback requests completed after native takeover');
+console.log('PASS: transparent native preview takeover clears/hides stale canvas, rejects late fallback frames and cleans up. Desktop compositor paint remains manual QA.');

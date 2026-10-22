@@ -35,8 +35,8 @@ static RECORDER_THEME_CSS: Asset = asset!(
     "/assets/recorder/05-theme.css",
     AssetOptions::css().with_static_head(true)
 );
-static RECORDER_LICENSING_CSS: Asset = asset!(
-    "/assets/recorder/06-licensing.css",
+static RECORDER_SHARED_DIALOGS_CSS: Asset = asset!(
+    "/assets/recorder/06-shared-dialogs.css",
     AssetOptions::css().with_static_head(true)
 );
 static RECORDER_SETTINGS_UTILITIES_CSS: Asset = asset!(
@@ -163,7 +163,7 @@ pub(super) fn Stylesheets() -> Element {
         link { rel: "stylesheet", href: RECORDER_SETTINGS_CSS }
         link { rel: "stylesheet", href: RECORDER_SOURCE_PICKER_CSS }
         link { rel: "stylesheet", href: RECORDER_THEME_CSS }
-        link { rel: "stylesheet", href: RECORDER_LICENSING_CSS }
+        link { rel: "stylesheet", href: RECORDER_SHARED_DIALOGS_CSS }
         link { rel: "stylesheet", href: RECORDER_SETTINGS_UTILITIES_CSS }
         link { rel: "stylesheet", href: EDITOR_CSS }
         link { rel: "stylesheet", href: EDITOR_SHELL_CSS }

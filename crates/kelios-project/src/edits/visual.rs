@@ -150,6 +150,9 @@ impl ProjectManifest {
                 if let Some(value) = patch.animation_duration_ticks {
                     visual.animation_duration_ticks = value;
                 }
+                if let Some(value) = patch.region_blur {
+                    visual.region_blur = Some(value);
+                }
             }
 
             _ => return Err(ProjectEditError::AdjustmentNotSupported),

@@ -113,6 +113,10 @@ button.editor-preview-fullscreen-toggle:hover { color: var(--text); background: 
 .editor-preview-media { position: relative; z-index: 1; display: block; border-radius: 0; transform-origin: center; transition: none; }
 .editor-preview-overlay-shell { position: absolute; z-index: 3; display: block; transform-origin: center; pointer-events: none; touch-action: none; }
 .editor-preview-overlay-shell.recorded-camera { z-index:4; overflow:hidden; }
+.editor-preview-overlay-shell.editor-preview-blur-region { z-index:7; background:#76849e; }
+@supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))) {
+    .editor-preview-overlay-shell.editor-preview-blur-region { background:transparent; backdrop-filter:blur(var(--region-blur-sigma)); -webkit-backdrop-filter:blur(var(--region-blur-sigma)); }
+}
 .editor-preview-audio-tail { position:absolute; z-index:2; inset:0; background:#000; pointer-events:none; }
 .editor-preview-overlay-shell.element { cursor: move; pointer-events: none; }
 .editor-preview-element-hit { position:absolute; pointer-events:auto; touch-action:none; cursor:move; }

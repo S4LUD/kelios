@@ -26,8 +26,7 @@ pub(super) fn ReelsControls(
             }
         }
         if !selected.is_standard() {
-            p {class:"editor-panel-hint","Camera and video each fill half the frame. Without a visible camera, video fills the entire frame. Sources are center-cropped."}
-            p {class:"editor-panel-hint","Follow Activity, background, and custom camera placement are paused in this layout. Choose Standard to restore them."}
+            InfoHint {label:"Split layout",text:"Camera and video each fill half the frame. Without a visible camera, video fills the entire frame. Sources are center-cropped. Follow Activity, background and custom camera placement are paused; choose Standard to restore them."}
         }
     }}
 }

@@ -23,5 +23,5 @@ const persist=native.indexOf('persist_editor_project(app,output_path,&edited)?')
 assert(persist>=0 && persist<native.indexOf('staged.keep=true'));
 assert.match(readExportGraphSources(),/track.kind\s*==\s*TrackKind::Camera\s*\|\|\s*clip.visual.composition.is_some\(\)/);
 assert(readEditorPreviewSources().includes('editor-preview-overlay-shell recorded-camera'));
-assert(source('src-tauri/src/app/commands/editor_export.rs').includes('track.kind==TrackKind::Media && clip.visual.composition.is_some()'));
+assert.doesNotMatch(source('src-tauri/src/app/commands/editor_export.rs'),/project.set_camera_mask|project.auto_zoom = None/,'Exports must preserve imported camera shapes and effects');
 console.log('PASS: video duplication/speed-menu routing and guarded independent recording import/export are connected. OS picker and desktop visuals are not exercised.');

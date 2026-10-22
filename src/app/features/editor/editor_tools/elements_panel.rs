@@ -67,6 +67,12 @@ pub(super) fn EditorElementsPanel(
                 }
             }
             p { class: "editor-library-section-label", "Shapes & stickers" }
+            button {class:"secondary",disabled:create_busy(),
+                onclick:move |_|submit_editor_element_create("blur".into(),playhead_ticks(),None,None,None,None,None,session,create_busy,error,can_undo,can_redo),
+                "Add blur region"
+            }
+            p {class:"editor-panel-hint","Blur is not secure redaction."}
+            InfoHint {label:"Blur region",text:"Move and resize the region in the preview. Trim its element-track clip to set when it appears. Inspect the exported video before sharing."}
             div { class: "editor-element-presets",
                 for (kind, label) in [("rectangle", "Rectangle"), ("circle", "Circle"), ("arrow", "Arrow"), ("star", "Star"), ("callout", "Callout")] {
                     button {
@@ -101,7 +107,7 @@ pub(super) fn EditorElementsPanel(
                     }
                 }
             }
-            p { class: "editor-panel-hint", "Right-click an element for actions, or double-click to open its settings." }
+            InfoHint {label:"Element controls",text:"Right-click an element for actions, or double-click to open its settings."}
         }
     }
 }

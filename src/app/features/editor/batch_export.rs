@@ -82,8 +82,8 @@ pub(super) fn BatchExport(paths: Vec<String>, disabled: bool) -> Element {
     let count = paths.len();
     rsx! {
         if show_batch_action(count,status().is_some()) {
-            button {class:"project-batch-export",r#type:"button",title:if running || count==0{"View export queue"}else{"Batch export selected projects (Pro)"},disabled,
-                onclick:move |_|{if !pro_ui().access().ai_editing && !running {request_pro("Batch export and social versions require Pro.");return;}error.set(String::new());open.set(true);},
+            button {class:"project-batch-export",r#type:"button",title:if running || count==0{"View export queue"}else{"Batch export selected projects"},disabled,
+                onclick:move |_|{error.set(String::new());open.set(true);},
                 ArrowUpRight {size:16,stroke_width:2}
                 if running {"Queue"}else if count==0 {"Results"}else{"Export"}
             }
@@ -91,7 +91,7 @@ pub(super) fn BatchExport(paths: Vec<String>, disabled: bool) -> Element {
         AppDialog {id:"batch-export-dialog",title:"Batch export",close_disabled:false,on_close:move |_|open.set(false),
             div {class:"app-dialog-body",
                 if !running {
-                    p {"{count} selected projects. Exports run one at a time; a failed render will not cancel other jobs."}
+                    p {"{count} selected projects"}
                     label {"Quality",select {value:"{quality}",onchange:move|e|quality.set(e.value()),option {value:"standard","Standard"}option {value:"high","High"}option {value:"original","Source resolution"}}}
                     fieldset {legend {"Output formats"}
                         label {class:"creator-consent",input {r#type:"checkbox",checked:source(),onchange:move|e|source.set(e.checked())},"Original layout"}
@@ -106,7 +106,7 @@ pub(super) fn BatchExport(paths: Vec<String>, disabled: bool) -> Element {
                         div {class:"creator-social-previews",aria_label:"Output aspect previews",
                             for preview in previews(){figure {img {src:"{preview.image}",alt:"{preview.format} output preview"}figcaption {"{preview.format}"}}}
                         }
-                        p {class:"editor-panel-hint","Social versions crop the source around the first Smart Zoom focus, or center if none exists. This is not subject detection. Camera placement is kept within the canvas and captions use its bounds. Review each output; saved projects remain unchanged."}
+                        InfoHint {label:"Social export framing",text:"Crops around the first Smart Zoom focus, or center if none exists. This is not subject detection. Camera placement and captions stay within the canvas. Review each output; saved projects remain unchanged."}
                         label {class:"creator-consent",input {r#type:"checkbox",checked:approve(),disabled:previews().is_empty(),onchange:move|e|approve.set(e.checked())},"I reviewed the sample framing and approve these layouts for the selected projects."}
                     }
                 }

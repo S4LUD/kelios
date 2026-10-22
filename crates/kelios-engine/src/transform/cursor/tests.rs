@@ -311,3 +311,12 @@ fn ripple_expands_over_time() {
     assert!(early > 0 && late > 0, "ripple missing ({early}, {late})");
     assert!(late > early, "ripple did not expand ({early} → {late})");
 }
+
+#[test]
+fn transparent_pip_preserves_background_and_blends_soft_edges(){
+    let mut frame=[100,120,140,255].repeat(12*12);let before=frame.clone();let mut pip=vec![0;8*8*4];
+    pip[(4*8+4)*4..][..4].copy_from_slice(&[0,0,240,128]);
+    overlay_pip(&mut frame,12,12,&pip,2,2,8,8,0,0);
+    assert_eq!(&frame[..4],&before[..4]);assert_eq!(&frame[(3*12+3)*4..][..4],&[100,120,140,255]);
+    let p=&frame[(6*12+6)*4..][..4];assert_eq!(p,&[49,59,190,255]);
+}

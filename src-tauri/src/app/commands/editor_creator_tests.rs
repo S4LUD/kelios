@@ -190,7 +190,7 @@ mod creator_qualification_tests {
         assert!(!canceled.exists());
     }
     #[test]
-    fn automation_boundaries_require_native_pro_local_captions_and_owned_revision() {
+    fn automation_is_license_free_but_still_requires_local_captions_and_owned_revision() {
         for source in [
             include_str!("editor_captions.rs"),
             include_str!("editor_voice.rs"),
@@ -235,8 +235,8 @@ mod creator_qualification_tests {
                 .contains("native_feature_access")
         );
         assert!(
-            !licensing::policy::FeatureAccess::default()
-                .allows(licensing::policy::Feature::CreatorTools)
+            feature_policy::FeatureAccess::default()
+                .allows(feature_policy::Feature::CreatorTools)
         );
     }
     #[test]

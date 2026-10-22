@@ -88,5 +88,5 @@ assert.match(css,/\.canvas-background-pages\.show-video \{ transform:translateX\
 assert.doesNotMatch(sections,/opacity|grid-template-rows/,'Do not fade or vertically collapse settings views');
 assert.match(css,/\.canvas-background-page\[inert\] \{ height:0; min-height:0;/,'The inactive page must not reserve empty space above Padding');
 assert.match(readEditorCssSources(),/\.editor-tools-body \.canvas-background-modes > button \{[^}]*background:transparent;[^}]*box-shadow:none;/,'Background modes must not inherit primary-action button styling');
-assert.match(read('assets/native-editor-preview.js'),/canvasAmbient==='video'/,'Reject late native surface acknowledgements during ambient handoff');
+assert.match(read('assets/native-editor-preview.js'),/canvasAmbient\s*===\s*['"]video['"]/,'Reject late native surface acknowledgements during ambient handoff');
 console.log('PASS: shared decoded frames, filtered/transition priority, seek/replay retention, paused-frame reuse, bounded resolution, solid-color fallback and cleanup.');

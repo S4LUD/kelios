@@ -74,6 +74,7 @@ pub(super) fn editor_edit_label(operation: &EditOperation) -> String {
             }
         }
         EditOperation::SetCaptionStyle { .. } => String::from("Changed caption style"),
+        EditOperation::SetCaptionHighlight { .. } => String::from("Changed caption word highlight"),
         EditOperation::AddCaption { .. } => String::from("Added caption"),
         EditOperation::RemoveCaption { .. } => String::from("Removed caption"),
         EditOperation::SetCaptionTiming { .. } => String::from("Changed caption timing"),

@@ -191,7 +191,6 @@ pub(super) fn EditorToolsPanel(
                             let canvas = active.project.output_canvas;
                             let shown_padding = canvas_padding_preview().unwrap_or(canvas.padding_percent);
                             rsx! { div { class: "editor-canvas-panel",
-                                p { "Choose a frame and fill the empty space around your video." }
                                 div { class: "editor-canvas-aspects",
                                     for (aspect, label) in [
                                         (kelios_project::OutputAspect::Source, "Source"),

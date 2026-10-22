@@ -2,10 +2,14 @@
 const config=await dioxus.recv();
 if (!config?.stop) {
   const invoke=window.__TAURI__.core.invoke;
+  // The native layer is transparent. A stale fallback bitmap underneath it
+  // would remain visible through the avatar's clear pixels (a second avatar).
+  const canvas=document.getElementById(config.canvas);
+  if(canvas){canvas.dataset.nativePreview='true';canvas.getContext('2d')?.clearRect(0,0,canvas.width,canvas.height);}
   let stopped=false,raf=0,inFlight=false,lastPoll=0,lastGeometry='',lastRetry=0;
   const finish=(async()=>{
     while(true){const message=await dioxus.recv();if(!message?.stop)continue;
-      stopped=true;cancelAnimationFrame(raf);await invoke('stop_native_aux_preview').catch(()=>{});break;}
+      stopped=true;cancelAnimationFrame(raf);await invoke('stop_native_aux_preview').catch(()=>{});if(canvas)delete canvas.dataset.nativePreview;break;}
   })();
   function rectangle(){
     const canvas=document.getElementById(config.canvas);

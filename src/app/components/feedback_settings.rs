@@ -13,7 +13,7 @@ pub(super) fn FeedbackSettings() -> Element {
     rsx! {section{class:"settings-panel feedback-settings",
       div{class:"feedback-body",
         if sent(){p{class:"feedback-thanks",role:"status","Thanks! Your feedback was sent."}}
-        if sent(){button{class:"license-secondary",onclick:move |_|{sent.set(false);error.set(String::new());},"Write another message"}}
+        if sent(){button{class:"feedback-secondary",onclick:move |_|{sent.set(false);error.set(String::new());},"Write another message"}}
         else{form{onsubmit:move|e|{e.prevent_default();async move{
           if busy(){return;}busy.set(true);error.set(String::new());
           let args=FeedbackArgs{category:"general".into(),message:message.read().trim().to_string()};
@@ -25,7 +25,7 @@ pub(super) fn FeedbackSettings() -> Element {
             }
           }else{error.set("Could not submit your message.".into());}busy.set(false);
         }},
-          label{r#for:"feedback-message",class:"license-input-label","Your feedback"}
+          label{r#for:"feedback-message",class:"feedback-input-label","Your feedback"}
           textarea{id:"feedback-message",maxlength:1600,rows:4,required:true,disabled:busy(),placeholder:"What could we improve?",value:message(),oninput:move|e|message.set(e.value())}
           div{class:"feedback-footer",
             div{class:"feedback-actions",
@@ -33,7 +33,7 @@ pub(super) fn FeedbackSettings() -> Element {
             }
           }
         }}
-        if !error.read().is_empty(){p{class:"license-error",role:"alert","{error}"}}
+        if !error.read().is_empty(){p{class:"feedback-error",role:"alert","{error}"}}
       }
     }}
 }

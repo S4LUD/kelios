@@ -27,7 +27,7 @@ pub(super) fn FollowControls(
         if supported && source_aspect_milli.is_none() {
             p {class:"editor-panel-hint","Recording dimensions are unavailable. Reopen or restore the original recording before enabling Follow Activity."}
         } else if supported {
-            p {class:"editor-panel-hint","Off keeps the crop fixed. Mouse follows the recorded pointer, Typing follows text, and Smart prioritizes typing."}
+            InfoHint {label:"Follow activity",text:"Off keeps the crop fixed. Mouse follows the recorded pointer, Typing follows text, and Smart prioritizes typing. Smart Auto Zoom is paused in portrait Fill, including when Off is selected. Your saved zoom settings are kept."}
         } else {
             p {class:"editor-panel-hint","Requires original Kelios recording clips with mouse or typing-position data. Imported videos without that data use manual framing."}
         }
@@ -36,7 +36,7 @@ pub(super) fn FollowControls(
                 p {class:"editor-panel-hint",role:"status","{note}"}
             }
         }
-        p {class:"editor-panel-hint","Smart Auto Zoom is paused in portrait Fill, including when Off is selected. Your saved zoom settings are kept."}
+        p {class:"editor-panel-hint","Smart Auto Zoom paused in portrait Fill."}
     }}
 }
 

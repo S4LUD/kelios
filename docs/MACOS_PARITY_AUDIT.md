@@ -1,5 +1,7 @@
 # macOS production parity audit
 
+> Update (2026-10-22): application licensing has been retired. Historical licensing findings below no longer apply; feedback now uses `src-tauri/src/app/feedback_identity/store.rs`. AI and feedback secure-store platform work remains relevant.
+
 Audit date: October 20, 2026, Asia/Manila.
 Code baseline: `1cadb7f` on `main`, pushed to `origin/main` before this audit.
 Windows release reference: `v0.1.0`, targeting `30dbb4a`.

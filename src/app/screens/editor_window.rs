@@ -8,12 +8,14 @@ fn editor_panel_inert(open: bool) -> Option<&'static str> {
 }
 
 fn voiceover_notice_title(message:&str)->&'static str {
-    if message.starts_with("Voiceover exported:") {"Voiceover exported"}
+    if message.starts_with("Audio exported:") {"Audio exported"}
+    else if message=="Preparing audio export…" {"Exporting audio"}
+    else if message.starts_with("Voiceover exported:") {"Voiceover exported"}
     else if message=="Preparing voiceover export…" {"Exporting voiceover"}
     else {"Voiceover added"}
 }
 fn voiceover_notice_expires(message:&str,error:&str)->bool {
-    !message.is_empty() && message!="Preparing voiceover export…" && error.is_empty()
+    !message.is_empty() && !matches!(message,"Preparing voiceover export…"|"Preparing audio export…") && error.is_empty()
 }
 
 #[cfg(test)]
@@ -34,6 +36,10 @@ mod panel_tests {
     use std::{cell::RefCell, rc::Rc};
     #[test]
     fn voiceover_success_expires_but_pending_work_and_errors_do_not() {
+        assert_eq!(voiceover_notice_title("Audio exported: C:/Music/audio.wav"),"Audio exported");
+        assert_eq!(voiceover_notice_title("Preparing audio export…"),"Exporting audio");
+        assert!(voiceover_notice_expires("Audio exported: audio.wav",""));
+        assert!(!voiceover_notice_expires("Preparing audio export…",""));
         assert_eq!(voiceover_notice_title("Voiceover exported: C:/Music/voice.wav"),"Voiceover exported");
         assert_eq!(voiceover_notice_title("Preparing voiceover export…"),"Exporting voiceover");
         assert_eq!(voiceover_notice_title("Your audio clip is ready on the timeline."),"Voiceover added");
@@ -212,6 +218,8 @@ pub(super) fn EditorWindow(
     let notice=use_signal(String::new);
     let reveal=use_signal(||None::<(String,Vec<String>)>);
     let mut narration_feedback=use_context_provider(move ||narration_creator::NarrationFeedback {notice,reveal});
+    let caption_sync_open=use_signal(||false);
+    use_context_provider(move ||automatic_captions::CaptionSyncLaunch {open:caption_sync_open});
     let mut notice_epoch=use_signal(||0u64);
     let mut notice_closing=use_signal(||false);
     use_effect(move || {
@@ -476,6 +484,8 @@ pub(super) fn EditorWindow(
                         }
                         narration_creator::NarrationCreator {key:format!("voiceover-{}",active.native_session_id().unwrap_or_default()),
                             session,can_undo,can_redo,playhead_seconds:preview_time,playing:preview_playing}
+                        automatic_captions::AutomaticCaptions {key:format!("word-sync-{}",active.native_session_id().unwrap_or_default()),
+                            session,can_undo,can_redo,sync_words:true,launch:caption_sync_open}
                         TimelineView {
                             timeline_expanded,
                             project: active.project.clone(),

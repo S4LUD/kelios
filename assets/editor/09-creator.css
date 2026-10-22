@@ -1,6 +1,8 @@
 /* Creator dialogs share the editor's raised surfaces and action colors. */
 .app-dialog { width:min(520px, calc(100vw - 32px)); max-height:calc(100dvh - 40px); margin:auto; padding:0; overflow:auto; color:var(--text); background:var(--surface-raised); border:1px solid var(--line-strong); border-radius:16px; box-shadow:0 18px 60px rgba(0,0,0,.3); }
 .app-dialog::backdrop { background:rgba(5,8,16,.55); }
+/* The focusable modal shell is not a control. Keep focus rings on its children. */
+#create-voice-dialog:focus { outline:none; }
 .app-dialog-heading, .app-dialog > footer { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:16px 20px; }
 .app-dialog-heading { border-bottom:1px solid var(--line); }
 .app-dialog-heading h2 { margin:0; font-size:17px; font-weight:620; }
@@ -11,8 +13,8 @@
 .app-dialog input:not([type=checkbox]):not([type=range]) { width:100%; min-height:36px; box-sizing:border-box; padding:8px 10px; color:var(--text); background:var(--control-surface); border:1px solid var(--line-strong); border-radius:8px; font-size:13px; }
 .app-dialog .creator-consent { display:flex; align-items:flex-start; gap:10px; color:var(--text-soft); font-size:12px; line-height:1.5; font-weight:400; }
 .app-dialog input[type=checkbox] { width:16px; height:16px; margin-top:2px; flex:0 0 auto; accent-color:var(--accent); }
-.app-dialog :where(button:not(.dropdown-option):not(.custom-picker-trigger):not(.custom-picker-dismiss):not(.license-dialog-close):not(.app-primary-action)) { width:auto; min-height:34px; padding:6px 12px; color:var(--text-soft); background:var(--control-surface); border:1px solid var(--line-strong); border-radius:8px; box-shadow:none; font-size:12px; }
-.app-dialog :where(button:not(.dropdown-option):not(.custom-picker-trigger):not(.custom-picker-dismiss):not(.license-dialog-close):not(.app-primary-action)):hover { color:var(--text); background:var(--control-surface-hover); filter:none; transform:none; }
+.app-dialog :where(button:not(.dropdown-option):not(.custom-picker-trigger):not(.custom-picker-dismiss):not(.app-dialog-close):not(.app-primary-action)) { width:auto; min-height:34px; padding:6px 12px; color:var(--text-soft); background:var(--control-surface); border:1px solid var(--line-strong); border-radius:8px; box-shadow:none; font-size:12px; }
+.app-dialog :where(button:not(.dropdown-option):not(.custom-picker-trigger):not(.custom-picker-dismiss):not(.app-dialog-close):not(.app-primary-action)):hover { color:var(--text); background:var(--control-surface-hover); filter:none; transform:none; }
 .app-dialog button:disabled { opacity:.5; cursor:default; }
 
 /* Creator tools is a reading/review dialog, not a compact sidebar hint. */
@@ -80,6 +82,13 @@
 .voiceover-caption-time { color:var(--text-soft); font-size:11px; font-variant-numeric:tabular-nums; }
 .voiceover-caption-row p { margin:0; color:var(--text); font-size:14px; font-weight:500; line-height:1.65; overflow-wrap:anywhere; user-select:text; }
 .voiceover-note { margin:0; color:var(--text-soft); font-size:12px; line-height:1.6; }
+.caption-word-controls {display:grid;gap:8px;min-width:0;}
+.caption-word-toggle,.caption-word-color {display:flex;align-items:center;gap:8px;font-size:12px;}
+.caption-word-toggle input {width:16px;height:16px;accent-color:var(--accent);}
+.caption-word-color input {width:32px;height:26px;margin-left:auto;padding:0;border:0;background:transparent;}
+.caption-sync-background {position:fixed;z-index:140;right:16px;bottom:16px;display:flex;align-items:center;gap:8px;padding:10px 14px;border:1px solid var(--line-strong);border-radius:10px;background:var(--surface-raised);color:var(--text);font-size:12px;}
+.voiceover-note-with-help { display:flex; align-items:center; gap:4px; min-width:0; }
+.voiceover-note-with-help > span:not(.context-help) { min-width:0; overflow-wrap:anywhere; }
 .voiceover-script-label textarea { min-height:150px; font-size:14px; font-weight:400; }
 .voiceover-progress p { margin:0 0 8px; color:var(--text-soft); font-size:12px; }
 .voiceover-progress progress { display:block; width:100%; height:6px; border:0; border-radius:6px; overflow:hidden; accent-color:#5279e8; }

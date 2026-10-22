@@ -26,7 +26,8 @@ const video={dataset:{clipId:'clip-screen'},style:{opacity:'0.75'},getBoundingCl
   src:'local-video.mp4',addEventListener:(name,cb)=>listeners.set(name,cb),removeEventListener:name=>listeners.delete(name),
   currentTime:0.5,readyState:4,seeking:false,paused:false,ended:false};
 const stageClasses=new Set();
-const stage={classList:{contains:name=>stageClasses.has(name)},getBoundingClientRect:()=>box,querySelector:()=>video};
+let blurRegion=false;
+const stage={classList:{contains:name=>stageClasses.has(name)},getBoundingClientRect:()=>box,querySelector:selector=>selector==='.editor-preview-blur-region'?(blurRegion?{}:null):video};
 const canvasProperties=new Map();
 const canvas={style:{backgroundColor:'#123456',setProperty:(name,value)=>canvasProperties.set(name,value)},
   getBoundingClientRect:()=>({...box,left:0,top:0,width:700,height:400})};
@@ -87,6 +88,12 @@ resolveSync({ok:true,data:1});await micro();
 assert(!classes.has('native-editor-active'),'Late native responses must not paint ahead of the editor opening fade');
 await paint();assert.equal(commands.filter(([n])=>n==='sync_native_editor_preview').at(-1)[1].clipId,null);
 opening=false;clock+=500;await paint();assert(classes.has('native-editor-active'));
+
+delay=true;video.currentTime+=0.02;await paint();blurRegion=true;
+resolveSync({ok:true,data:1});await micro();
+assert(!classes.has('native-editor-active'),'Late native acknowledgements cannot reveal raw pixels under a blur region');
+await paint();assert.equal(commands.filter(([n])=>n==='sync_native_editor_preview').at(-1)[1].clipId,null);
+blurRegion=false;clock+=500;await paint();assert(classes.has('native-editor-active'));
 
 dialog=true;await paint();assert(!classes.has('native-editor-active'));
 assert.equal(commands.filter(([n])=>n==='sync_native_editor_preview').at(-1)[1].clipId,null);

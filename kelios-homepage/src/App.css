@@ -7,7 +7,7 @@
 .brand { display: inline-flex; align-items: center; gap: 10px; flex: 0 0 auto; }
 .brand > span { font-size: 27px; font-weight: 700; letter-spacing: -1.2px; }
 .brand-dot { color: var(--accent); }
-.nav-inner nav { display: flex; gap: 32px; margin-left: 72px; color: var(--text-soft); font-size: 13px; }
+.nav-inner nav { display: flex; gap: 28px; margin-left: 20px; color: var(--text-soft); font-size: 13px; }
 .nav-inner nav a:hover, .site-footer nav a:hover { color: var(--accent); }
 .button { display: inline-flex; align-items: center; justify-content: center; gap: 12px; border: 1px solid transparent; border-radius: 9px; min-height: 52px; padding: 0 21px; font-size: 14px; font-weight: 600; white-space: nowrap; }
 .button-primary { color: #13232d; background: var(--accent); box-shadow: 0 5px 18px rgb(0 0 0 / 10%); }
@@ -20,7 +20,7 @@
 .nav-download .icon { width: 15px; }
 .nav-download:hover { background: #373e51; }
 .hero { position: relative; isolation: isolate; padding-top: 76px; text-align: center; }
-.hero::before { content: ''; position: absolute; z-index: -1; pointer-events: none; width: min(1000px, 100%); height: 650px; top: 0; left: 50%; transform: translateX(-50%); background: radial-gradient(ellipse at 30% 30%, rgb(74 105 190 / 13%), transparent 60%), radial-gradient(ellipse at 85% 30%, rgb(117 69 92 / 11%), transparent 50%); }
+.hero::before { content: ''; position: absolute; z-index: -1; pointer-events: none; width: 100%; height: 650px; top: 0; left: 0; background: radial-gradient(ellipse at 30% 30%, rgb(74 105 190 / 13%), transparent 60%), radial-gradient(ellipse at 85% 30%, rgb(117 69 92 / 11%), transparent 50%); }
 .release-pill { display: inline-flex; align-items: center; justify-content: center; gap: 10px; padding: 8px 13px; border: 1px solid rgb(255 255 255 / 11%); border-radius: 7px; font-size: 11px; color: #bfc8dc; background: rgb(255 255 255 / 3%); }
 .status-dot { width: 6px; height: 6px; background: var(--accent); border-radius: 50%; box-shadow: 0 0 10px rgb(168 229 244 / 20%); }
 .pill-divider { width: 1px; height: 12px; background: rgb(255 255 255 / 15%); margin-inline: 2px; }
@@ -82,6 +82,33 @@ h2 { margin-top: 17px; font-size: clamp(32px, 3.8vw, 46px); line-height: 1.17; l
 .text-link:hover { color: #e0f8ff; }
 .portrait-visual { display: grid; place-items: center; height: 100%; min-height: 480px; padding: 36px; border-left: 1px solid var(--line); background: #1b1e28; }
 .portrait-placeholder { aspect-ratio: 9 / 16; width: min(210px, 100%); border-radius: 15px; background: #222633; border-color: rgb(155 175 221 / 15%); }
+.requirements-platform { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 30px; align-items: start; margin-top: 40px; padding: 24px; border: 1px solid rgb(127 159 255 / 18%); border-radius: 10px; background: var(--surface); }
+.requirements-platform p, .requirement-row > p, .requirements-note p { color: var(--text-soft); font-size: 13px; line-height: 1.9; }
+.requirements-platform .small-label { padding-top: 4px; }
+.hardware-heading { margin-top: 40px; max-width: 740px; }
+.hardware-heading h3 { font-size: 23px; font-weight: 550; letter-spacing: -.5px; }
+.hardware-heading p, .hardware-evidence { margin-top: 12px; color: var(--text-soft); font-size: 12px; line-height: 1.9; }
+.hardware-profiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 24px; }
+.hardware-profile { min-width: 0; padding: 24px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+.hardware-profile h4 { margin: 10px 0 8px; font-size: 22px; font-weight: 600; letter-spacing: -.5px; }
+.hardware-profile header > p { color: var(--text-soft); font-size: 12px; line-height: 1.7; }
+.hardware-profile dl { margin: 24px 0 0; }
+.hardware-profile dl > div { padding-block: 15px; border-top: 1px solid var(--line); }
+.hardware-profile dt { color: var(--accent); font-size: 11px; font-weight: 600; }
+.hardware-profile dd { margin: 6px 0 0; color: var(--text-soft); font-size: 12px; line-height: 1.8; overflow-wrap: anywhere; }
+.hardware-profile-note { padding-top: 16px; border-top: 1px solid var(--line); font-size: 12px; line-height: 1.8; color: var(--text-soft); }
+.hardware-evidence { max-width: 960px; margin-top: 20px; }
+.hardware-evidence strong { color: var(--text); font-weight: 500; }
+.requirements-list { margin-top: 30px; border-top: 1px solid var(--line); }
+.requirement-row { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 40px; padding-block: 28px; border-bottom: 1px solid var(--line); }
+.requirement-name { display: grid; grid-template-columns: 22px minmax(0, 1fr); align-content: start; align-items: start; gap: 10px 12px; }
+.requirement-name > .icon { color: var(--blue); margin-top: 2px; }
+.requirement-name h3 { font-size: 15px; font-weight: 550; line-height: 1.6; }
+.requirement-label { grid-column: 2; justify-self: start; max-width: 100%; padding: 4px 8px; border-radius: 5px; color: #bbc8f0; background: rgb(127 159 255 / 9%); font-size: 10px; line-height: 1.6; }
+.requirements-note { margin-top: 28px; padding: 22px 24px; border-left: 2px solid var(--accent); background: rgb(168 229 244 / 3%); border-radius: 0 8px 8px 0; }
+.requirements-note strong { font-size: 14px; font-weight: 550; }
+.requirements-note p { margin-top: 8px; }
+.requirements-section + .faq-section { padding-top: 0; }
 .faq-section { display: grid; grid-template-columns: .9fr 1.1fr; gap: 70px; }
 .faq-intro { margin-top: 20px; color: var(--text-soft); font-size: 13px; }
 .faq-list { border-top: 1px solid var(--line); }
@@ -118,6 +145,9 @@ h2 { margin-top: 17px; font-size: clamp(32px, 3.8vw, 46px); line-height: 1.17; l
   .portrait-copy { padding: 35px; }
   .portrait-visual { min-height: 430px; }
   .feature-list { gap: 25px; }
+  .requirement-row { gap: 25px; }
+  .hardware-profiles { grid-template-columns: 1fr; }
+  .hardware-profile dl { display: grid; grid-template-columns: 1fr 1fr; gap: 0 24px; }
   .faq-section { gap: 35px; }
   .tool-strip { gap: 18px; flex-wrap: wrap; }
   .tool-strip > span { width: 100%; }
@@ -162,6 +192,11 @@ h2 { margin-top: 17px; font-size: clamp(32px, 3.8vw, 46px); line-height: 1.17; l
   .portrait-copy { padding: 30px 25px; }
   .portrait-visual { min-height: 0; padding: 30px; border-left: 0; border-top: 1px solid var(--line); }
   .portrait-placeholder { width: 180px; }
+  .requirements-platform { grid-template-columns: 1fr; gap: 10px; padding: 20px; margin-top: 28px; }
+  .requirement-row { grid-template-columns: 1fr; gap: 14px; padding-block: 24px; }
+  .requirements-note { padding: 20px; }
+  .hardware-profile { padding: 20px; }
+  .hardware-profile dl { grid-template-columns: 1fr; }
   .faq-section { grid-template-columns: 1fr; gap: 30px; }
   .faq-list summary { font-size: 13px; padding-block: 20px; }
   .download-section { padding-bottom: 50px; }

@@ -264,6 +264,14 @@ pub(super) fn CaptionTimeline(
 /// open/close behavior are owned by the shared clip settings flow.
 #[component]
 pub(super) fn CaptionStyleControls(session:Signal<Option<EditorSessionInfo>>,busy:Signal<bool>,error:Signal<String>,can_undo:Signal<bool>,can_redo:Signal<bool>) -> Element {
+    let settings=session.read().as_ref().map_or(Default::default(),|active|active.project.caption_highlight);
+    let counts=session.read().as_ref().map(|active|{
+        let segments=active.project.transcripts.first().map(|track|track.segments.as_slice()).unwrap_or_default();
+        (segments.iter().filter(|segment|active.project.caption_sync_state(segment)==kelios_project::CaptionSyncState::Aligned).count(),segments.len(),
+            segments.iter().any(|segment|active.project.caption_sync_state(segment)==kelios_project::CaptionSyncState::Outdated))
+    }).unwrap_or_default();
+    let launch=try_consume_context::<automatic_captions::CaptionSyncLaunch>();
+    let disabled=busy()||editor_commands::editor_edits_pending();
     rsx! {
         span {class:"editor-caption-style-label","Caption style"}
         div {class:"segmented app-choice-switch editor-caption-style-picker",role:"group",aria_label:"Caption style",
@@ -271,6 +279,20 @@ pub(super) fn CaptionStyleControls(session:Signal<Option<EditorSessionInfo>>,bus
                 button {class:if session.read().as_ref().is_some_and(|active|active.project.caption_style==style){"seg active"}else{"seg"},
                     aria_pressed:session.read().as_ref().is_some_and(|active|active.project.caption_style==style),disabled:busy(),
                     onclick:move |_|submit_editor_edit(EditOperation::SetCaptionStyle {style},session,busy,error,can_undo,can_redo),"{label}"}
+            }
+        }
+        div {class:"caption-word-controls",
+            label {class:"caption-word-toggle",input {r#type:"checkbox",checked:settings.enabled,disabled,
+                onchange:move |event|submit_editor_edit(EditOperation::SetCaptionHighlight{enabled:event.checked(),color_rgb:settings.color_rgb},session,busy,error,can_undo,can_redo)}
+                "Word highlight"
+                InfoHint {label:"Word highlight",text:"Highlights the current spoken word using synced audio timing. Silence leaves all words unhighlighted. Sync currently supports English only. Text corrections or replaced audio require syncing again."}
+            }
+            if settings.enabled {
+                label {class:"caption-word-color","Highlight color",input {r#type:"color",value:format!("#{:06x}",settings.color_rgb),disabled,
+                    onchange:move |event|{if let Ok(color_rgb)=u32::from_str_radix(event.value().trim_start_matches('#'),16){submit_editor_edit(EditOperation::SetCaptionHighlight{enabled:settings.enabled,color_rgb},session,busy,error,can_undo,can_redo);}}}}
+                p {class:"voiceover-note",if counts.2 {"Word timing outdated · Sync again"}else if counts.0==0 {"Word timing not synced"}else{ "{counts.0} / {counts.1} captions synced"}}
+                button {class:"secondary compact",disabled:disabled||launch.is_none()||counts.1==0,
+                    onclick:move |_|{if let Some(mut launch)=launch{launch.open.set(true);}},"Sync words to audio…"}
             }
         }
     }

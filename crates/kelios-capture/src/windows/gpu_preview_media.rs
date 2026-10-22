@@ -257,6 +257,7 @@ fn run_media(
                     height,
                     sequence: 0,
                     rgba: false,
+                    preserve_alpha:false,
                     retain_idle: true,
                 };
                 video = Some(make_feed_state(
@@ -272,6 +273,7 @@ fn run_media(
                     height: 1,
                     sequence: 0,
                     rgba: false,
+                    preserve_alpha:false,
                     retain_idle: true,
                 };
                 let mut stage = command.stage.clone();

@@ -330,6 +330,7 @@ fn is_interrupted_recording_directory(path: &std::path::Path) -> bool {
                         | "screen.mp4"
                         | "camera.mkv"
                         | "camera.mp4"
+                        | "camera.webm"
                         | "microphone.wav"
                         | "system-audio.wav"
                 )

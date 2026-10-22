@@ -122,7 +122,7 @@ pub(super) fn InvisibleNotesScreen(workspace: Signal<String>) -> Element {
                         },
                         ArrowLeft { size: 18, stroke_width: 2 }
                     }
-                    div { h1 { "Invisible notes" } p { "Keep your talking points beside you while recording." } }
+                    div { h1 { "Invisible notes" } }
                 }
                 div { class: "settings-save-area teleprompter-header-actions",
                     button {

@@ -14,7 +14,7 @@ pub struct EditorExportRequest {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditorExportQuality {
-    /// Native licensing policy selects this; it is not a frontend Pro flag.
+    /// Legacy alias of Standard. Never adds branding or license restrictions.
     FreeStandard,
     Standard,
     High,
@@ -153,7 +153,7 @@ pub fn export_editor_project(
     control.progress_milli.store(10, Ordering::Release);
     let generated_assets = ExportWorkspace::new()?;
     prepare_vector_element_inputs(&request.project, &mut asset_map, width, &generated_assets.path, &control.cancel)?;
-    let (mut inputs, mut filter, mut video_label, audio_label) = if let Some((id, path)) = copy_asset {
+    let (inputs, filter, video_label, audio_label) = if let Some((id, path)) = copy_asset {
         let mut inputs = vec![path.clone()];
         let mut indices = HashMap::from([(id.to_owned(), 0)]);
         let mut graph = Vec::new();
@@ -177,23 +177,6 @@ pub fn export_editor_project(
             progress_milli: &control.progress_milli,
         })?
     };
-    if request.quality == EditorExportQuality::FreeStandard {
-        let canvas = request.project.output_canvas.dimensions(width, height);
-        let capped = free_output_dimensions(canvas.0, canvas.1);
-        if capped != canvas {
-            filter.push_str(&format!(";{video_label}scale={}:{}:flags=lanczos,setsar=1[free_output]", capped.0, capped.1));
-            video_label = "[free_output]".into();
-        }
-        // Native policy alone selects FreeStandard. Branding is applied last,
-        // outside editable tracks, so neither captions nor canvas edits hide it.
-        let (size, inset) = kelios_project::export_watermark_layout(f64::from(capped.0), f64::from(capped.1));
-        let artwork = generated_assets.path.join("kelios-export-watermark.png");
-        super::render_svg_asset_at_width(kelios_project::EXPORT_WATERMARK_SVG.as_bytes(), &artwork, size.round().max(1.0) as u32)?;
-        let input = inputs.len();
-        inputs.push(artwork);
-        filter.push_str(&format!(";[{input}:v:0]format=rgba[export_mark];{video_label}[export_mark]overlay=x=main_w-overlay_w-{inset:.3}:y=main_h-overlay_h-{inset:.3}:eof_action=repeat:repeatlast=1:shortest=0:format=auto,format=yuv420p[branded_output]"));
-        video_label = "[branded_output]".into();
-    }
     if control.cancel.load(Ordering::Acquire) {
         bail!("export canceled");
     }
@@ -215,6 +198,9 @@ pub fn export_editor_project(
     command.current_dir(&generated_assets.path);
     command.args(["-hide_banner", "-v", "error", "-nostdin", "-y"]);
     for input in inputs {
+        // FFmpeg's native VP9 decoder discards the auxiliary alpha plane.
+        // libvpx is required for camera WebM transparency, including imports.
+        if input.extension().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("webm")) && probe_media(&input)?.video_alpha_vp9 {command.args(["-c:v","libvpx-vp9"]);}
         if input.extension().and_then(|value| value.to_str()) == Some("ffconcat") {
             command.args(["-f", "concat", "-safe", "0"]);
         }
@@ -317,7 +303,7 @@ pub fn export_editor_project(
     // sized export. Allow normal frame/container rounding, not missing content.
     let output_check = probe_media(&temporary).and_then(|output| {
         let canvas = request.project.output_canvas.dimensions(width, height);
-        let expected_size = if request.quality == EditorExportQuality::FreeStandard { free_output_dimensions(canvas.0,canvas.1) } else { canvas };
+        let expected_size = canvas;
         if (output.duration_s - duration).abs() > (2.0 / fps).max(0.05)
             || (output.width, output.height) != (Some(expected_size.0), Some(expected_size.1))
             || (audio_label.is_some() && !output.has_audio)
@@ -361,7 +347,6 @@ fn prepare_vector_element_inputs(project: &ProjectManifest, assets: &mut HashMap
 }
 
 fn export_dimensions(width: u32, height: u32, quality: EditorExportQuality) -> (u32, u32) {
-    if quality == EditorExportQuality::FreeStandard { return free_output_dimensions(width,height); }
     let width = width.max(2);
     let height = height.max(2);
     let Some((maximum_width, maximum_height)) = quality.maximum_size() else {
@@ -375,11 +360,6 @@ fn export_dimensions(width: u32, height: u32, quality: EditorExportQuality) -> (
     (scaled_width, scaled_height)
 }
 
-fn free_output_dimensions(width: u32, height: u32) -> (u32,u32) {
-    let width = width.max(2); let height = height.max(2);
-    let scale = (1280.0 / f64::from(width.max(height))).min(720.0 / f64::from(width.min(height))).min(1.0);
-    (((f64::from(width)*scale).floor() as u32 & !1).max(2), ((f64::from(height)*scale).floor() as u32 & !1).max(2))
-}
 
 #[cfg(test)]
 #[allow(clippy::items_after_test_module)]
@@ -1546,7 +1526,7 @@ mod tests {
     }
 
     #[test]
-    fn free_export_caps_the_final_canvas_not_only_the_source_video() {
+    fn legacy_standard_export_preserves_the_selected_canvas() {
         let root = std::env::temp_dir().join(format!("kelios-free-export-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir(&root).unwrap();
         let source = root.join("screen.mp4");
@@ -1563,25 +1543,16 @@ mod tests {
                 EditorExportControl { cancel:Arc::new(AtomicBool::new(false)), progress_milli:Arc::new(AtomicU64::new(0)) }).unwrap();
             let probe = probe_media(&output).unwrap();
             let (width,height) = (probe.width.unwrap(),probe.height.unwrap());
-            assert!(width.max(height)<=1280 && width.min(height)<=720);
+            assert_eq!((width,height), original.output_canvas.dimensions(1280,720));
             assert!(original.output_canvas.padding_percent==10);
             std::fs::remove_file(output).unwrap();
         }
         std::fs::remove_file(source).unwrap(); std::fs::remove_dir(root).unwrap();
     }
     #[test]
-    fn free_output_cap_handles_portrait_square_padding_and_small_sources() {
-        assert_eq!(free_output_dimensions(3840,2160),(1280,720));
-        assert_eq!(free_output_dimensions(2160,3840),(720,1280));
-        assert_eq!(free_output_dimensions(1920,1920),(720,720));
-        assert_eq!(free_output_dimensions(320,180),(320,180));
-        assert_eq!(free_output_dimensions(180,320),(180,320));
-        for (width,height) in [(1440,810),(900,1600),(3000,800),(800,3000)] {
-            let (w,h) = free_output_dimensions(width,height);
-            assert!(w.max(h)<=1280 && w.min(h)<=720);
-            assert!(w<=width && h<=height);
-            assert_eq!(w%2,0); assert_eq!(h%2,0);
-            assert!((w as f64/h as f64 - width as f64/height as f64).abs()<0.02);
+    fn legacy_standard_alias_matches_standard_for_all_aspects() {
+        for (w,h) in [(3840,2160),(2160,3840),(1920,1920),(320,180),(180,320)] {
+            assert_eq!(export_dimensions(w,h,EditorExportQuality::FreeStandard), export_dimensions(w,h,EditorExportQuality::Standard));
         }
     }
     #[test]

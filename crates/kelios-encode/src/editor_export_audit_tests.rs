@@ -1,4 +1,66 @@
 use super::*;
+#[test]
+fn transparent_camera_recording_round_trips_alpha_and_exports_over_screen(){
+    let root=Fixture::new();let (tx,rx)=crossbeam_channel::bounded(2);
+    let encoder=spawn_encoder(EncodeConfig{width:32,height:32,fps:10,out_dir:root.0.clone(),recording_name:"camera".into(),format:OutputFormat::Webm,audio_pcm:None},rx);
+    encoder.wait_until_ready(Duration::from_secs(10)).unwrap();
+    let mut rgba=vec![0;32*32*4];for y in 8..24 {for x in 8..24 {rgba[(y*32+x)*4..][..4].copy_from_slice(&[0,0,255,if x<12 {128}else{255}]);}}
+    for _ in 0..10 {tx.send(EncodedFrame{data:rgba.clone()}).unwrap();}drop(tx);
+    let output=encoder.finalize().unwrap();assert_eq!(output.format,OutputFormat::Webm);assert_eq!(output.output_path.extension().unwrap(),"webm");
+    assert!(probe_media(&output.output_path).unwrap().video_alpha_vp9);
+    let decoded=ffmpeg_command().args(["-v","error","-c:v","libvpx-vp9","-i"]).arg(&output.output_path).args(["-frames:v","1","-f","rawvideo","-pix_fmt","bgra","-"]).output().unwrap();assert!(decoded.status.success());
+    assert_eq!(decoded.stdout.len(),rgba.len());for (a,b) in decoded.stdout.chunks_exact(4).zip(rgba.chunks_exact(4)){
+        // RGB/YUV conversion can round intermediate alpha by one code value;
+        // fully transparent/opaque pixels must still remain exact.
+        if b[3]==0 || b[3]==255 {assert_eq!(a[3],b[3],"Stored camera alpha changed");}
+        else {assert!(a[3].abs_diff(b[3])<=1,"Stored soft alpha changed: {} -> {}",b[3],a[3]);}
+    }
+    let source=root.video("screen.mp4","blue","320x180",1.0,false);
+    let mut project=ProjectManifest::new("avatar-alpha",1.0,10);project.add_recording_track(TrackKind::Screen,"screen.mp4");project.add_recording_track(TrackKind::Camera,"camera.webm");
+    project.set_camera_mask(VisualMask::Circle);project.set_camera_composition(Some(CompositionRect{x_milli:250,y_milli:50,width_milli:500,height_milli:889}));
+    let export=root.export(project,vec![("asset-screen".into(),source),("asset-camera".into(),output.output_path)],"with-alpha.mp4");
+    let pixels=frame(&export,0.5);let transparent=pixel(&pixels,320,100,90);let opaque=pixel(&pixels,320,160,90);let soft=pixel(&pixels,320,130,90);
+    assert!(transparent[2]>180 && transparent[0]<60,"Avatar padding must reveal screen, not black: {transparent:?}");
+    assert!(opaque[0]>180 && opaque[2]<70,"Avatar must remain visible: {opaque:?}");
+    assert!(soft[0]>70 && soft[2]>70,"Semitransparent edges must blend with screen: {soft:?}");
+}
+#[test]
+fn region_blur_exports_only_the_selected_area_and_half_open_time_range() {
+    let root=Fixture::new();
+    let source=root.0.join("region-detail.mp4");
+    let marker=root.0.join("blur.svg");
+    assert!(ffmpeg_command().args(["-v","error","-y","-f","lavfi","-i","testsrc2=size=160x90:rate=10:duration=2","-c:v","libx264","-crf","0","-pix_fmt","yuv420p"]).arg(&source).status().unwrap().success());
+    std::fs::write(&marker,r##"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90"><rect width="160" height="90" fill="#76849e"/></svg>"##).unwrap();
+    let original=std::fs::read(&source).unwrap();
+    let mut project=ProjectManifest::new("blur-audit",2.0,10);
+    project.add_recording_track(TrackKind::Screen,"region-detail.mp4");
+    let sharp=root.export(project.clone(),vec![("asset-screen".into(),source.clone())],"sharp.mp4");
+    project.assets.push(kelios_project::ProjectAsset{id:"blur".into(),kind:AssetKind::Image,display_name:Some("Blur region".into()),is_element:true,generated:true,relative_path:"blur.svg".into(),duration_ticks:2_000_000,waveform:None});
+    project.apply_edit(EditOperation::AddAssetToTimeline{asset_id:"blur".into(),timeline_start_ticks:500_000,as_element:true}).unwrap();
+    let clip=project.tracks.iter_mut().find(|t|t.kind==TrackKind::Stickers).unwrap().clips.first_mut().unwrap();
+    clip.duration_ticks=700_000;
+    clip.visual=VisualAdjustment{scale_milli:500,region_blur:Some(kelios_project::RegionBlur{height_milli:600,strength_percent:100}),..Default::default()};
+    project.validate().unwrap();
+    let assets=vec![("asset-screen".into(),source.clone()),("blur".into(),marker.clone())];
+    let blurred=root.export(project.clone(),assets.clone(),"blurred.mp4");
+    for (time,active) in [(0.4,false),(0.5,true),(1.1,true),(1.2,false)] {
+        let a=frame(&sharp,time);let b=frame(&blurred,time);
+        let mut inside=0.0;let mut outside=0.0;let mut ni=0;let mut no=0;
+        for y in 0..90usize {for x in 0..160usize {for c in 0..3 {
+            let delta=(f64::from(a[(y*160+x)*3+c])-f64::from(b[(y*160+x)*3+c])).abs();
+            if (44..116).contains(&x)&&(22..68).contains(&y){inside+=delta;ni+=1;}else if x<30||x>130||y<10||y>80{outside+=delta;no+=1;}
+        }}}
+        inside/=f64::from(ni);outside/=f64::from(no);
+        assert!(outside<6.0,"outside region changed at {time}: {outside}");
+        if active {assert!(inside>6.0,"region was not blurred at {time}: {inside}");}else{assert!(inside<6.0,"blur leaked outside time interval at {time}: {inside}");}
+    }
+    project.tracks.iter_mut().find(|t|t.kind==TrackKind::Stickers).unwrap().muted=true;
+    let muted=root.export(project,assets,"muted-blur.mp4");
+    let a=frame(&sharp,0.7);let b=frame(&muted,0.7);
+    let mae=a.iter().zip(b.iter()).map(|(a,b)|(f64::from(*a)-f64::from(*b)).abs()).sum::<f64>()/a.len() as f64;
+    assert!(mae<6.0,"muted region must not render: {mae}");
+    assert_eq!(std::fs::read(source).unwrap(),original);
+}
 #[path = "inserted_transition_export_tests.rs"]
 mod inserted_transitions;
 #[path = "continuous_transition_export_tests.rs"]
@@ -190,7 +252,7 @@ fn scoped_all_cuts_export_preserves_timing_audio_and_both_boundaries() {
 }
 
 #[test]
-fn free_watermark_is_last_and_persistent_while_all_pro_qualities_stay_clean() {
+fn all_export_qualities_are_watermark_free_and_preserve_originals() {
     let root=Fixture::new();
     let source=root.video("branding-source.mp4","blue","320x180",0.6,true);
     let before=std::fs::read(&source).unwrap();
@@ -209,7 +271,6 @@ fn free_watermark_is_last_and_persistent_while_all_pro_qualities_stay_clean() {
             assert!(probe.has_audio);
             assert!((probe.duration_s-0.6).abs()<0.11);
             let (width,height)=(probe.width.unwrap() as usize,probe.height.unwrap() as usize);
-            let (size,inset)=export_watermark_layout(width as f64,height as f64);
             for at in [0.0,0.5] {
                 let decoded=frame(&destination,at);
                 assert_eq!(decoded.len(),width*height*3);
@@ -218,12 +279,9 @@ fn free_watermark_is_last_and_persistent_while_all_pro_qualities_stay_clean() {
                     let rgb=pixel(&decoded,width,x,y);
                     if rgb[0]>80 && rgb[1]>80 {
                         bright+=1;
-                        assert!(x as f64 >= width as f64-size-inset-8.0 && y as f64 >= height as f64-size-inset-8.0,
-                            "Branding escaped the bottom-right safe area");
                     }
                 }}
-                if quality==EditorExportQuality::FreeStandard { assert!(bright>4,"Watermark missing at {at}s in {aspect:?}"); }
-                else { assert_eq!(bright,0,"Pro {quality:?} must be watermark-free"); }
+                assert_eq!(bright,0,"{quality:?} must be watermark-free at {at}s in {aspect:?}");
             }
         }
     }

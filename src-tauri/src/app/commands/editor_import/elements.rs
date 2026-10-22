@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) fn create_editor_element_blocking(
+    expected_revision: EditorRevision,
     kind: String,
     timeline_start_ticks: u64,
     text: Option<String>,
@@ -12,6 +13,14 @@ pub(super) fn create_editor_element_blocking(
     state: State<AppState>,
 ) -> OpResult<EditorEditResult> {
     let _mutation = state.20.lock().unwrap();
+    let current = match state.10.lock().unwrap().clone() {
+        Some(session) => session,
+        None => return OpResult::err("no editor project is open"),
+    };
+    if let Err(error)=expected_revision.require_current(&current.edit_revision){return OpResult::err(error);}
+    if kind=="blur" && (clip_id.is_some() || text.as_ref().is_some_and(|value|!value.trim().is_empty())) {
+        return OpResult::err("Change blur regions using their region controls, not text settings.");
+    }
     let text_style = text_style.unwrap_or_default();
     if !text_style.is_valid() {
         return OpResult::err("Choose valid text appearance settings.");
@@ -73,10 +82,6 @@ pub(super) fn create_editor_element_blocking(
             Err(error) => return OpResult::err(error),
         };
         (name.to_owned(), svg)
-    };
-    let current = match state.10.lock().unwrap().clone() {
-        Some(session) => session,
-        None => return OpResult::err("no editor project is open"),
     };
     let revision = match current.edit_revision.next() {
         Ok(revision) => revision,
@@ -183,17 +188,23 @@ pub(super) fn create_editor_element_blocking(
             let _ = std::fs::remove_file(&destination);
             return OpResult::err("selected element does not match this editable shape or text");
         }
-        clip.asset_id = asset_id;
+        clip.asset_id = asset_id.clone();
         edited.validate().map_err(|error| error.to_string())
     } else {
         edited
             .apply_edit(EditOperation::AddAssetToTimeline {
-                asset_id,
+                asset_id:asset_id.clone(),
                 timeline_start_ticks,
                 as_element: true,
             })
             .map_err(|error| error.to_string())
     };
+    if kind=="blur" && change.is_ok() {
+        for clip in edited.tracks.iter_mut().flat_map(|track| &mut track.clips).filter(|clip|clip.asset_id==asset_id) {
+            clip.visual=kelios_project::VisualAdjustment {scale_milli:300,region_blur:Some(kelios_project::RegionBlur{height_milli:200,strength_percent:60}),..Default::default()};
+        }
+    }
+    let change=change.and_then(|()|edited.validate().map_err(|error|error.to_string()));
     if let Err(error) = change {
         let _ = std::fs::remove_file(destination);
         return OpResult::err(error);

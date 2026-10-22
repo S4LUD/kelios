@@ -1,4 +1,6 @@
 /* Floating camera */
+/* Keep the canvas's layout for native geometry while suppressing its bitmap. */
+canvas[data-native-preview="true"] {opacity:0;}
 
 .bubble-shell { position: relative; display: flex; flex-direction: column; width: 100vw; height: 100vh; overflow: visible; container-type: size; }
 .bubble-preview { position: relative; flex: 0 0 auto; width: 100%; height: calc(100% - 56px); overflow: hidden; cursor: grab; }

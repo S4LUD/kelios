@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import SwaggerParser from '@apidevtools/swagger-parser';
 import { database } from './database.mjs';
 import { feedbackHandler, feedbackProof } from '../functions/_shared/feedback_handler.ts';
-import { base64url } from '../functions/_shared/license_protocol.ts';
+import { base64url } from '../functions/_shared/device_protocol.ts';
 const fixtureEndpoint=`https://discord.com/api/webhooks/100000000000000000/${'x'.repeat(68)}`;
 async function device(){const pair=await crypto.subtle.generateKey('Ed25519',false,['sign','verify']);return {pair,pub:base64url(new Uint8Array(await crypto.subtle.exportKey('raw',pair.publicKey)))};}
 async function body(dev,message='Synthetic feedback @everyone',request_id=crypto.randomUUID()){

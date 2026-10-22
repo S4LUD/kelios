@@ -72,6 +72,24 @@ pub(crate) fn ElementControls(
     let previous_visual = clip.visual;
     let visual = element_editor::preview_visual(&clip.id, clip.visual);
     let clip_duration = clip.duration_ticks;
+    if let Some(blur)=visual.region_blur {
+        return rsx! {section {class:"editor-element-controls",
+            InfoHint {label:"Blur region controls",text:"Drag to move; use the corner handle or Width/Height to resize. Adjust its element-track edges for timing. This region stays fixed in the frame; it does not track moving subjects. Always review the exported video before sharing."}
+            for (label,property,value,min,max,format) in [
+                ("Horizontal","x",f64::from(visual.position_x_milli),-500.0,500.0,SliderValueFormat::PercentMilli),
+                ("Vertical","y",f64::from(visual.position_y_milli),-500.0,500.0,SliderValueFormat::PercentMilli),
+                ("Width","blur-width",f64::from(visual.scale_milli),1.0,1000.0,SliderValueFormat::PercentMilli),
+                ("Height","blur-height",f64::from(blur.height_milli),1.0,1000.0,SliderValueFormat::PercentMilli),
+                ("Blur strength (%)","blur-strength",f64::from(blur.strength_percent),1.0,100.0,SliderValueFormat::Integer),
+            ] {
+                SettingsValueSlider {label:label.to_owned(),aria_label:label.to_owned(),value,min,max,step:1.0,format,disabled:busy()||text_busy(),saving:controls_saving,live_value:true,
+                    oninput:{let id=clip.id.clone();move |value:f64|{let next=element_slider_visual(element_editor::preview_visual(&id,visual),property,value);element_editor::set_visual_preview(&id,next,false);}},
+                    oncommit:{let id=clip.id.clone();move |value:f64|{let next=element_slider_visual(element_editor::preview_visual(&id,visual),property,value);submit_element_visual_edit(id.clone(),clip_duration,previous_visual,next,EditorElementSignals{session,busy,error,can_undo,can_redo});}}
+                }
+            }
+            p {class:"editor-panel-hint","Not secure redaction. Use an opaque cover for sensitive information."}
+        }};
+    }
     rsx! { section { class: "editor-element-controls",
         if editable_text {
             div { class: "editor-text-element-edit",
@@ -138,7 +156,7 @@ pub(crate) fn ElementControls(
                     label { "Text size (%)",
                         input {r#type:"number",min:"1",step:"5",aria_label:"Shape text size percent",value:"{text_size}",oninput:move |event|text_size.set(event.value())}
                     }
-                    p {class:"editor-panel-hint","Changes text only; the shape size stays unchanged."}
+                    InfoHint {label:"Element text",text:"Changes text only; the shape size stays unchanged."}
                 }
                 button {
                     class:"app-primary-action",
@@ -237,13 +255,39 @@ pub(super) fn element_slider_visual(
 ) -> VisualAdjustment {
     let value = value.round() as i32;
     match property {
+        "blur-width" => visual.scale_milli=value.clamp(1,1000) as u16,
+        "blur-height" => {if let Some(blur)=visual.region_blur.as_mut(){blur.height_milli=value.clamp(1,1000) as u16;}},
+        "blur-strength" => {if let Some(blur)=visual.region_blur.as_mut(){blur.strength_percent=value.clamp(1,100) as u8;}},
         "x" => visual.position_x_milli = value,
         "y" => visual.position_y_milli = value,
         "scale" => visual.scale_milli = value as u16,
         "rotation" => visual.rotation_milli_degrees = value * 1000,
         _ => visual.opacity_milli = value as u16,
     }
+    visual.constrain_blur_position();
     visual
+}
+
+#[cfg(test)]
+mod region_blur_controls_tests {
+    use super::*;
+    #[test]
+    fn blur_sliders_preserve_other_fields_and_keep_the_region_inside_the_frame() {
+        let initial=VisualAdjustment{scale_milli:300,region_blur:Some(kelios_project::RegionBlur{height_milli:200,strength_percent:60}),..Default::default()};
+        let wide=element_slider_visual(initial,"blur-width",700.0);
+        assert_eq!(wide.scale_milli,700);assert_eq!(wide.region_blur,initial.region_blur);
+        let tall=element_slider_visual(wide,"blur-height",800.0);
+        assert_eq!(tall.region_blur.unwrap().height_milli,800);
+        let strong=element_slider_visual(tall,"blur-strength",90.0);
+        assert_eq!(strong.region_blur.unwrap().strength_percent,90);
+        let moved=element_slider_visual(strong,"x",500.0);
+        assert_eq!(moved.position_x_milli,150);
+        assert_eq!(moved.blur_rect_milli(),Some([300,100,700,800]));
+        let patch=kelios_project::ElementVisualPatch::between(initial,strong);
+        assert_eq!(patch.region_blur,strong.region_blur);
+        assert_eq!(patch.scale_milli,Some(700));
+        assert_eq!(patch.opacity_milli,None);
+    }
 }
 
 fn submit_element_visual_edit(

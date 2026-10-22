@@ -31,6 +31,21 @@ files.forEach((name, index) => {
 const camera = read('src/app/features/recorder/camera_controls.rs');
 const cameraViews = read('src/app/features/recorder/camera_appearance_views.rs');
 const cameraCss = read('assets/overlays/02-floating-controls.css');
+assert.match(cameraCss, /\.camera-avatar-spinner\s*\{[^}]*display:inline-block;[^}]*box-sizing:border-box;[^}]*flex:0 0 12px;[^}]*width:12px;[^}]*height:12px;/,
+  'Avatar loading spans must retain square dimensions inline and in flex progress rows');
+// Layout safeguards only: these do not replace checking the painted WebView.
+assert.match(cameraCss, /#camera-appearance-panel\s*\{[^}]*padding:16px 0;/,
+  'Keep horizontal spacing inside the scroller so its scrollbar reaches the panel edge');
+assert.match(cameraCss, /\.camera-appearance-content\s*\{[^}]*min-width:0;[^}]*padding:2px 8px 2px 16px;[^}]*overflow-x:hidden;[^}]*overflow-y:auto;[^}]*scrollbar-gutter:stable;/,
+  'The content owns its padding and must not gain a horizontal scrollbar');
+assert.match(cameraCss, /#camera-appearance-panel > :is\([^}]+\)\s*\{margin-inline:16px;min-width:0;/,
+  'Fixed header and footer spacing must stay independent of scroll geometry');
+assert.match(cameraCss, /\.camera-avatar-controls \.picker-wrap\.custom-picker\s*\{width:100%;max-width:100%;min-width:0;/,
+  'Avatar dropdowns must shrink within the scrollable column');
+assert.match(cameraCss, /button:not\(\.camera-mirror-switch\)[^{]+:not\(\.avatar-recenter\):not\(\.avatar-position-toggle\)\s*\{/,
+  'Full-width action styles must not override compact tracking and position controls');
+assert.match(cameraCss, /\.camera-enhance-control\s*\{[^}]*min-width:0;[^}]*grid-template-columns:minmax\(0,1fr\);/);
+assert.match(cameraCss, /\.camera-avatar-body\s*\{[^}]*grid-template-columns:minmax\(0,1fr\);/);
 const cameraRoot = camera.match(/id:\s*"camera-appearance-panel"\s*,\s*class:\s*"([^"]+)"/);
 assert(cameraRoot, 'Camera Appearance needs its dedicated layout root');
 assert(!cameraRoot[1].split(/\s+/).includes('dropdown-menu'),

@@ -3,10 +3,15 @@
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
-import {readFileSync} from 'node:fs';
+import {readFileSync,existsSync} from 'node:fs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const checks = [
+  'test-context-help.mjs',
+  'test-camera-avatar-tabs.mjs',
+  'test-camera-position.mjs',
+  'test-vrm-avatar.mjs',
+  'test-native-preview-alpha.mjs',
   'test-video-adjustments.mjs', 'test-native-editor-bridge.mjs',
   'test-editor-ai-stream.mjs', 'test-analysis-effect.mjs',
   'test-chat-submission.mjs', 'test-ai-review-ui.mjs',
@@ -18,9 +23,11 @@ const checks = [
   'test-single-instance.mjs',
   'test-floating-toolbar-bounds.mjs',
   'test-local-captions.mjs',
+  'test-caption-word-highlight.mjs',
   'test-caption-drag-handoff.mjs',
   'test-caption-placement.mjs',
   'test-image-duration-voice-export.mjs',
+  'test-region-blur.mjs',
   'test-settings-version.mjs',
   'test-editor-toast-layer.mjs',
   'test-audio-scheduling.mjs',
@@ -67,6 +74,7 @@ const git = args => {
 const sourcePaths = git(['ls-files','--cached','--others','--exclude-standard','-z']);
 const implementation = sourcePaths === null ? null : [...new Set(sourcePaths.split('\0'))]
   .filter(path => /^(?:Cargo\.(?:toml|lock)|src-tauri\/tauri\.conf\.json|(?:src|src-tauri|crates|assets|scripts)\/.*\.(?:rs|js|mjs|css|html|toml|json|py|ps1|nsi|nsh))$/.test(path))
+  .filter(path => existsSync(new URL(path,new URL('../',import.meta.url))))
   .sort().map(path => [path,createHash('sha256').update(readFileSync(new URL(path,new URL('../',import.meta.url)))).digest('hex')]);
 const results = checks.map(name => {
   const path = fileURLToPath(new URL(name, import.meta.url));

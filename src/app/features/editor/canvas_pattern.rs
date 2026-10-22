@@ -37,7 +37,7 @@ pub(super) fn PatternControls(
                     EditOperation::SetCanvasPattern {settings:None},session,busy,error,can_undo,can_redo),"Remove"}
             }
         }
-        p {class:"editor-panel-hint","Square logos work best; 512 × 512 recommended. Transparent PNG or WebP reveals the color below."}
+        InfoHint {label:"Pattern logo",text:"Square logos work best; 512 × 512 recommended. Transparent PNG or WebP reveals the color below."}
         if let Some(settings)=shown {
             for (size,label,value,max) in [(true,"Logo size",settings.size_percent,30.0),(false,"Spacing",settings.spacing_percent,100.0)] {
                 {

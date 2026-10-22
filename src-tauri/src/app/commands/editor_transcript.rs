@@ -216,6 +216,7 @@ async fn import_editor_transcript(
     };
     let original = current.project;
     let mut edited = original.clone();
+    edited.caption_word_sync.clear();
     edited
         .transcripts
         .retain(|existing| existing.id != transcript.id);

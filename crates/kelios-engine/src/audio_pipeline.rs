@@ -109,7 +109,7 @@ pub(super) fn run_audio_writer(
 pub(super) fn spawn_camera_track(
     feed: SharedCamFeed,
     out_dir: PathBuf,
-    format: OutputFormat,
+    _format: OutputFormat,
     fps: u32,
     clock: MediaClock,
     stop: Arc<AtomicBool>,
@@ -140,7 +140,9 @@ pub(super) fn spawn_camera_track(
                     fps,
                     out_dir,
                     recording_name: String::from("camera"),
-                    format,
+                    // Camera mode can change mid-recording; preserve alpha
+                    // from the start, including an initially opaque webcam.
+                    format:OutputFormat::Webm,
                     audio_pcm: None,
                 },
                 rx,

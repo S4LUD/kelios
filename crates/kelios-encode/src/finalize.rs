@@ -16,7 +16,7 @@ pub(super) fn validate_output(path: &Path) -> Result<()> {
         .with_context(|| format!("could not inspect final recording: {}", path.display()))?;
     let valid = match path.extension().and_then(|ext| ext.to_str()) {
         Some(ext) if ext.eq_ignore_ascii_case("mp4") => &header[4..8] == b"ftyp",
-        Some(ext) if ext.eq_ignore_ascii_case("mkv") => header[..4] == [0x1A, 0x45, 0xDF, 0xA3],
+        Some(ext) if ext.eq_ignore_ascii_case("mkv") || ext.eq_ignore_ascii_case("webm") => header[..4] == [0x1A, 0x45, 0xDF, 0xA3],
         _ => false,
     };
     if !valid {

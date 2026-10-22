@@ -8,6 +8,7 @@ pub enum Backend {
     QuickSync,
     Amf,
     X264,
+    Vp9Alpha,
 }
 
 impl std::fmt::Display for Backend {
@@ -18,6 +19,7 @@ impl std::fmt::Display for Backend {
             Backend::QuickSync => f.write_str("h264_qsv"),
             Backend::Amf => f.write_str("h264_amf"),
             Backend::X264 => f.write_str("libx264"),
+            Backend::Vp9Alpha => f.write_str("libvpx-vp9"),
         }
     }
 }
@@ -29,6 +31,8 @@ pub enum OutputFormat {
     Mp4,
     /// Written directly as MKV.
     Mkv,
+    /// Internal camera track: VP9/WebM preserves transparency and WebView playback.
+    Webm,
 }
 
 impl std::fmt::Display for OutputFormat {
@@ -36,6 +40,7 @@ impl std::fmt::Display for OutputFormat {
         match self {
             OutputFormat::Mp4 => f.write_str("mp4"),
             OutputFormat::Mkv => f.write_str("mkv"),
+            OutputFormat::Webm => f.write_str("webm"),
         }
     }
 }

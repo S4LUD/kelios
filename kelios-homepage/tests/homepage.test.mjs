@@ -18,6 +18,16 @@ test('all three showcase slots are completely empty', () => {
   assert.ok(slots.every((slot) => slot[1] === ''))
 })
 
+test('opening background spans the page while hero content stays constrained', () => {
+  assert.match(markup, /<section class="hero" id="top"[^>]*><div class="container hero-content">/)
+  const css = readFileSync(new URL('../src/App.css', import.meta.url), 'utf8')
+  const backdrop = css.match(/\.hero::before\s*\{([^}]+)\}/)?.[1]
+  assert.ok(backdrop)
+  assert.match(backdrop, /width: 100%;/)
+  assert.match(backdrop, /left: 0;/)
+  assert.doesNotMatch(backdrop, /100vw|min\(1000px|translateX/)
+})
+
 test('both Mac download buttons are disabled and labelled Coming soon', () => {
   const buttons = [...markup.matchAll(/<button[^>]*class="button button-mac"[^>]*>.*?<\/button>/gs)]
   assert.equal(buttons.length, 2)
@@ -58,6 +68,49 @@ test('navigation anchors resolve to sections on this page', () => {
   for (const [, target] of markup.matchAll(/href="#([^"]+)"/g)) assert.ok(ids.has(target), target)
   assert.match(markup, /Skip to content/)
   assert.match(markup, /aria-pressed="true"/)
+})
+
+test('selected features disclose workload, engine and platform limitations', () => {
+  const requirements = markup.match(/<section[^>]*id="requirements"[\s\S]*?<\/section>/)?.[0]
+  assert.ok(requirements)
+  assert.equal([...requirements.matchAll(/class="requirement-row"/g)].length, 5)
+  assert.match(requirements, /not every Kelios feature/)
+  assert.match(requirements, /Resolution, frame rate, effects, and source codecs/)
+  assert.match(requirements, /Imported videos do not contain that data/)
+  assert.match(requirements, /Hair edges and fast movement/)
+  assert.match(requirements, /Kokoro · English voiceover/)
+  assert.match(requirements, /model alone is about 5 GB/)
+  assert.match(requirements, /runs on CPU, not your GPU/)
+  assert.match(requirements, /high memory use/)
+  assert.match(requirements, /several minutes or longer/)
+  assert.match(requirements, /not a promise of Mac feature parity/)
+  assert.match(requirements, /without installing a voice engine/)
+  assert.match(markup, /All features are available without a license/)
+  assert.doesNotMatch(markup, /requires? Pro|Activate Pro/)
+  assert.match(markup, /Internet access is needed for the download, then speech generation runs locally/)
+  assert.doesNotMatch(requirements, /instant generation|guaranteed performance/i)
+  assert.match(requirements, /do not promise real-time speech or a fixed completion time/)
+  const css = readFileSync(new URL('../src/App.css', import.meta.url), 'utf8')
+  assert.match(css, /\.requirement-row \{ grid-template-columns: 1fr;/)
+})
+
+test('three hardware profiles distinguish recommendations from measured minimums', () => {
+  const cards = [...markup.matchAll(/<article class="hardware-profile">([\s\S]*?)<\/article>/g)].map((match) => match[1])
+  assert.equal(cards.length, 3)
+  for (const [index, name] of ['Kelios', 'Kokoro', 'VoxCPM2'].entries()) {
+    assert.match(cards[index], new RegExp(`<h4>${name}</h4>`))
+    for (const field of ['System', 'Processor', 'Memory', 'Graphics', 'Storage']) assert.ok(cards[index].includes(`<dt>${field}</dt>`))
+  }
+  assert.match(cards[0], /16 GB RAM/)
+  assert.match(cards[0], /10 GB free/)
+  assert.match(cards[1], /extra 5 GB/)
+  assert.match(cards[1], /No dedicated GPU needed/)
+  assert.match(cards[2], /32 GB RAM or more/)
+  assert.match(cards[2], /Ryzen 7 5700G/)
+  assert.match(cards[2], /extra 25 GB/)
+  assert.match(cards[2], /CPU-only/)
+  assert.match(markup, /not certified minimum requirements/)
+  assert.match(markup, /11 GiB of physical memory and 16 GiB of committed memory/)
 })
 
 test('only the existing local brand mark is used as imagery', () => {
