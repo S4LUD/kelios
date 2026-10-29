@@ -59,7 +59,8 @@ assert(!toolsUi.includes('narration_creator::NarrationCreator'),'Dialog must not
 const menu=source('src/app/features/editor/element_editor.rs');
 assert(menu.includes('narration_creator::request_voiceover(Some(voice_segment.clone()))'));
 assert(menu.includes('"Create voiceover"'));
-assert(menu.includes('if caption && on_create_voice.is_some() {3}'));
+assert.match(menu,/if caption\s*\{\s*if can_create_voice/);
+assert(menu.includes('element_menu_navigation()'),'Menu navigation must count the actual enabled actions, including selection actions');
 assert(ui.includes('voiceover_caption_track(&active.project,segment.as_deref())'));
 assert(ui.includes('caption_segment.set(segment.and_then('));
 assert(ui.includes('track.segments.retain(|segment|segment.id==id)'));

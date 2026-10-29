@@ -99,6 +99,7 @@ pub(super) fn render_timeline_toolbar(
             if selection_count>1 {
                 span {class:"timeline-selection-count",role:"status",title:"Drag a selected clip to move the group, or drag an edge to resize. Ctrl-click to change the selection. Escape clears it.","{selection_count} selected"}
             }
+            timeline_selection::LinkControls {}
             button {
                 class: "timeline-tool-button",
                 title: "Undo",
@@ -297,11 +298,12 @@ pub(super) fn render_timeline_toolbar(
                 title: if selected_clip.is_empty() {
                     "Select a clip to delete"
                 } else {
-                    "Delete selected clip"
+                    "Delete selected clips"
                 },
-                aria_label: "Delete selected clip",
+                aria_label: if selection_count>1 {"Delete selected clips"}else{"Delete selected clip"},
                 disabled: busy() || !can_delete_selected,
                 onclick: move |_| {
+                    if selection_count>1 {timeline_selection::delete_selected();return;}
                     if delete_clip_id.is_empty() {
                         return;
                     }

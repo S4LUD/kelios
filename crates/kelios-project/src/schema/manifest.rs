@@ -19,6 +19,9 @@ pub struct ProjectManifest {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub element_designs: std::collections::BTreeMap<String, ElementDesign>,
     pub tracks: Vec<ProjectTrack>,
+    /// Disjoint, persistent groups of clip IDs and `caption-segment:<id>` IDs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked_clips: Vec<Vec<String>>,
     /// The clean screen asset whose source clock owns recording-time metadata
     /// such as pointer events, Auto-Zoom, annotations, camera, and audio
     /// sidecars. Imported media never inherits these effects merely because it
@@ -86,6 +89,16 @@ pub struct ProjectManifest {
 }
 
 impl ProjectManifest {
+    /// A real, empty editing project. No capture device or placeholder asset.
+    pub fn blank(project_id: impl Into<String>) -> Self {
+        let mut project = Self::new(project_id, 0.0, 30);
+        project.tracks.push(ProjectTrack {
+            id: "track-screen".into(), kind: TrackKind::Screen,
+            name: "Video".into(), muted: false, clips: Vec::new(),
+        });
+        project
+    }
+
     pub fn new(project_id: impl Into<String>, duration_seconds: f64, fps: u32) -> Self {
         Self {
             schema_version: CURRENT_SCHEMA_VERSION,
@@ -101,6 +114,7 @@ impl ProjectManifest {
             retired_voice_files: Vec::new(),
             element_designs: Default::default(),
             tracks: Vec::new(),
+            linked_clips: Vec::new(),
             recording_source_asset_id: None,
             transcripts: Vec::new(),
             original_audio_assets: Default::default(),

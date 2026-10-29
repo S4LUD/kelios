@@ -10,7 +10,7 @@ use existing element history. Muting its track disables the effect.
 The rectangle stays fixed relative to the composed video frame. It does not
 track a face or moving subject. Blur is not guaranteed anonymization: cover
 sensitive material with an opaque shape and inspect the exported video before
-sharing. Captions and the export watermark are drawn after blur and remain sharp.
+sharing. Captions are drawn after blur and remain sharp.
 Canvas framing transforms the video and its blur regions together, like other
 elements; these are not independently positioned output-canvas masks.
 
@@ -38,6 +38,13 @@ Older Kelios versions must reject schema 29 rather than silently omitting blur.
 ## Rendering and qualification
 
 Preview uses a rectangular CSS backdrop blur over the WebView's composed frame.
+Its sigma uses container-width units from the preview content container, so it
+scales on resize and cannot silently become zero when a JS sizing variable is
+missing or replaced during a render.
+The standard `backdrop-filter` declaration must remain in the **processed** CSS.
+Putting its `-webkit-` alias last in the same rule caused the asset processor
+to retain only that alias; Windows WebView2 ignores it and painted a transparent,
+unblurred rectangle. The preview rule now uses the standard property alone.
 While a region is mounted, native video-under-WebView presentation is disabled:
 CSS cannot sample that separate native surface. Unsupported CSS backdrop blur
 falls back to an opaque region, not a transparent hole. The full WebView path
@@ -45,6 +52,17 @@ can cost more GPU/CPU time. Strength is resolution-scaled: Gaussian sigma equals
 video frame width × strength / 5000. Export uses full-frame Gaussian blur before
 cropping the region to avoid sampling seams; multiple regions compose in track
 order. Captions are not blurred. Timing is half-open: start ≤ time < end.
+
+`scripts/test-region-blur-render.mjs` is an optional real-browser pixel check
+for missing sizing variables, preview resize, and a decoded MP4. It requires
+Playwright, pngjs, FFmpeg and installed Edge. Pass a generated `06-preview*.css`
+path as its argument to exercise the actual processed stylesheet too.
+`test-editor-css-loading.mjs <generated-index.html>` also rejects a packaged
+stylesheet missing the standard declaration. `KELIOS_PLAYWRIGHT_MODULE` and
+`KELIOS_PNGJS_MODULE` can point to isolated test dependencies. The sibling
+`test-info-layout-render.mjs` checks help rows at 280/360/500px and confirms
+opening help does not toggle the caption checkbox. Neither test reads projects,
+camera frames or user recordings. Diagnostic images stay in ignored `target/ui-qa`.
 
 Automated tests cover geometry, invalid-value rollback, migration/serialization,
 timeline trim/move/duplicate/delete, and actual FFmpeg inside/outside pixels,

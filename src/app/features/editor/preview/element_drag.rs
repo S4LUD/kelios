@@ -53,9 +53,9 @@ pub(super) fn preview_overlay_style(
     ticks: u64,
 ) -> String {
     if let (Some([x,y,w,h]),Some(blur))=(visual.blur_rect_milli(),visual.region_blur) {
-        return format!("visibility:{};left:{:.3}%;top:{:.3}%;width:{:.3}%;height:{:.3}%;transform:none;--region-blur-sigma:calc(var(--preview-content-width,0px)*{:.6});",
+        return format!("visibility:{};left:{:.3}%;top:{:.3}%;width:{:.3}%;height:{:.3}%;transform:none;--region-blur-sigma:calc(1cqw * {:.6});",
             if preview_overlay_active(start,duration,ticks){"visible"}else{"hidden"},
-            f64::from(x)/10.0,f64::from(y)/10.0,f64::from(w)/10.0,f64::from(h)/10.0,f64::from(blur.strength_percent)/5000.0);
+            f64::from(x)/10.0,f64::from(y)/10.0,f64::from(w)/10.0,f64::from(h)/10.0,f64::from(blur.strength_percent)/50.0);
     }
     if !is_element && let Some(rect) = visual.composition {
         let size = if visual.mask == kelios_project::VisualMask::Circle {

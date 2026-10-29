@@ -3,8 +3,13 @@ use kelios_project::SelectionTransform;
 
 #[path = "selection/gestures.rs"]
 mod gestures;
+#[path = "selection/actions.rs"]
+mod actions;
+pub(super) use actions::{SelectionActions,menu_selection_ids,delete_selected};
 
 pub(super) use gestures::{arm, move_pointer};
+#[derive(Clone, Copy)]
+pub(super) struct RipplePreview(pub Signal<Option<TimelineClipDrag>>);
 #[cfg(test)]
 use gestures::gesture_ids;
 #[cfg(test)]
@@ -40,7 +45,7 @@ pub(super) struct TimelineSelection {
     can_undo: Signal<bool>,
     can_redo: Signal<bool>,
     playing: Signal<bool>,
-    snapping: Signal<bool>,
+    pub(super) snapping: Signal<bool>,
     playhead: Signal<f64>,
     on_select: EventHandler<String>,
 }
@@ -61,6 +66,7 @@ pub(super) fn use_selection(
     let mut drag = use_signal(|| None::<GroupDrag>);
     let suppress_click = use_signal(|| false);
     let mut owner = use_signal(String::new);
+    let mut previous_links=use_signal(Vec::<Vec<String>>::new);
     use_effect(move || {
         let active = session.read();
         let next_owner = active
@@ -86,11 +92,18 @@ pub(super) fn use_selection(
             next.clear();
         } else if !next.contains(&chosen) {
             next = if selectable.contains(&chosen) {
-                vec![chosen]
+                vec![chosen.clone()]
             } else {
                 Vec::new()
             };
         }
+        if previous_links.peek().iter().any(|group|group.contains(&chosen))
+            && active.as_ref().is_none_or(|active|!active.project.clips_are_linked(&[chosen.clone()])) {
+            next=if selectable.contains(&chosen) {vec![chosen]}else{Vec::new()};
+        }
+        if let Some(active) = active.as_ref() { next = active.project.expand_linked_ids(&next); }
+        let links=active.as_ref().map(|active|active.project.linked_clips.clone()).unwrap_or_default();
+        if *previous_links.peek()!=links {previous_links.set(links);}
         if next != *ids.peek() {
             ids.set(next);
         }
@@ -131,6 +144,30 @@ pub(super) fn use_selection(
     context
 }
 
+#[component]
+pub(super) fn LinkControls(#[props(default=false)] menu: bool) -> Element {
+    let Some(context) = try_consume_context::<TimelineSelection>() else {return rsx! {};};
+    let ids = context.ids.read().clone();
+    let linked = context.session.read().as_ref().is_some_and(|active|active.project.clips_are_linked(&ids));
+    let disabled = (context.busy)() || editor_commands::editor_edits_pending();
+    rsx! {
+        if ids.len() > 1 {
+            button {r#type:"button",class:if menu {"dropdown-option"}else{"timeline-tool-button"},
+                role:if menu {"menuitem"}else{"button"},title:"Link selected clips",aria_label:"Link selected clips",disabled,
+                onclick:{let ids=ids.clone();move |_|submit_editor_edit(EditOperation::LinkClips {ids:ids.clone()},context.session,context.busy,context.error,context.can_undo,context.can_redo)},
+                lucide_dioxus::Link {size:16} if menu {"Link"}
+            }
+        }
+        if linked {
+            button {r#type:"button",class:if menu {"dropdown-option"}else{"timeline-tool-button"},
+                role:if menu {"menuitem"}else{"button"},title:"Unlink selected clips",aria_label:"Unlink selected clips",disabled,
+                onclick:move |_|submit_editor_edit(EditOperation::UnlinkClips {ids:ids.clone()},context.session,context.busy,context.error,context.can_undo,context.can_redo),
+                lucide_dioxus::Unlink {size:16} if menu {"Unlink"}
+            }
+        }
+    }
+}
+
 fn same_owner(drag: &GroupDrag, session: Option<&EditorSessionInfo>) -> bool {
     session.is_some_and(|s| {
         s.output_path == drag.owner
@@ -155,11 +192,18 @@ pub(super) fn selected(id: &str) -> bool {
 pub(super) fn preview(id: &str) -> Option<(u64, u64)> {
     let context = try_consume_context::<TimelineSelection>()?;
     let drag = context.drag.read();
-    let drag = drag.as_ref().filter(|d| d.active)?;
-    drag.timings
+    if let Some(drag) = drag.as_ref().filter(|d| d.active) {return drag.timings
         .iter()
         .find(|item| item.0 == id)
-        .map(|(_, start, duration)| (*start, *duration))
+        .map(|(_, start, duration)| (*start, *duration));}
+    let ripple=try_consume_context::<RipplePreview>()?;
+    let session=context.session.read();let project=&session.as_ref()?.project;
+    let ripple_drag=ripple.0.read();
+    if ripple_drag.as_ref().is_some_and(|drag|drag.clip_id==id){return None;}
+    let positions=editor_timeline_support::timeline_drag_positions(project,ripple_drag.as_ref());
+    let start=*positions.get(id)?;
+    let duration=project.selection_timing_preview(&[id.to_owned()],kelios_project::SelectionTransform::Move,0).first()?.2;
+    Some((start,duration))
 }
 pub(super) fn consume_click() -> bool {
     let Some(mut context) = try_consume_context::<TimelineSelection>() else {

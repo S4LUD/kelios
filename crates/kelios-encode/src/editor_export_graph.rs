@@ -246,9 +246,11 @@ pub(super) fn build_export_graph(
             project.duration_seconds()
         ));
     } else if let Some(screen) =
-        screen.filter(|track| track.clips.iter().any(|clip| clip.transition_out.is_some()))
+        screen.filter(|track| track.clips.iter().any(|clip| clip.transition_out.is_some())
+            || track.clips.first().is_some_and(|clip|clip.timeline_start_ticks>0)
+            || track.clips.windows(2).any(|pair|pair[0].timeline_start_ticks.saturating_add(pair[0].duration_ticks)!=pair[1].timeline_start_ticks))
     {
-        append_screen_transitions(screen, timebase, fps, &videos, &mut graph, &video_label);
+        append_screen_transitions(screen, timebase, fps, &videos, &mut graph, &video_label, width, height, project.output_canvas.background_rgb);
     } else if videos.len() == 1 {
         graph.push(format!("{}null[{video_label}]", videos[0]));
     } else {

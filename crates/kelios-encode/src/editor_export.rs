@@ -131,23 +131,28 @@ pub fn export_editor_project(
     let first_asset = request
         .project
         .canvas_reference_asset()
-        .and_then(|asset| asset_map.get(&asset.id))
-        .context("original canvas reference is unavailable")?;
-    let probe = probe_media(first_asset)?;
-    let source_width = probe.width.context("could not determine export width")?;
-    let source_height = probe.height.context("could not determine export height")?;
+        .map(|asset|asset_map.get(&asset.id).context("original canvas reference is unavailable"))
+        .transpose()?;
+    let probe = first_asset.map(|path|probe_media(path)).transpose()?;
+    // Recording-free projects may start with only narration or elements. Use
+    // a normal HD canvas until a real visual reference has been imported.
+    let (source_width,source_height) = match probe.as_ref() {
+        Some(probe)=>(probe.width.context("could not determine export width")?,
+            probe.height.context("could not determine export height")?),
+        None=>(1920,1080),
+    };
     let (width, height) = export_dimensions(source_width, source_height, request.quality);
     let fps = request.project.frame_rate.numerator.max(1) as f64
         / request.project.frame_rate.denominator.max(1) as f64;
     let duration = request.project.duration_seconds();
     let copy_asset = copyable_video_asset(&request.project, request.quality)
         .and_then(|id| asset_map.get(id).map(|path| (id, path)))
-        .filter(|(_, path)| canonical_identity(path) == canonical_identity(first_asset))
+        .filter(|(_, path)| first_asset.is_some_and(|reference|canonical_identity(path) == canonical_identity(reference)))
         .filter(|_| {
-            probe.video_h264
+            probe.as_ref().is_some_and(|probe|probe.video_h264
                 && (source_width, source_height) == (width, height)
                 && (probe.duration_s - duration).abs() <= 0.02
-                && (f64::from(probe.fps) - fps).abs() < 0.001
+                && (f64::from(probe.fps) - fps).abs() < 0.001)
         }).map(|(id, path)| (id.to_owned(), path.clone()));
     let copy_video = copy_asset.is_some();
     control.progress_milli.store(10, Ordering::Release);

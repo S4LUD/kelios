@@ -678,9 +678,10 @@ fn recorded_camera_movements_and_visibility_survive_splits_speed_and_cuts() {
         })
         .unwrap();
     assert_eq!(reordered.tracks[1].clips[1].visual.composition, Some(right));
-    assert_eq!(reordered.tracks[1].clips[1].timeline_start_ticks, 750_000);
+    assert_eq!(reordered.tracks[1].clips[1].timeline_start_ticks, 1_000_000);
     assert_eq!(reordered.tracks[1].clips[2].visual.composition, Some(left));
     assert_eq!(reordered.tracks[1].clips[2].source_start_ticks, 0);
+    assert_eq!(reordered.tracks[1].clips[2].timeline_start_ticks, 2_000_000);
     assert_eq!(reordered.tracks[1].clips[2].visual.mask, VisualMask::Circle);
     reordered.validate().unwrap();
     let first_screen = project.tracks[0].clips[0].id.clone();

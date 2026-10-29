@@ -3,6 +3,9 @@ use super::*;
 impl ProjectManifest {
     pub(super) fn edit_changes_screen_timing(&self, operation: &EditOperation) -> bool {
         match operation {
+            EditOperation::TransformSelection {ids,..} | EditOperation::DeleteSelection {ids} => self.tracks.iter()
+                .filter(|track|track.kind==TrackKind::Screen)
+                .flat_map(|track|&track.clips).any(|clip|ids.contains(&clip.id)),
             EditOperation::TrimStart { clip_id, .. }
             | EditOperation::TrimEnd { clip_id, .. }
             | EditOperation::Split { clip_id, .. }

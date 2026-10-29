@@ -10,10 +10,36 @@ struct Item {
 }
 
 impl ProjectManifest {
+    /// Remove the complete selection in one candidate, without packing gaps or
+    /// validating intermediate states where only part of a linked group is gone.
+    pub(crate) fn delete_selection(&mut self, ids:&[String])->Result<(),ProjectEditError> {
+        let available=self.selectable_timeline_ids().into_iter().collect::<HashSet<_>>();
+        if ids.is_empty() || ids.len()>512 || ids.iter().collect::<HashSet<_>>().len()!=ids.len()
+            || ids.iter().any(|id|!available.contains(id)) {return Err(ProjectEditError::ClipNotFound);}
+        let expanded=self.expand_linked_ids(ids);
+        if expanded.len()>512 {return Err(ProjectEditError::EditOutsideBounds);}
+        let selected=expanded.iter().collect::<HashSet<_>>();
+        for track in &mut self.tracks {track.clips.retain(|clip|!selected.contains(&clip.id));}
+        for transcript in &mut self.transcripts {
+            transcript.segments.retain(|segment|!selected.contains(&format!("caption-segment:{}",segment.id)));
+        }
+        self.transcripts.retain(|track|!track.segments.is_empty());
+        if self.transcripts.is_empty() {self.captions_enabled=false;}
+        Ok(())
+    }
+    fn selection_ripple_screen(&self, ids:&[String], mode:SelectionTransform) -> Option<String> {
+        if mode!=SelectionTransform::TrimEnd {return None;}
+        let mut clips=self.tracks.iter().filter(|track|track.kind==TrackKind::Screen)
+            .flat_map(|track|&track.clips).filter(|clip|ids.contains(&clip.id));
+        let clip=clips.next()?;
+        if clips.next().is_some() {return None;}
+        (self.clips_are_linked(&[clip.id.clone()]) || self.assets.iter().any(|asset|asset.id==clip.asset_id && asset.kind==AssetKind::Image))
+            .then(||clip.id.clone())
+    }
     fn selection_items(&self) -> Vec<Item> {
         let mut items = Vec::new();
         for track in &self.tracks {
-            if !matches!(track.kind, TrackKind::Stickers | TrackKind::Audio) {
+            if !matches!(track.kind, TrackKind::Screen | TrackKind::Media | TrackKind::Stickers | TrackKind::Audio) {
                 continue;
             }
             for clip in &track.clips {
@@ -64,6 +90,12 @@ impl ProjectManifest {
             return Err(ProjectEditError::EditOutsideBounds);
         }
         let items = self.selection_items();
+        let ripple_screen=self.selection_ripple_screen(ids,mode);
+        let ripple_ids=ripple_screen.as_ref().and_then(|id|items.iter().find(|item|&item.id==id)).map(|root| {
+            let later=self.tracks.iter().filter(|track|track.kind==TrackKind::Screen).flat_map(|track|&track.clips)
+                .filter(|clip|clip.timeline_start_ticks>=root.end).map(|clip|clip.id.clone()).collect::<Vec<_>>();
+            self.expand_linked_ids(&later)
+        }).unwrap_or_default();
         if !ids.iter().all(|id| items.iter().any(|item| &item.id == id)) {
             return Err(ProjectEditError::ClipNotFound);
         }
@@ -96,7 +128,7 @@ impl ProjectManifest {
             match mode {
                 SelectionTransform::Move => {
                     lower = lower.max(-i128::from(item.start));
-                    upper = upper.min(i128::from(self.duration_ticks) - i128::from(item.end));
+                    upper = upper.min(i128::from(u64::MAX) - i128::from(item.end));
                 }
                 SelectionTransform::TrimStart => {
                     lower = lower.max(-i128::from(item.start));
@@ -104,7 +136,7 @@ impl ProjectManifest {
                 }
                 SelectionTransform::TrimEnd => {
                     lower = lower.max(-i128::from(item.end - item.start - minimum));
-                    upper = upper.min(i128::from(self.duration_ticks) - i128::from(item.end));
+                    upper = upper.min(i128::from(u64::MAX) - i128::from(item.end));
                 }
             }
             if let Some(clip) = &item.clip {
@@ -136,6 +168,7 @@ impl ProjectManifest {
                 .iter()
                 .filter(|other| other.lane == item.lane && other.id != item.id)
             {
+                if mode==SelectionTransform::TrimEnd && ripple_ids.contains(&other.id) {continue;}
                 if mode == SelectionTransform::Move && selected.contains(&other.id) {
                     continue;
                 }
@@ -185,6 +218,19 @@ impl ProjectManifest {
             .collect()
     }
 
+    pub fn selection_drag_preview(&self,ids:&[String],mode:SelectionTransform,delta:i64)->Vec<(String,u64,u64)> {
+        let mut timings=self.selection_timing_preview(ids,mode,delta);
+        if let Some(root)=self.selection_ripple_screen(ids,mode).and_then(|id|
+            self.tracks.iter().flat_map(|track|&track.clips).find(|clip|clip.id==id)) {
+            let end=root.timeline_start_ticks.saturating_add(root.duration_ticks);
+            let later=self.tracks.iter().filter(|track|track.kind==TrackKind::Screen).flat_map(|track|&track.clips)
+                .filter(|clip|clip.timeline_start_ticks>=end).map(|clip|clip.id.clone()).collect::<Vec<_>>();
+            let later=self.expand_linked_ids(&later).into_iter().filter(|id|!ids.contains(id)).collect::<Vec<_>>();
+            timings.extend(self.selection_timing_preview(&later,SelectionTransform::Move,delta));
+        }
+        timings
+    }
+
     pub(super) fn transform_selection(
         &mut self,
         ids: &[String],
@@ -199,6 +245,7 @@ impl ProjectManifest {
             return Ok(());
         }
         let timings = self.selection_timing_preview(ids, mode, delta);
+        let ripple_screen=self.selection_ripple_screen(ids,mode);
         for (id, start, duration) in timings {
             if let Some(segment_id) = id.strip_prefix("caption-segment:") {
                 let segment = self
@@ -240,12 +287,12 @@ impl ProjectManifest {
                         })?
                     }
                     SelectionTransform::TrimEnd => {
-                        self.apply_edit_unchecked(EditOperation::TrimEnd {
+                        self.apply_clip_timing_edit_with_ripple(EditOperation::TrimEnd {
                             clip_id: id.clone(),
                             delta_ticks: delta
                                 .checked_neg()
                                 .ok_or(ProjectEditError::ArithmeticOverflow)?,
-                        })?
+                        }, ripple_screen.as_ref()==Some(&id))?
                     }
                 }
                 let clip = self
@@ -489,7 +536,6 @@ mod tests {
         for selected in [
             ids(&["a", "clip-microphone"]),
             ids(&["clip-system_audio"]),
-            ids(&["clip-screen"]),
             ids(&["a", "a"]),
             Vec::new(),
             vec!["a".into(); 513],

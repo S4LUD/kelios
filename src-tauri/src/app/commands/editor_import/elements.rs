@@ -139,7 +139,9 @@ pub(super) fn create_editor_element_blocking(
                 .find(|asset| asset.id == clip.asset_id)
         })
         .map(|asset| asset.duration_ticks)
-        .unwrap_or(edited.duration_ticks);
+        .unwrap_or_else(|| if edited.duration_ticks == 0 {
+            3 * u64::from(edited.timebase.ticks_per_second)
+        } else { edited.duration_ticks });
     edited.assets.push(ProjectAsset {
         id: asset_id.clone(),
         kind: AssetKind::Image,

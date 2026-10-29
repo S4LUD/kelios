@@ -158,7 +158,7 @@ pub(super) fn TranscriptEditorPanel(
             }
             if has_transcript {
                 div { class: "editor-caption-output-row",
-                    span { "Show in video" }
+                    div {class:"context-help-heading",span { "Show in video" } InfoHint {label:"Caption editing",text:"Double-click a caption on the timeline to edit its words or timing."}}
                     div {class:"segmented app-choice-switch",role:"group",aria_label:"Show captions in video",
                         for (enabled,label) in [(true,"On"),(false,"Off")] {
                             button {class:if captions_enabled==enabled {"seg active"}else{"seg"},aria_pressed:captions_enabled==enabled,disabled:busy(),
@@ -167,7 +167,6 @@ pub(super) fn TranscriptEditorPanel(
                     }
                 }
                 caption_timeline::CaptionStyleControls {session,busy,error,can_undo,can_redo}
-                InfoHint {label:"Caption editing",text:"Double-click a caption on the timeline to edit its words or timing."}
             } else {
             }
         }

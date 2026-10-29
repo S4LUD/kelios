@@ -105,9 +105,9 @@ pub(super) fn EditorTextPanel(
         if let Some((clip,design,selected_text))=selected {
             ElementControls {key:"text-panel-{clip.id}",sidebar:true,clip,design,selected_text,fonts,session,busy,text_busy,error,can_undo,can_redo}
         } else {
-            InfoHint {label:"Text styling",text:"Select a text clip to style it, or add new text below. Drag text in the preview to position it."}
-            div { class: "editor-text-create-heading",
+            div { class: "editor-text-create-heading context-help-heading",
                 strong { "Add text" }
+                InfoHint {label:"Text styling",text:"Select a text clip to style it, or add new text below. Drag text in the preview to position it."}
             }
             div { class: "editor-text-element-create",
                 input {

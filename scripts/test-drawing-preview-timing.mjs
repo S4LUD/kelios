@@ -22,7 +22,8 @@ console.log('Playback timer guards passed: media-clock updates for normal/fullsc
 const mutations=readEditorCommandSources();
 assert(mutations.includes('request.operation.changes_timeline_extent()'));
 assert(mutations.includes('if resume && target < updated_duration'));
-assert(preview.includes('if duration == 0.0 || *playback_playhead.peek() > duration'),'History replacement must stop playback on an empty timeline as well as clamp an out-of-range playhead');
+assert(preview.includes('reconcile_preview_duration(duration, playback_clock, playback_playhead)'), 'Project/history replacement must reconcile empty timelines and out-of-range playheads');
+assert(preview.includes('if stopped { playing.set(false); }') && preview.includes('if moved { playhead.set(duration); }'), 'Unchanged empty clocks must not create a reactive update loop');
 console.log('Timeline extent guards passed: timing edits retime playback; project/history replacement clamps an out-of-range playhead.');
 const tracks=readEditorTrackSources();
 assert(tracks.includes('oncontextmenu: move |event|'));

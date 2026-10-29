@@ -29,6 +29,7 @@ impl ProjectManifest {
             return Err(ProjectValidationError::InvalidFrameRate);
         }
         self.validate_editing_overlays()?;
+        self.validate_clip_links()?;
         self.validate_canvas_follow()?;
         if !self.video_adjustments.valid() {
             return Err(ProjectValidationError::InvalidVideoAdjustments);
@@ -400,6 +401,7 @@ pub enum ProjectValidationError {
     InvalidVisualAdjustment(String),
     InvalidAudioAdjustment(String),
     InvalidTransition(String),
+    InvalidClipLinks,
     InvalidTranscript,
 }
 
@@ -459,6 +461,7 @@ impl std::fmt::Display for ProjectValidationError {
                 write!(formatter, "clip `{id}` has an invalid transition")
             }
             Self::InvalidTranscript => formatter.write_str("transcript timing or text is invalid"),
+            Self::InvalidClipLinks => formatter.write_str("clip links must contain distinct existing clips or captions"),
         }
     }
 }

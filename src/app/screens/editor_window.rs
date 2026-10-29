@@ -261,8 +261,9 @@ pub(super) fn EditorWindow(
     let mut can_undo = use_signal(|| false);
     let mut can_redo = use_signal(|| false);
     let mut editor_notice = use_signal(|| None::<String>);
-    let mut tools_panel_open = use_signal(|| false);
-    let active_tool = use_signal(String::new);
+    let starts_empty=session.peek().as_ref().is_some_and(|active|!active.project.has_timeline_content());
+    let mut tools_panel_open = use_signal(move || starts_empty);
+    let active_tool = use_signal(move ||if starts_empty {String::from("media")}else{String::new()});
     let video_adjustment_draft = use_signal(|| None::<kelios_project::VideoAdjustments>);
     let mut scoped_adjustment_draft=use_signal(||None::<editor_video_adjustments::ScopedAdjustmentDraft>);
     use_context_provider(||editor_video_adjustments::ScopedAdjustmentPreview {draft:scoped_adjustment_draft});
@@ -296,6 +297,10 @@ pub(super) fn EditorWindow(
     });
     editor_audio_playback::use_editor_audio_graph(error);
     editor_commands::use_editor_mutation_queue(session, error, can_undo, can_redo, preview_playing, preview_time);
+    let magnetic_snapping=use_signal(||true);
+    let select_timeline_clip=use_callback(move |id:String|selected_clip.set(id));
+    timeline_selection::use_selection(selected_clip,session,edit_busy,error,can_undo,can_redo,
+        preview_playing,magnetic_snapping,preview_time,select_timeline_clip);
     project_name::use_project_name_header(project_header,session,edit_busy,error,can_undo,can_redo,preview_playing,preview_time);
     let visual_draft=use_signal(||None::<element_editor::ElementVisualDraft>);
     let mut visual_owner=use_signal(String::new);

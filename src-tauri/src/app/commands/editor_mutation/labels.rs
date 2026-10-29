@@ -2,6 +2,9 @@ use super::*;
 
 pub(super) fn editor_edit_label(operation: &EditOperation) -> String {
     match operation {
+        EditOperation::LinkClips { .. } => "Linked clips".into(),
+        EditOperation::UnlinkClips { .. } => "Unlinked clips".into(),
+        EditOperation::DeleteSelection { .. } => "Deleted selected clips".into(),
         EditOperation::TransformSelection { .. } => String::from("Changed selected clips"),
         EditOperation::SetZoomOverride { .. } => String::from("Changed source zoom"),
         EditOperation::RemoveZoomOverride { .. } => String::from("Restored automatic zoom"),

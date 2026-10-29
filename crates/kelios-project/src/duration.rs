@@ -11,6 +11,7 @@ impl EditOperation {
                 | Self::SetTransition { .. }
                 | Self::SetTransitions { .. }
                 | Self::TransformSelection { .. }
+                | Self::DeleteSelection { .. }
                 | Self::TrimEnd { .. }
                 | Self::TrimAudioToVideoEnd { .. }
                 | Self::DeleteClip { .. }

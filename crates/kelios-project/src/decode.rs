@@ -87,7 +87,7 @@ pub fn decode_manifest(
         // additionally need the validated in-memory timing conversion below.
         let legacy_duration = matches!(manifest.schema_version, 2..=16);
         let legacy_transitions = matches!(manifest.schema_version, 2..=22);
-        if matches!(manifest.schema_version, 2..=29) {
+        if matches!(manifest.schema_version, 2..=30) {
             manifest.schema_version = CURRENT_SCHEMA_VERSION;
         }
         if manifest.recording_source_asset_id.is_none() {
@@ -96,6 +96,9 @@ pub fn decode_manifest(
                 .iter()
                 .find(|track| track.kind == TrackKind::Screen)
                 .and_then(|track| track.clips.first())
+                // Imported footage in recording-free projects has no capture
+                // clock. Only the legacy recorder's stable asset owns one.
+                .filter(|clip|clip.asset_id=="asset-screen")
                 .map(|clip| clip.asset_id.clone());
         }
         if let Some(previous) = manifest.auto_zoom.as_ref()

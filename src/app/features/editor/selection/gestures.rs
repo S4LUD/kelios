@@ -27,13 +27,26 @@ pub(crate) fn arm(id: &str, element: &str, event: &PointerEvent, mode: Selection
     if event.modifiers().ctrl() {
         event.prevent_default();
         event.stop_propagation();
-        let (next, primary) = toggle_selection(context.ids.peek().clone(), id);
+        let group=active.project.expand_linked_ids(&[id.to_owned()]);
+        let (next, primary) = if group.len()>1 {
+            let mut next=context.ids.peek().clone();
+            if group.iter().all(|id|next.contains(id)) {next.retain(|id|!group.contains(id));}
+            else {next.extend(group);next.sort();next.dedup();}
+            if next.len()>512 {return true;}
+            let primary=next.last().cloned().unwrap_or_default();(next,primary)
+        }else{toggle_selection(context.ids.peek().clone(), id)};
         context.ids.set(next);
         context.on_select.call(primary);
         context.suppress_click.set(true);
         return true;
     }
-    let Some(ids) = gesture_ids(context.ids.peek().clone(), id, mode) else {
+    let chosen = context.ids.peek().clone();
+    let group = active.project.expand_linked_ids(&[id.to_owned()]);
+    let chosen = if group.len()>1 && !chosen.contains(&id.to_owned()) {group} else {active.project.expand_linked_ids(&chosen)};
+    // Unlinked footage retains normal reorder/ripple and free-gap gestures.
+    if chosen.len()<=1 && active.project.tracks.iter().filter(|track|track.kind==TrackKind::Screen)
+        .flat_map(|track|&track.clips).any(|clip|clip.id==id) {return false;}
+    let Some(ids) = gesture_ids(chosen, id, mode) else {
         return false;
     };
     if ids != *context.ids.peek() {
@@ -201,7 +214,7 @@ pub(crate) fn move_pointer(event: &PointerEvent) -> bool {
     drag.delta = delta;
     drag.timings = drag
         .project
-        .selection_timing_preview(&drag.ids, drag.mode, delta);
+        .selection_drag_preview(&drag.ids, drag.mode, delta);
     context.drag.set(Some(drag));
     true
 }

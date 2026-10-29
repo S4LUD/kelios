@@ -14,7 +14,7 @@ pub(super) fn FollowControls(
     let source_aspect_milli=aspect.map(|aspect|(aspect*1000.0).round() as u32)
         .or_else(||active.project.canvas_follow.as_ref().map(|plan|plan.settings.source_aspect_milli));
     rsx! {div {class:"canvas-follow-controls",
-        span {"Follow activity"}
+        InfoHeading {label:"Follow activity",text:"Off keeps the crop fixed. Mouse follows the recorded pointer, Typing follows text, and Smart prioritizes typing. Smart Auto Zoom is paused in portrait Fill, including when Off is selected. Your saved zoom settings are kept."}
         div {class:"canvas-follow-modes",role:"group",aria_label:"Follow recorded activity",
             for (choice,label) in [(None,"Off"),(Some(CanvasFollowMode::Mouse),"Mouse"),(Some(CanvasFollowMode::Typing),"Typing"),(Some(CanvasFollowMode::Smart),"Smart")] {
                 button {r#type:"button",class:if mode==choice {"selected"}else{""},aria_pressed:mode==choice,
@@ -26,9 +26,7 @@ pub(super) fn FollowControls(
         }
         if supported && source_aspect_milli.is_none() {
             p {class:"editor-panel-hint","Recording dimensions are unavailable. Reopen or restore the original recording before enabling Follow Activity."}
-        } else if supported {
-            InfoHint {label:"Follow activity",text:"Off keeps the crop fixed. Mouse follows the recorded pointer, Typing follows text, and Smart prioritizes typing. Smart Auto Zoom is paused in portrait Fill, including when Off is selected. Your saved zoom settings are kept."}
-        } else {
+        } else if !supported {
             p {class:"editor-panel-hint","Requires original Kelios recording clips with mouse or typing-position data. Imported videos without that data use manual framing."}
         }
         if mode.is_some_and(|value|matches!(value,CanvasFollowMode::Typing|CanvasFollowMode::Smart)) {

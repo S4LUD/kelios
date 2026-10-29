@@ -45,7 +45,10 @@ const sections=[
  'src/app/screens/settings_screen.rs',
  'src/app/screens/teleprompter.rs',
 ];
-for(const file of sections) assert(read(file).includes('InfoHint {'),file+' must use explicit optional help');
+for(const file of sections) assert.match(read(file),/Info(?:Heading|Hint) \{/ ,file+' must use explicit optional help');
+assert.match(help,/fn InfoHeading\(label:String,text:String\)/);
+assert.match(help,/div \{class:"context-help-heading",[\s\S]*?context-help-label[\s\S]*?InfoHint \{label,text\}/);
+assert.match(css,/context-help-heading[^}]*flex-wrap:nowrap/,'Keep labels and icons on the same row');
 const vox=read('src/app/features/editor/voxcpm_controls.rs');
 for (const label of ['Voice reference audio', 'VoxCPM2']) {
  assert.match(vox,new RegExp('div \\{class:"voiceover-note voiceover-note-with-help",\\s*span \\{[^}]+\\}\\s*InfoHint \\{label:"'+label+'"'),

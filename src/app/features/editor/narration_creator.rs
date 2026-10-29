@@ -469,7 +469,7 @@ pub(super) fn NarrationCreator(
                 }
                 if caption_track().is_some() {
                     if let Some(transcript)=transcript {
-                        div {class:"voiceover-preview-heading",span {"Caption preview"} span {"{transcript.segments.len()} clips · Matches caption length"}}
+                        div {class:"voiceover-preview-heading",div {class:"context-help-heading",span {"Caption preview"} InfoHint {label:"Caption voiceover timing",text:"Starts at normal speed. If needed, speech speeds up only enough to fit—up to 20%. Voice clips match your captions’ start and end. Longer lines need more caption time or shorter text. Adds a new audio clip; existing audio is kept."}} span {"{transcript.segments.len()} clips · Matches caption length"}}
                         div {class:"voiceover-caption-preview",role:"region",aria_label:"Timed caption preview",tabindex:"0",
                             for segment in transcript.segments.iter().take(50) {
                                 div {class:"voiceover-caption-row",key:"{segment.id}",
@@ -480,7 +480,6 @@ pub(super) fn NarrationCreator(
                             if transcript.segments.len()>50 {p {class:"voiceover-note","Showing the first 50 clips. All captions will be used."}}
                         }
                     }
-                    InfoHint {label:"Caption voiceover timing",text:"Starts at normal speed. If needed, speech speeds up only enough to fit—up to 20%. Voice clips match your captions’ start and end. Longer lines need more caption time or shorter text. Adds a new audio clip; existing audio is kept."}
                 } else {
                     label {class:"voiceover-script-label voiceover-writing-area","Your script",
                         textarea {class:"app-text-field",aria_label:"Voiceover text",rows:"5",maxlength:"4000",value:"{text}",disabled:busy()||applying(),placeholder:"What would you like the narrator to say?",oninput:move |event|text.set(event.value())}}

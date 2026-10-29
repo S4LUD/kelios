@@ -71,7 +71,139 @@ use std::{
     sync::atomic::{AtomicBool, AtomicU64},
 };
 
+#[test]
+fn blank_projects_export_imported_images_without_a_recording() {
+    let root=Fixture::new();
+    let image=root.image("first-image.png","160x90");
+    let original=std::fs::read(&image).unwrap();
+    let mut project=ProjectManifest::blank("Image-first project");
+    project.assets.push(ProjectAsset {id:"photo".into(),kind:AssetKind::Image,display_name:Some("Photo".into()),
+        is_element:false,generated:false,relative_path:"first-image.png".into(),duration_ticks:400_000,waveform:None});
+    project.apply_edit(EditOperation::AppendAssetToVideoTrack {asset_id:"photo".into()}).unwrap();
+    let output=root.export(project,vec![("photo".into(),image.clone())],"image-first.mp4");
+    let probe=probe_media(&output).unwrap();
+    assert_eq!((probe.width,probe.height),(Some(160),Some(90)));
+    assert!((probe.duration_s-0.4).abs()<0.1);
+    let pixels=frame(&output,0.1);
+    let center=pixel(&pixels,160,80,45);
+    assert!(center[0]>220&&center[2]<30,"Imported image is missing: {center:?}");
+    assert_eq!(std::fs::read(image).unwrap(),original);
+}
+
+#[test]
+fn blank_projects_export_audio_or_elements_without_any_visual_reference() {
+    let root=Fixture::new();
+    let tone=root.0.join("tone.wav");
+    assert!(ffmpeg_command().args(["-v","error","-y","-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=0.4"])
+        .arg(&tone).status().unwrap().success());
+    let image=root.image("element.png","160x90");
+    for is_element in [false,true] {
+        let mut project=ProjectManifest::blank("No recording");
+        project.output_canvas.background_rgb=0x123456;
+        project.assets.push(ProjectAsset {id:"first".into(),kind:if is_element {AssetKind::Image}else{AssetKind::Audio},
+            display_name:Some("First asset".into()),is_element,generated:false,
+            relative_path:if is_element {"element.png".into()}else{"tone.wav".into()},duration_ticks:400_000,waveform:None});
+        project.apply_edit(EditOperation::AddAssetToTimeline {asset_id:"first".into(),timeline_start_ticks:0,as_element:is_element}).unwrap();
+        assert!(project.canvas_reference_asset().is_none());
+        let source=if is_element {image.clone()}else{tone.clone()};
+        let output=root.0.join(format!("blank-{is_element}.mp4"));
+        export_editor_project(EditorExportRequest {project,assets:vec![("first".into(),source)],destination:output.clone(),quality:EditorExportQuality::Standard},
+            EditorExportControl {cancel:Arc::new(AtomicBool::new(false)),progress_milli:Arc::new(AtomicU64::new(0))}).unwrap();
+        let probe=probe_media(&output).unwrap();
+        assert_eq!((probe.width,probe.height),(Some(1280),Some(720)));
+        assert_eq!(probe.has_audio,!is_element);
+        assert!((probe.duration_s-0.4).abs()<0.1);
+        let pixels=frame(&output,0.1);
+        let center=pixel(&pixels,1280,640,360);
+        if is_element {assert!(center[0]>220&&center[2]<30,"Element must render without a recording: {center:?}");}
+        else {assert!(center.iter().zip([0x12u8,0x34,0x56]).all(|(actual,expected)|actual.abs_diff(expected)<5),
+            "Audio-only project must use the selected canvas color: {center:?}");}
+    }
+}
+
 struct Fixture(PathBuf);
+
+fn imported_image_pair(root:&Fixture,seconds:u64)->(ProjectManifest,Vec<(String,PathBuf)>) {
+    let mut project=ProjectManifest::blank("image transitions");let mut assets=Vec::new();
+    for color in ["red","blue"] {
+        let path=root.0.join(format!("{color}.png"));
+        assert!(ffmpeg_command().args(["-v","error","-f","lavfi","-i",&format!("color={color}:size=96x64"),"-frames:v","1"]).arg(&path).status().unwrap().success());
+        project.assets.push(kelios_project::ProjectAsset {id:color.into(),kind:AssetKind::Image,display_name:None,
+            relative_path:format!("{color}.png"),duration_ticks:seconds*1_000_000,is_element:false,generated:false,waveform:None});
+        project.apply_edit(EditOperation::AppendAssetToVideoTrack {asset_id:color.into()}).unwrap();
+        assets.push((color.into(),path));
+    }
+    (project,assets)
+}
+
+#[test]
+fn imported_images_transition_in_the_exported_frames_without_changing_duration() {
+    let root=Fixture::new();let (mut project,assets)=imported_image_pair(&root,2);
+    let id=project.tracks[0].clips[0].id.clone();
+    project.apply_edit(EditOperation::SetTransition {clip_id:id,transition:Some(kelios_project::ClipTransition {
+        kind:kelios_project::TransitionKind::Fade,duration_ticks:1_000_000,inserted:false,speed_base_duration_ticks:None})}).unwrap();
+    let output=root.export(project,assets,"image-transition.mp4");
+    assert!((probe_media(&output).unwrap().duration_s-4.0).abs()<0.12);
+    for (at,channel) in [(0.5,0),(3.5,2)] {
+        let pixels=frame(&output,at);assert!(pixel(&pixels,96,48,32)[channel]>220);
+    }
+    let pixels=frame(&output,2.0);let mix=pixel(&pixels,96,48,32);
+    assert!(mix[0]>55&&mix[2]>55&&mix[1]<20,"Images must actually blend at the cut: {mix:?}");
+}
+
+#[test]
+fn smooth_blur_transition_diffuses_both_axes_and_restores_sharp_frames() {
+    let root=Fixture::new();let image=root.0.join("blur-stripes.png");
+    let raw=root.0.join("blur-stripes.ppm");let mut pixels=b"P6\n192 128\n255\n".to_vec();
+    for y in 0..128 {for x in 0..192 {
+        let value=if (if y<64 {x/4}else{y/4})%2==0 {0}else{255};pixels.extend_from_slice(&[value,value,value]);
+    }}
+    std::fs::write(&raw,pixels).unwrap();
+    assert!(ffmpeg_command().args(["-v","error","-i"]).arg(raw).args(["-frames:v","1"]).arg(&image).status().unwrap().success());
+    let mut project=ProjectManifest::blank("smooth blur");
+    project.assets.push(kelios_project::ProjectAsset {id:"stripes".into(),kind:AssetKind::Image,display_name:None,
+        relative_path:"blur-stripes.png".into(),duration_ticks:2_000_000,is_element:false,generated:false,waveform:None});
+    for _ in 0..2 {project.apply_edit(EditOperation::AppendAssetToVideoTrack {asset_id:"stripes".into()}).unwrap();}
+    project.apply_edit(EditOperation::SetTransition {clip_id:project.tracks[0].clips[0].id.clone(),transition:Some(kelios_project::ClipTransition {
+        kind:kelios_project::TransitionKind::Blur,duration_ticks:1_000_000,inserted:false,speed_base_duration_ticks:None})}).unwrap();
+    let output=root.export(project,vec![("stripes".into(),image)],"smooth-blur.mp4");
+    let contrast=|pixels:&[u8],top:usize| {
+        let values=(top..top+32).flat_map(|y|(24..168).map(move |x|f64::from(pixel(pixels,192,x,y)[0]))).collect::<Vec<_>>();
+        let mean=values.iter().sum::<f64>()/values.len() as f64;
+        (values.iter().map(|value|(value-mean).powi(2)).sum::<f64>()/values.len() as f64).sqrt()
+    };
+    let before=frame(&output,0.5);let middle=frame(&output,2.0);let after=frame(&output,3.5);
+    for top in [16,80] {
+        assert!(contrast(&before,top)>100.0&&contrast(&after,top)>100.0,"Frames outside the blur must remain sharp");
+        assert!(contrast(&middle,top)<18.0,"Dense blur must diffuse stripes on both axes, not make sparse repeated outlines: {}",contrast(&middle,top));
+    }
+    let entering=frame(&output,1.8);let leaving=frame(&output,2.2);
+    for top in [16,80] {assert!((contrast(&entering,top)-contrast(&leaving,top)).abs()<8.0,"The blur envelope must be symmetric around the cut");}
+    assert!((probe_media(&output).unwrap().duration_s-4.0).abs()<0.12);
+}
+
+#[test]
+fn leading_and_internal_main_track_gaps_export_empty_while_audio_continues() {
+    let root=Fixture::new();let (mut project,mut assets)=imported_image_pair(&root,1);
+    let audio=root.0.join("tone.wav");
+    assert!(ffmpeg_command().args(["-v","error","-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=4"]).arg(&audio).status().unwrap().success());
+    project.assets.push(kelios_project::ProjectAsset {id:"voice".into(),kind:AssetKind::Audio,display_name:None,
+        relative_path:"tone.wav".into(),duration_ticks:4_000_000,is_element:false,generated:false,waveform:None});
+    project.apply_edit(EditOperation::AddAssetToTimeline {asset_id:"voice".into(),timeline_start_ticks:0,as_element:false}).unwrap();
+    let a=project.tracks[0].clips[0].id.clone();let b=project.tracks[0].clips[1].id.clone();
+    project.apply_edit(EditOperation::Move {clip_id:b,delta_ticks:2_000_000}).unwrap();
+    project.apply_edit(EditOperation::Move {clip_id:a,delta_ticks:1_000_000}).unwrap();
+    assets.push(("voice".into(),audio));let output=root.export(project,assets,"gaps-and-audio.mp4");
+    assert!((probe_media(&output).unwrap().duration_s-4.0).abs()<0.12);
+    for at in [0.5,2.5] {
+        let pixels=frame(&output,at);let empty=pixel(&pixels,96,48,32);
+        assert!(empty.iter().all(|value|*value<25),"Gap must remain blank: {at} {empty:?}");
+        assert!(rms(&output,at,0.2)>0.05,"Audio must keep its own timeline during a video gap");
+    }
+    for (at,channel) in [(1.5,0),(3.5,2)] {
+        let pixels=frame(&output,at);assert!(pixel(&pixels,96,48,32)[channel]>220);
+    }
+}
 
 #[test]
 fn extended_main_image_is_held_until_its_new_end_in_export() {

@@ -15,6 +15,7 @@ pub(super) fn ProjectsScreen(
     let loading = use_signal(|| true);
     let initialized = use_signal(|| false);
     let busy = use_signal(|| false);
+    let creating = use_signal(|| false);
     let mut pending_delete = use_signal(|| None::<PendingRecordingDeletion>);
     let mut selecting = use_signal(|| false);
     let mut selected = use_signal(std::collections::BTreeSet::<String>::new);
@@ -37,6 +38,13 @@ pub(super) fn ProjectsScreen(
                 }
                 h1 { "Projects" }
                 div {class:"projects-workspace-actions",
+                    if !selecting() {
+                        button {r#type:"button",class:"project-create",
+                            disabled:recording_active || busy() || transition()!=WorkspaceTransition::Idle,
+                            onclick:move |_|new_project(workspace,error,busy,creating,transition,initial_editor_session),
+                            if creating() {"Creating…"}else{Plus {size:15,stroke_width:2} "New project"}
+                        }
+                    }
                     if !recordings.read().is_empty() || selecting() {
                         button {
                             r#type: "button", class: "project-selection-toggle",
@@ -71,8 +79,8 @@ pub(super) fn ProjectsScreen(
                     if initialized() {
                         div { class: "project-picker-empty",
                             Clapperboard { size: 30, stroke_width: 2 }
-                            h2 { "No recordings yet" }
-                            p { "Record something in Kelios and it will appear here automatically." }
+                            h2 { "No projects yet" }
+                            p { "Create a project or record your screen to get started." }
                         }
                     }
                 } else {
@@ -171,7 +179,9 @@ async fn refresh_projects(
             // Leave the keyed cards and their decoded thumbnails mounted.
             // An unchanged response must not replace the visible library.
             if *recordings.peek() != entries { recordings.set(entries); }
-            error.set(String::new());
+            // Initial listing also runs after an open failure returns here.
+            // Its success must not erase the error explaining that failure.
+            if refreshing { error.set(String::new()); }
         }
         Ok(response) => error.set(
             response
@@ -205,6 +215,23 @@ fn open_project(
         return;
     }
     workspace_switcher::open_project_in_editor(path, workspace, error, transition, initial_editor_session);
+}
+
+fn new_project(
+    workspace:Signal<String>,mut error:Signal<String>,mut busy:Signal<bool>,
+    mut creating:Signal<bool>,transition:Signal<WorkspaceTransition>,
+    initial_editor_session:Signal<Option<EditorSessionInfo>>,
+) {
+    if busy() || transition()!=WorkspaceTransition::Idle {return;}
+    busy.set(true);creating.set(true);error.set(String::new());
+    spawn(async move {
+        let result=editor_commands::create_blank_project().await;
+        busy.set(false);creating.set(false);
+        match result {
+            Ok(path)=>open_project(path,workspace,error,busy,transition,initial_editor_session),
+            Err(message)=>error.set(message),
+        }
+    });
 }
 
 fn delete_project(

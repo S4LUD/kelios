@@ -27,6 +27,7 @@ pub(super) fn PatternControls(
     }));
     let shown = draft().or(settings);
     rsx! { div {class:"canvas-pattern-controls",
+        InfoHeading {label:"Pattern logo",text:"Square logos work best; 512 × 512 recommended. Transparent PNG or WebP reveals the color below."}
         div {class:"canvas-pattern-actions",
             if let Some(source)=source { img {class:"canvas-pattern-image",src:source,alt:"Current repeating logo"} }
             button {r#type:"button",class:"app-primary-action",disabled:busy(),onclick:move |_|open_pattern_import(session,busy,error,can_undo,can_redo),
@@ -37,7 +38,6 @@ pub(super) fn PatternControls(
                     EditOperation::SetCanvasPattern {settings:None},session,busy,error,can_undo,can_redo),"Remove"}
             }
         }
-        InfoHint {label:"Pattern logo",text:"Square logos work best; 512 × 512 recommended. Transparent PNG or WebP reveals the color below."}
         if let Some(settings)=shown {
             for (size,label,value,max) in [(true,"Logo size",settings.size_percent,30.0),(false,"Spacing",settings.spacing_percent,100.0)] {
                 {

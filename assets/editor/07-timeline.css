@@ -1,4 +1,5 @@
 .editor-timeline {
+    --timeline-track-height: 52px;
     --timeline-content-inset: 8px;
     display: flex;
     min-width: 0;
@@ -26,7 +27,7 @@
 
 .timeline-heading .eyebrow { margin-bottom: 5px; font-size: var(--type-metadata); }
 .timeline-toolbar-group { display: flex; min-width: 0; align-items: center; gap: 5px; }
-.timeline-toolbar-start { justify-self: start; }
+.timeline-toolbar-start { justify-self: start; flex-wrap:wrap; max-width:100%; }
 .timeline-selection-count { color:var(--text-soft); font-size:12px; white-space:nowrap; }
 .timeline-toolbar-end { justify-self: end; }
 .timeline-duration { margin-right: 7px; color: var(--text-soft); font-family: var(--mono); font-size: var(--type-metadata); text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -108,13 +109,13 @@ button.timeline-tool-button.timeline-magnet.active { color:#fff; background:#527
     display: grid;
     grid-column: 1 / -1;
     grid-template-columns: 52px minmax(500px, 1fr) 44px;
-    height: 56px;
-    min-height: 56px;
+    height: var(--timeline-track-height);
+    min-height: var(--timeline-track-height);
 }
 
 .timeline-lane.element-drop-valid { background: rgba(82, 121, 232, .10); box-shadow: inset 0 0 0 1px rgba(82, 121, 232, .5); }
 .timeline-lane.element-drop-invalid { background: rgba(220, 95, 105, .08); box-shadow: inset 0 0 0 1px rgba(220, 95, 105, .4); }
-.timeline-element-drop-preview { position: absolute; z-index: 55; top: 5px; height: 44px; display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 0 8px; border: 1px dashed #5279e8; border-radius: 7px; background: rgba(82, 121, 232, .18); color: var(--text); font-size: 12px; white-space: nowrap; pointer-events: none; }
+.timeline-element-drop-preview { position: absolute; z-index: 55; top: 3px; height: calc(var(--timeline-track-height) - 6px); display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 0 8px; border: 1px dashed #5279e8; border-radius: 7px; background: rgba(82, 121, 232, .18); color: var(--text); font-size: 12px; white-space: nowrap; pointer-events: none; }
 .element-drop-invalid .timeline-element-drop-preview { border-color: #dc5f69; background: rgba(220, 95, 105, .12); }
 
 .timeline-track-label {
@@ -125,7 +126,7 @@ button.timeline-tool-button.timeline-magnet.active { color:#fff; background:#527
     width: 52px;
     min-width: 52px;
     max-width: 52px;
-    height: 56px;
+    height: var(--timeline-track-height);
     padding: 0;
     align-items: center;
     justify-content: center;
@@ -153,7 +154,7 @@ button.timeline-recorded-audio-toggle.unavailable { color: var(--text-soft); }
 
 .timeline-lane {
     position: relative;
-    height: 56px;
+    height: var(--timeline-track-height);
     margin-inline: var(--timeline-content-inset);
     overflow: hidden;
     border-bottom: 0;
@@ -170,20 +171,21 @@ button.timeline-recorded-audio-toggle.unavailable { color: var(--text-soft); }
 .timeline-track-row:last-child .timeline-lane,
 .timeline-track-row:last-child .timeline-add-button { border-bottom-color: transparent; }
 
-button.timeline-add-button { position: sticky; z-index: 60; right: 0; display: grid; width: 44px; min-width: 44px; max-width: 44px; height: 56px; min-height: 56px; padding: 0; place-items: center; color: var(--text-soft); background: transparent; border: 0; border-radius: 0; box-shadow: none; }
+button.timeline-add-button { position: sticky; z-index: 60; right: 0; display: grid; width: 44px; min-width: 44px; max-width: 44px; height: var(--timeline-track-height); min-height: var(--timeline-track-height); padding: 0; place-items: center; color: var(--text-soft); background: transparent; border: 0; border-radius: 0; box-shadow: none; }
 button.timeline-add-button:hover { color: var(--text); background: transparent; filter: none; transform: none; }
 button.timeline-add-button:hover .timeline-add-icon { background: rgba(255, 255, 255, 0.12); }
-.timeline-add-spacer { position: sticky; right: 0; width: 44px; min-width: 44px; height: 56px; }
+.timeline-add-spacer { position: sticky; right: 0; width: 44px; min-width: 44px; height: var(--timeline-track-height); }
 
 
 .timeline-clip {
     --clip-selection-start: 0px;
     --clip-selection-end: 0px;
     position: absolute;
-    top: 5px;
-    bottom: 5px;
+    top: 3px;
+    bottom: 3px;
     display: flex;
     min-width: 2px;
+    min-height: 0;
     align-items: center;
     overflow: hidden;
     padding: 0;

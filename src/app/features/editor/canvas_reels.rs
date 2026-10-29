@@ -11,7 +11,9 @@ pub(super) fn ReelsControls(
     if active.project.output_canvas.aspect!=OutputAspect::Portrait {return rsx! {};}
     let selected=active.project.output_canvas.reels;
     rsx! {div {class:"canvas-framing-controls",
-        span {"Portrait layout"}
+        div {class:"context-help-heading",span {"Portrait layout"}
+            InfoHint {label:"Split layout",text:"Camera and video each fill half the frame. Without a visible camera, video fills the entire frame. Sources are center-cropped. Follow Activity, background and custom camera placement are paused; choose Standard to restore them."}
+        }
         div {class:"canvas-reels-options",role:"group",aria_label:"Portrait layout",
             for (layout,label) in [(ReelsLayout::Standard,"Standard"),(ReelsLayout::CameraTop,"Camera top"),(ReelsLayout::CameraBottom,"Camera bottom")] {
                 button {r#type:"button",disabled:busy(),aria_pressed:selected==layout,
@@ -25,9 +27,7 @@ pub(super) fn ReelsControls(
                 }
             }
         }
-        if !selected.is_standard() {
-            InfoHint {label:"Split layout",text:"Camera and video each fill half the frame. Without a visible camera, video fills the entire frame. Sources are center-cropped. Follow Activity, background and custom camera placement are paused; choose Standard to restore them."}
-        }
+
     }}
 }
 

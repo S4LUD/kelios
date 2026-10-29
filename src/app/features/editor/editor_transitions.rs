@@ -136,11 +136,11 @@ pub(super) fn TransitionPreview(project:ProjectManifest,asset_paths:Vec<EditorAs
         let frames=(transition.duration_ticks as f64/timebase*fps).round().max(1.0);
         Some(serde_json::json!({"id":format!("{}:{}",pair[0].id,pair[1].id),"kind":transition.kind,"inserted":transition.inserted,
             "at":if transition.inserted {(pair[0].timeline_start_ticks+pair[0].duration_ticks) as f64/timebase} else {pair[1].timeline_start_ticks as f64/timebase},"before":if transition.inserted {0.0} else {(frames/2.0).floor()/fps},"after":if transition.inserted {frames/fps} else {(frames-(frames/2.0).floor())/fps},
-            "from":{"id":pair[0].id,"src":editor_asset_source(&from.path),"start":pair[0].timeline_start_ticks as f64/timebase,
+            "from":{"id":pair[0].id,"kind":project.assets.iter().find(|asset|asset.id==pair[0].asset_id).map(|asset|asset.kind),"src":editor_asset_source(&from.path),"start":pair[0].timeline_start_ticks as f64/timebase,
                 "duration":pair[0].duration_ticks as f64/timebase,"source_start":pair[0].source_start_ticks as f64/timebase,
                 "source_duration":pair[0].source_duration_ticks() as f64/timebase,"visual":pair[0].visual,
                 "zoom":transition_framing::endpoint_zoom(&project,zoom_plan.as_ref(),&pair[0],false)},
-            "to":{"id":pair[1].id,"src":editor_asset_source(&to.path),"start":pair[1].timeline_start_ticks as f64/timebase,
+            "to":{"id":pair[1].id,"kind":project.assets.iter().find(|asset|asset.id==pair[1].asset_id).map(|asset|asset.kind),"src":editor_asset_source(&to.path),"start":pair[1].timeline_start_ticks as f64/timebase,
                 "duration":pair[1].duration_ticks as f64/timebase,"source_start":pair[1].source_start_ticks as f64/timebase,
                 "source_duration":pair[1].source_duration_ticks() as f64/timebase,"visual":pair[1].visual,
                 "zoom":transition_framing::endpoint_zoom(&project,zoom_plan.as_ref(),&pair[1],true)}}))

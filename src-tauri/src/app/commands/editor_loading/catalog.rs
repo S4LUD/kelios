@@ -57,7 +57,10 @@ pub(super) fn list_editor_recordings_blocking(
                 })
                 .map(|path| path.to_string_lossy().into_owned());
             let mut size_bytes = 0u64;
-            let mut modified_ms = 0u128;
+            // Empty projects have no media timestamps; their saved manifest
+            // must still put a newly created project at the top of the library.
+            let mut modified_ms = project_root.join("project.json").metadata()
+                .map(|metadata|metadata_modified_ms(&metadata)).unwrap_or_default();
             for asset in &project.assets {
                 if let Ok(metadata) = project_root.join(&asset.relative_path).metadata() {
                     size_bytes = size_bytes.saturating_add(metadata.len());

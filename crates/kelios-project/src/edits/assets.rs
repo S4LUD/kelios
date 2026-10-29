@@ -134,16 +134,18 @@ impl ProjectManifest {
                 };
                 let available_ticks = self.duration_ticks.saturating_sub(timeline_start_ticks);
                 let imported_audio = asset.kind == AssetKind::Audio && !as_element;
+                let starts_empty = self.duration_ticks == 0 && timeline_start_ticks == 0
+                    && !self.has_timeline_content();
                 if (imported_audio && asset.duration_ticks == 0)
                     || timeline_start_ticks > self.duration_ticks
-                    || (available_ticks == 0 && !imported_audio)
+                    || (available_ticks == 0 && !imported_audio && !starts_empty)
                 {
                     return Err(ProjectEditError::EditOutsideBounds);
                 }
                 let speed_milli=self.whole_track_speed_milli();
                 let source_duration=if as_element {asset.duration_ticks.min(3*u64::from(self.timebase.ticks_per_second)).max(1)}else{asset.duration_ticks};
                 let adjusted_duration=self.duration_at_track_speed(source_duration)?;
-                let duration_ticks = if imported_audio {
+                let duration_ticks = if imported_audio || starts_empty {
                     adjusted_duration
                 } else if as_element {
                     adjusted_duration.min(available_ticks).max(1)

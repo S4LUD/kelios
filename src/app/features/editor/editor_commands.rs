@@ -20,7 +20,7 @@ pub(super) use history::{
     submit_editor_history_restore,
 };
 pub(super) use media_imports::{
-    delete_editor_recording_path, load_editor_recording, submit_editor_asset_import,
+    create_blank_project, delete_editor_recording_path, load_editor_recording, submit_editor_asset_import,
     submit_editor_element_create, submit_editor_transcript_import,
 };
 #[allow(unused_imports)]

@@ -59,13 +59,12 @@ pub(in super::super) fn OfflinePackControl(
                     else if active {
                         if show_progress {
                             div {class:"voiceover-progress",role:"status",aria_live:"polite",
-                                p {"{job.title()}"}
+                                div {class:"context-help-heading",p {"{job.title()}"} InfoHint {label:"Background download",text:"You can close this dialog and keep editing. Installation continues in the background."}}
                                 if job.total>0 && matches!(job.state.as_str(),"downloading"|"copying") {progress {max:job.total,value:job.completed.min(job.total),aria_label:"Offline pack progress"}}
                                 else {progress {aria_label:"Offline pack progress"}}
                                 p {"{job.elapsed_seconds / 60}:{job.elapsed_seconds % 60:02} elapsed"}
                                 if job.state=="downloading" {p {"File {job.file_index} / {job.file_count} · {job.amount()} · {size(job.bytes_per_second)}/s"}}
                             }
-                            InfoHint {label:"Background download",text:"You can close this dialog and keep editing. Installation continues in the background."}
                             button {r#type:"button",class:"secondary compact",onclick:move |_|{let id=cancel_id.clone();spawn(async move{if let Err(e)=caption_call::<bool>("cancel_editor_offline_pack_download",serde_json::json!({"packId":id})).await {if let Ok(mut value)=error.try_write(){*value=e;}}});},"Cancel installation"}
                         }
                     }else {

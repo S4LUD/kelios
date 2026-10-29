@@ -282,9 +282,10 @@ pub(super) fn CaptionStyleControls(session:Signal<Option<EditorSessionInfo>>,bus
             }
         }
         div {class:"caption-word-controls",
-            label {class:"caption-word-toggle",input {r#type:"checkbox",checked:settings.enabled,disabled,
+            div {class:"context-help-heading",label {class:"caption-word-toggle",input {r#type:"checkbox",checked:settings.enabled,disabled,
                 onchange:move |event|submit_editor_edit(EditOperation::SetCaptionHighlight{enabled:event.checked(),color_rgb:settings.color_rgb},session,busy,error,can_undo,can_redo)}
                 "Word highlight"
+            }
                 InfoHint {label:"Word highlight",text:"Highlights the current spoken word using synced audio timing. Silence leaves all words unhighlighted. Sync currently supports English only. Text corrections or replaced audio require syncing again."}
             }
             if settings.enabled {

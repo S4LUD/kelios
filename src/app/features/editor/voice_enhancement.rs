@@ -106,8 +106,8 @@ pub(super) fn VoiceEnhancement(
         .unwrap_or_default();
     let has_voice_tracks = !voice_tracks.is_empty();
     rsx! {section {class:"creator-voice-panel",
-        h3 {span {"Enhance voice"}}
-        InfoHint {label:"Enhance voice",text:"Reduces background noise and makes speech clearer. Preview the result before applying. Your original stays unchanged."}
+        div {class:"context-help-heading",h3 {"Enhance voice"}
+        InfoHint {label:"Enhance voice",text:"Reduces background noise and makes speech clearer. Preview the result before applying. Your original stays unchanged."}}
         label {"Audio to enhance",SettingsSelect {disabled:busy()||applying()||!has_voice_tracks,aria_label:"Voice track",selected:track,on_change:move |_|cancel.call(()),
             options:voice_tracks,unavailable_label:if has_voice_tracks {"Choose spoken audio"}else{"No voice tracks available"}
         }}

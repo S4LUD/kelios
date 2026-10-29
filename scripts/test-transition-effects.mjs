@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const source=readFileSync(new URL('../assets/transition-effects.js',import.meta.url),'utf8');
 assert.doesNotMatch(source,/size\.x\*0\.04/,'Blur must not smear horizontally');
-assert.match(source,/radius\*vec2\(x-2,y-2\)/,'Both axes must use a centered symmetric kernel');
-assert.match(source,/16\.0\*q\*q\*p\*p/,'Blur strength must ease in and out');
+assert.match(source,/context.filter=`blur\(\$\{sigma\}px\)`/,'Blur must use a dense Gaussian rather than a sparse tap grid');
+assert.doesNotMatch(source,/blurPixel\(/,'Sparse diffusion must not remain in the renderer');
+assert.match(source,/16\*q\*q\*p\*p/,'Blur strength must ease in and out');
 assert.match(source,/smoothstep\(0\.0,1\.0,q\)/,'The dissolve must have smooth endpoints');
 assert.match(source,/gl\.TEXTURE_MAG_FILTER,gl\.LINEAR/,'Fractional blur offsets must interpolate rather than jump pixels');
 const envelope=q=>16*q*q*(1-q)*(1-q),ease=q=>q*q*(3-2*q);
@@ -22,21 +23,25 @@ const gl=new Proxy({COMPILE_STATUS:1,LINK_STATUS:2,TEXTURE0:10,
   deleteTexture:value=>deleted.push(['texture',value]),deleteProgram:value=>deleted.push(['program',value]),deleteShader:value=>deleted.push(['shader',value]),
 },{get:(object,key)=>key in object?object[key]:(...args)=>calls.push([key,...args])});
 const surface={width:0,height:0,getContext:name=>{assert.equal(name,'webgl2');return gl;}};
-const create=new Function('document',`${source};return createTransitionRenderer;`)({createElement:()=>surface});
-const renderer=create();assert.equal(renderer.keys.length,17);assert.equal(new Set(renderer.keys).size,17);
+let created=0;const blurContext={filter:'none',drawImage(){}};
+const create=new Function('document',`${source};return createTransitionRenderer;`)({createElement:()=>created++===0?surface:{width:0,height:0,getContext:name=>{assert.equal(name,'2d');return blurContext;}}});
+const renderer=create();assert.equal(renderer.keys.length,16);assert.equal(new Set(renderer.keys).size,16);
+assert(!renderer.keys.includes('gauss'),'Gauss must not be offered in the picker');
 assert(!renderer.keys.includes('erase'),'Retired Erase must not be offered or rendered');
 assert.throws(()=>renderer.render({}, {},'erase',.5,192,116),/Unknown/);
 for(const [index,key]of renderer.keys.entries()){
-  assert.equal(renderer.render({}, {},key,.35,192,116),surface);
-  assert(calls.some(call=>call[0]==='kind'&&call[1]===index));
+  const rendered=renderer.render({}, {},key,.35,192,116);
+  if(key==='blur')assert.notEqual(rendered,surface);
+  else {assert.equal(rendered,surface);assert(calls.some(call=>call[0]==='kind'&&call[1]===index));}
 }
+assert.doesNotThrow(()=>renderer.render({}, {},'gauss',.5,192,116),'Legacy Gauss input must resolve to the improved Blur renderer');
 assert.throws(()=>renderer.render({}, {},'unknown',.5,192,116),/Unknown/);
 renderer.dispose();renderer.dispose();assert.equal(deleted.filter(call=>call[0]==='texture').length,2);assert.equal(deleted.filter(call=>call[0]==='shader').length,2);assert.equal(deleted.filter(call=>call[0]==='program').length,1);
 assert.throws(()=>renderer.render({}, {},'fade',.5,192,116),/unavailable/);
 assert.throws(()=>new Function('document',`${source};return createTransitionRenderer();`)({createElement:()=>({getContext:()=>null})}),/WebGL 2/);
 const catalog=readProjectSchemaSources();
 for(const key of renderer.keys)assert.match(catalog,new RegExp(`=>\\s*"${key}"`));
-console.log('PASS: all 17 compositor keys, bounded shared GPU resources, explicit failure, and idempotent cleanup. Mocked GL does not establish shader pixels.');
+console.log('PASS: 16 compositor keys, legacy Gauss compatibility, dense Blur routing, bounded GPU resources and cleanup. Mocked GL does not establish shader pixels.');
 
 // Exercise the actual gallery script, including category refresh and teardown.
 const gallerySource=readFileSync(new URL('../assets/transition-gallery.js',import.meta.url),'utf8');
@@ -49,7 +54,7 @@ const document={hidden:false,querySelector:()=>gallery,createElement:()=>({getCo
 const task=new AsyncFunction('document','createTransitionRenderer','requestAnimationFrame','cancelAnimationFrame','MutationObserver','matchMedia','performance','dioxus',gallerySource)(
   document,()=>{contexts++;return {render:()=>{draws++;return {};},dispose:()=>released++};},callback=>{frames.set(1,callback);return 1;},id=>frames.delete(id),
   class{constructor(callback){observer=callback;}observe(_,options){observed=true;observerOptions=options;}disconnect(){observed=false;}},()=>({matches:reduced}),{now:()=>0},{recv:()=>new Promise(resolve=>receive=resolve)});
-assert.equal(contexts,1,'All 17 samples must share a context');assert(observed);assert.equal(frames.size,0,'Idle cards must not run animation loops');
+assert.equal(contexts,1,'All samples must share a context');assert(observed);assert.equal(frames.size,0,'Idle cards must not run animation loops');
 listeners.get('pointerover')({target:cards[1]});assert.equal(frames.size,1);frames.get(1)(750);
 documentListeners.get('visibilitychange')();assert.equal(frames.size,0,'Hidden documents stop samples');
 reduced=true;listeners.get('focusin')({target:cards[2]});assert.equal(frames.size,0,'Reduced motion disables animated samples');
@@ -66,7 +71,7 @@ const timelineTask=new AsyncFunction('document','createTransitionRenderer','requ
   {...document,querySelector:selector=>{timelineRoot=selector;return gallery;}},
   ()=>({render:()=>{timelineDraws++;return {};},dispose:()=>timelineReleased++}),()=>1,()=>{},
   class{observe(){}disconnect(){}},()=>({matches:true}),{now:()=>0},{recv:()=>new Promise(resolve=>stopTimeline=resolve)});
-assert.equal(timelineRoot,'#editor-timeline');assert.equal(timelineDraws,17);
+assert.equal(timelineRoot,'#editor-timeline');assert.equal(timelineDraws,16);
 stopTimeline({stop:true});await timelineTask;assert.equal(timelineReleased,1);assert.equal(listeners.size,0);
 const tracks=readFileSync(new URL('../src/app/features/editor/editor_timeline_tracks.rs',import.meta.url),'utf8');
 assert.match(tracks,/if let Some\(effect\)=effect\s*\{\s*canvas\s*\{[^}]*"data-transition-kind":effect\.kind\.key\(\)/);

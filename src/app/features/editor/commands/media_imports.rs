@@ -1,5 +1,18 @@
 use super::*;
 
+#[derive(Deserialize)]
+struct CreatedProjectResponse {ok:bool,data:Option<String>,error:Option<String>}
+
+pub(crate) async fn create_blank_project() -> Result<String,String> {
+    let _transaction=wait_for_editor_edits().await;
+    match serde_wasm_bindgen::from_value::<CreatedProjectResponse>(
+        invoke("create_editor_project",JsValue::UNDEFINED).await) {
+        Ok(CreatedProjectResponse {ok:true,data:Some(path),..})=>Ok(path),
+        Ok(response)=>Err(response.error.unwrap_or_else(||"Could not create the project.".into())),
+        Err(_)=>Err("The project could not be confirmed. Refresh Projects before trying again.".into()),
+    }
+}
+
 pub(crate) async fn load_editor_recording(path: String) -> Result<EditorSessionInfo, String> {
     let _transaction = wait_for_editor_edits().await;
     let args = serde_wasm_bindgen::to_value(&PathArgs { path })

@@ -6,6 +6,12 @@ impl ProjectManifest {
         &mut self,
         operation: EditOperation,
     ) -> Result<(), ProjectEditError> {
+        self.apply_clip_timing_edit_with_ripple(operation, true)
+    }
+
+    pub(crate) fn apply_clip_timing_edit_with_ripple(
+        &mut self, operation: EditOperation, ripple: bool,
+    ) -> Result<(), ProjectEditError> {
         match operation {
             EditOperation::TrimStart {
                 clip_id,
@@ -47,10 +53,12 @@ impl ProjectManifest {
                 clip_id,
                 delta_ticks,
             } => {
-                let (track_index,_) = self.clip_position(&clip_id)?;
+                let (track_index, _) = self.clip_position(&clip_id)?;
                 let static_image=self.clip_asset_kind(&clip_id)? == AssetKind::Image;
-                let ripple_image = self.tracks[track_index].kind == TrackKind::Screen && static_image;
+                let ripple_image = ripple && self.tracks[track_index].kind == TrackKind::Screen
+                    && (static_image || self.clips_are_linked(&[clip_id.clone()]));
                 let clip = self.clip_mut(&clip_id)?;
+                let old_end = clip.timeline_start_ticks.saturating_add(clip.duration_ticks);
                 if delta_ticks < 0 && clip.speed_milli != 1_000 && !static_image {
                     return Err(ProjectEditError::SpeedNotSupported);
                 }
@@ -72,7 +80,15 @@ impl ProjectManifest {
                     clip.source_duration_ticks().saturating_add(source_removed)
                 });
                 clip.duration_ticks = subtract_signed(clip.duration_ticks, delta_ticks)?;
-                if ripple_image { pack_track_clips(&mut self.tracks[track_index].clips)?; }
+                if ripple_image {
+                    // Preserve existing gaps while moving later footage by the
+                    // actual resize delta. Linked companions follow below.
+                    for later in &mut self.tracks[track_index].clips {
+                        if later.id != clip_id && later.timeline_start_ticks >= old_end {
+                            later.timeline_start_ticks = subtract_signed(later.timeline_start_ticks, delta_ticks)?;
+                        }
+                    }
+                }
             }
             EditOperation::Move {
                 clip_id,
@@ -82,26 +98,23 @@ impl ProjectManifest {
                 let original_start =
                     self.tracks[track_index].clips[clip_index].timeline_start_ticks;
                 let target_start = add_signed(original_start, delta_ticks)?;
-                let ripple = self.tracks[track_index].kind == TrackKind::Screen;
-                if ripple {
+                let target_end = target_start.checked_add(self.tracks[track_index].clips[clip_index].duration_ticks)
+                    .ok_or(ProjectEditError::ArithmeticOverflow)?;
+                let reorder = self.tracks[track_index].kind == TrackKind::Screen
+                    && self.tracks[track_index].clips.iter().any(|other|other.id != clip_id
+                        && target_start < other.timeline_start_ticks.saturating_add(other.duration_ticks)
+                        && other.timeline_start_ticks < target_end);
+                if reorder {
                     let moved = self.tracks[track_index].clips.remove(clip_index);
-                    self.tracks[track_index]
-                        .clips
-                        .sort_by_key(|clip| clip.timeline_start_ticks);
-                    let insert_at = self.tracks[track_index]
-                        .clips
-                        .iter()
-                        .position(|clip| {
-                            target_start
-                                < clip
-                                    .timeline_start_ticks
-                                    .saturating_add(clip.duration_ticks / 2)
-                        })
+                    self.tracks[track_index].clips.sort_by_key(|clip|clip.timeline_start_ticks);
+                    let index = self.tracks[track_index].clips.iter().position(|clip|
+                        target_start < clip.timeline_start_ticks.saturating_add(clip.duration_ticks / 2))
                         .unwrap_or(self.tracks[track_index].clips.len());
-                    self.tracks[track_index].clips.insert(insert_at, moved);
+                    self.tracks[track_index].clips.insert(index, moved);
                     pack_track_clips(&mut self.tracks[track_index].clips)?;
                 } else {
                     self.tracks[track_index].clips[clip_index].timeline_start_ticks = target_start;
+                    self.tracks[track_index].clips.sort_by_key(|clip| clip.timeline_start_ticks);
                 }
             }
             EditOperation::DuplicateVideo { clip_id } => {

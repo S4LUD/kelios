@@ -44,7 +44,7 @@ pub(super) fn CanvasFramingControls(
     let shown=draft().unwrap_or(settings);
     let following=session.read().as_ref().is_some_and(|active|active.project.canvas_follow_active());
     rsx! {div {class:"canvas-framing-controls",
-        span {"Video framing"}
+        InfoHeading {label:"Video framing",text:if shown.fit==CanvasFit::Fill {"Fills the canvas without stretching. Position the part of the video you want to keep visible."}else{"Shows the entire video. Empty space uses your chosen background."}}
         div {class:"canvas-framing-modes",role:"group",aria_label:"Video framing",
             for (fit,label) in [(CanvasFit::Fit,"Fit"),(CanvasFit::Fill,"Fill")] {
                 button {r#type:"button",disabled:busy(),class:if shown.fit==fit {"selected"}else{""},aria_pressed:shown.fit==fit,
@@ -57,7 +57,7 @@ pub(super) fn CanvasFramingControls(
             }
         }
         if shown.fit==CanvasFit::Fill {
-            if following {p {class:"editor-panel-hint","Turn off Follow Activity to adjust position."}}else{InfoHint {label:"Fill canvas",text:"Fills the canvas without stretching. Position the part of the video you want to keep visible."}}
+            if following {p {class:"editor-panel-hint","Turn off Follow Activity to adjust position."}}
             for (horizontal,label,value) in [(true,"Horizontal position",shown.x_percent),(false,"Vertical position",shown.y_percent)] {
                 label {class:"editor-canvas-setting",span {"{label}: {value}%"}
                     SettingsSlider {class:"canvas-framing-slider",aria_label:label,value:f64::from(value),min:0.0,max:100.0,step:1.0,disabled:busy()||following,
@@ -82,8 +82,6 @@ pub(super) fn CanvasFramingControls(
                     submit_editor_edit(EditOperation::SetCanvasFraming {settings:next},session,busy,error,can_undo,can_redo);
                 },"Center video"
             }
-        } else {
-            InfoHint {label:"Fit canvas",text:"Shows the entire video. Empty space uses your chosen background."}
         }
     }}
 }

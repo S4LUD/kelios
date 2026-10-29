@@ -112,7 +112,7 @@ pub(super) fn CreatorTools(
                         },if applying(){"Applying…"}else{"Remove reviewed ranges"}}
                     }
                 } else {
-                    InfoHint {label:"Style presets",text:"Reuse canvas, caption, cursor and camera styling across projects. Presets save settings, not media."}
+                    InfoHeading {label:"Style presets",text:"Reuse canvas, caption, cursor and camera styling across projects. Presets save settings, not media."}
                     label {"Preset name",input {value:"{name}",maxlength:"80",placeholder:"My channel",oninput:move|e|name.set(e.value())}}
                     label {"Preferred export quality",SettingsSelect {aria_label:"Preferred export quality",selected:quality,disabled:saving(),options:vec![("standard".into(),"Standard".into()),("high".into(),"High".into()),("original".into(),"Source".into())]}}
                     button {class:"app-primary-action",disabled:saving()||name().trim().is_empty(),onclick:move |_|{let Some(revision)=session.read().as_ref().and_then(|s|s.edit_revision.clone())else{return;};saving.set(true);error.set(String::new());
@@ -125,10 +125,12 @@ pub(super) fn CreatorTools(
                         div {class:"creator-preset-preview",h3 {"{preset.preset.name}"}
                             div {class:"creator-color-swatch",style:format!("background:#{:06x}",preset.preset.canvas.background_rgb)}
                             p {"{preset.preset.canvas.aspect:?} · {preset.preset.caption_style:?} captions · {preset.preset.cursor_size_percent}% cursor · {preset.preset.camera_mask:?} camera"}
-                            InfoHint {label:"Apply style preset",text:"Changes styling only. Media, cuts, captions and history are preserved; Undo is available."}
+                            div {class:"context-help-action",
                             button {disabled:applying(),onclick:move |_|{let Some(revision)=session.read().as_ref().and_then(|s|s.edit_revision.clone())else{return;};let id=preset.id.clone();applying.set(true);error.set(String::new());
                                 spawn(async move{match caption_call::<EditorEditResult>("apply_brand_preset",serde_json::json!({"id":id,"expectedRevision":revision})).await{Ok(result)=>{publish.call(result);preview.set(None);notice.set("Preset applied.".into());},Err(e)=>error.set(e)}applying.set(false);});
                             },if applying(){"Applying…"}else{"Apply preset"}}
+                            InfoHint {label:"Apply style preset",text:"Changes styling only. Media, cuts, captions and history are preserved; Undo is available."}
+                            }
                         }
                     }
                     if let Some(preset)=deleting() {

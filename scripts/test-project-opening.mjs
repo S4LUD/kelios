@@ -38,7 +38,7 @@ assert.match(projectCss,/\.projects-selection-reveal\[data-open="true"\]\s*\{[^}
 assert(!projectCss.includes('.projects-workspace-header.has-selection .projects-workspace-actions'),
   'Selection must not reparent/reorder actions inside a wrapping title row');
 assert(!projects.includes('Loading projects'), 'Projects loading feedback belongs only in the refresh icon');
-assert.match(projects,/if recordings.read\(\).is_empty\(\)\s*\{[\s\S]*if initialized\(\)\s*\{[\s\S]*No recordings yet/,
+assert.match(projects,/if recordings.read\(\).is_empty\(\)\s*\{[\s\S]*if initialized\(\)\s*\{[\s\S]*No projects yet/,
   'The empty-library message must wait for the first response');
 assert.match(projects,/class: "projects-refresh", "data-refreshing": loading\(\).to_string\(\)/);
 assert.match(projects,/class: "project-picker-content", aria_busy: loading\(\)/);

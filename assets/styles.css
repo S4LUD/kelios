@@ -50,8 +50,10 @@
 .context-help-tooltip::backdrop {background:transparent;}
 .setting-copy:has(> .context-help) {display:flex;flex-direction:row;flex-wrap:nowrap;align-items:center;gap:6px;}
 .context-help-action {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px;}
-.context-help-heading,.panel-heading:has(> .context-help) {display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:4px 8px;}
-.context-help-heading > .context-help,.panel-heading > .context-help {margin-left:auto;}
+.context-help-heading,.panel-heading:has(> .context-help) {display:flex;flex-direction:row;flex-wrap:nowrap;align-items:center;gap:6px;min-width:0;}
+.context-help-heading > .context-help,.panel-heading > .context-help {margin:0;}
+.context-help-label {min-width:0;color:var(--text-soft);font-size:12px;font-weight:600;line-height:1.4;}
+.context-help-heading > :is(h1,h2,h3,strong,p) {margin:0;min-width:0;}
 html { background: var(--bg); }
 
 /* Keep keyboard navigation without focus rings or glow, including tabindex targets. */

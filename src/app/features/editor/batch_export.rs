@@ -106,7 +106,7 @@ pub(super) fn BatchExport(paths: Vec<String>, disabled: bool) -> Element {
                         div {class:"creator-social-previews",aria_label:"Output aspect previews",
                             for preview in previews(){figure {img {src:"{preview.image}",alt:"{preview.format} output preview"}figcaption {"{preview.format}"}}}
                         }
-                        InfoHint {label:"Social export framing",text:"Crops around the first Smart Zoom focus, or center if none exists. This is not subject detection. Camera placement and captions stay within the canvas. Review each output; saved projects remain unchanged."}
+                        InfoHeading {label:"Social export framing",text:"Crops around the first Smart Zoom focus, or center if none exists. This is not subject detection. Camera placement and captions stay within the canvas. Review each output; saved projects remain unchanged."}
                         label {class:"creator-consent",input {r#type:"checkbox",checked:approve(),disabled:previews().is_empty(),onchange:move|e|approve.set(e.checked())},"I reviewed the sample framing and approve these layouts for the selected projects."}
                     }
                 }

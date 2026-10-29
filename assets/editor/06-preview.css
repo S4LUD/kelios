@@ -41,7 +41,7 @@
 .editor-reels-camera > video { display:block; width:100%; height:100%; object-fit:cover; }
 .editor-preview-canvas > .editor-preview-empty-prompt { z-index:2; }
 .editor-preview-content { position: relative; display: grid; width: 100%; height: 100%; place-items: center; overflow: hidden; background: #000; }
-.editor-preview-content { z-index:1; }
+.editor-preview-content { z-index:1; container-type:inline-size; }
 .editor-preview-ambient { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; visibility:hidden; opacity:0; }
 .canvas-background-controls { display:flex; flex-direction:column; gap:14px; }
 .canvas-framing-controls { display:flex; flex-direction:column; gap:12px; }
@@ -114,8 +114,10 @@ button.editor-preview-fullscreen-toggle:hover { color: var(--text); background: 
 .editor-preview-overlay-shell { position: absolute; z-index: 3; display: block; transform-origin: center; pointer-events: none; touch-action: none; }
 .editor-preview-overlay-shell.recorded-camera { z-index:4; overflow:hidden; }
 .editor-preview-overlay-shell.editor-preview-blur-region { z-index:7; background:#76849e; }
-@supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))) {
-    .editor-preview-overlay-shell.editor-preview-blur-region { background:transparent; backdrop-filter:blur(var(--region-blur-sigma)); -webkit-backdrop-filter:blur(var(--region-blur-sigma)); }
+/* Do not put the prefixed alias after the standard declaration: the asset
+   processor coalesces them to the last prefix, which WebView2 does not support. */
+@supports (container-type:inline-size) and (width:1cqw) and (backdrop-filter:blur(1px)) {
+    .editor-preview-overlay-shell.editor-preview-blur-region { background:transparent; backdrop-filter:blur(var(--region-blur-sigma)); }
 }
 .editor-preview-audio-tail { position:absolute; z-index:2; inset:0; background:#000; pointer-events:none; }
 .editor-preview-overlay-shell.element { cursor: move; pointer-events: none; }

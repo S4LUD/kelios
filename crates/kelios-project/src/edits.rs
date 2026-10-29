@@ -61,6 +61,8 @@ impl ProjectManifest {
     /// Applies one non-destructive edit transactionally. The manifest is only
     /// replaced after the complete result passes project validation.
     pub fn apply_edit(&mut self, operation: EditOperation) -> Result<(), ProjectEditError> {
+        if let Some(edits)=self.linked_caption_edits(&operation)? {return self.apply_edits(&edits);}
+        let operation = self.linked_timing_edit(operation);
         let split_audio=if let EditOperation::Split{clip_id,..}=&operation {Some(clip_id.clone())}else{None};
         let copied_filter = match &operation {
             EditOperation::Split { clip_id, .. } | EditOperation::DuplicateVideo { clip_id } => {
@@ -126,10 +128,12 @@ impl ProjectManifest {
             let track_id = edited.tracks[track].id.clone();
             edited.validate_audio_track_move(&id, &track_id, start)?;
         }
+        edited.sync_displaced_clip_links(self)?;
         if sync_recording_sidecars {
             edited.sync_recording_sidecars();
         }
         edited.normalize_clip_effects();
+        edited.prune_clip_links();
         // Independent element/audio lanes are allocated on demand. Retire
         // empty lanes, but keep capture tracks and all original source assets.
         edited.tracks.retain(|track| {
@@ -171,6 +175,9 @@ impl ProjectManifest {
         operation: EditOperation,
     ) -> Result<(), ProjectEditError> {
         match operation {
+            EditOperation::LinkClips { ids } => self.edit_clip_links(ids, true)?,
+            EditOperation::UnlinkClips { ids } => self.edit_clip_links(ids, false)?,
+            EditOperation::DeleteSelection { ids } => self.delete_selection(&ids)?,
             operation @ (EditOperation::SetTrackSpeed { .. }
             | EditOperation::SetClipSpeed { .. }) => self.apply_speed_edit(operation)?,
             operation @ (EditOperation::TrimStart { .. }

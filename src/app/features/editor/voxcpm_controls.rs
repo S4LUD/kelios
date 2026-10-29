@@ -139,13 +139,12 @@ pub(super) fn VoxControls(mut state:VoxState,disabled:bool,mut error:Signal<Stri
             }
             if installation.active() {
                 div {class:"voiceover-progress voice-pack-progress",role:"status",aria_live:"polite",
-                    p {"{installation.title()}"}
+                    div {class:"context-help-heading",p {"{installation.title()}"} InfoHint {label:"Background installation",text:"You can close this dialog and keep editing. Installation continues in the background; reopen Create voiceover to check progress."}}
                     if installation.total>0 && matches!(installation.state.as_str(),"downloading"|"copying") {
                         progress {value:installation.completed.min(installation.total),max:installation.total,aria_label:"VoxCPM2 installation progress"}
                         p {"{installation.percent()}% · {installation.elapsed()} elapsed"}
                     } else {progress {aria_label:"Preparing VoxCPM2 installation"}p {"{installation.elapsed()} elapsed"}}
                     if installation.state=="downloading" {p {"File {installation.file_index} / {installation.file_count} · {super::offline_pack_controls::size(installation.bytes_per_second)}/s"}}
-                    InfoHint {label:"Background installation",text:"You can close this dialog and keep editing. Installation continues in the background; reopen Create voiceover to check progress."}
                     div {class:"voice-pack-actions",
                         button {r#type:"button",class:"secondary compact",onclick:move |_|state.open.set(false),"Continue editing"}
                         button {r#type:"button",class:"secondary compact",onclick:move |_|{spawn(async move{if let Err(e)=caption_call::<bool>("cancel_editor_voxcpm_install",serde_json::json!({})).await {if let Ok(mut value)=error.try_write(){*value=e;}}});},"Cancel installation"}

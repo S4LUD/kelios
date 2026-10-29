@@ -60,7 +60,9 @@ pub(super) fn TimelineView(
     let scrubbing = use_signal(|| false);
     let scrub=use_timeline_scrub(session,playing,playhead_seconds,scrubbing);
     let dragging_clip = use_signal(|| None::<TimelineClipDrag>);
-    let magnetic_snapping = use_signal(|| true);
+    use_context_provider(||timeline_selection::RipplePreview(dragging_clip));
+    let mut selection = use_context::<timeline_selection::TimelineSelection>();
+    let magnetic_snapping = selection.snapping;
     let mut timeline_minimized = use_signal(|| false);
     let mut window_maximized = use_signal(|| {
         #[cfg(target_arch = "wasm32")]
@@ -95,18 +97,6 @@ pub(super) fn TimelineView(
             let _ = watcher.send(true);
         }
     });
-    let mut selection = timeline_selection::use_selection(
-        selected_clip_signal,
-        session,
-        busy,
-        error,
-        can_undo,
-        can_redo,
-        playing,
-        magnetic_snapping,
-        playhead_seconds,
-        on_select,
-    );
     let mut narration_feedback = use_context::<narration_creator::NarrationFeedback>();
     use_effect(move || {
         let Some((owner, ids)) = (narration_feedback.reveal)() else {
@@ -272,7 +262,7 @@ pub(super) fn TimelineView(
             .flat_map(|t| &t.segments)
             .any(|s| format!("caption-segment:{}", s.id) == selected_clip);
     let delete_clip_id = selected_clip.clone();
-    let can_delete_selected = can_delete_selected && selection_count <= 1;
+    let can_delete_selected = can_delete_selected || selection_count > 1;
     let drag_snapshot = dragging_clip.read().clone().filter(|drag| drag.active);
     let trim_readout = timeline_selection::trim_readout().or_else(|| {
         drag_snapshot.as_ref().and_then(|drag| match drag.kind {

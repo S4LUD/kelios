@@ -93,9 +93,9 @@ pub(super) fn EditorExportControl(project_path: String,has_content:bool,mut laun
                 aria_labelledby: "editor-export-quality-title",
                 div { class: "editor-export-modal-backdrop", aria_hidden: "true" }
                 section { class: "editor-export-modal editor-export-quality-modal",
-                    div { class: "editor-export-quality-heading",
+                    div { class: "editor-export-quality-heading context-help-heading",
                         h2 { id: "editor-export-quality-title", "Export video" }
-                                        InfoHint {label:"Video export",text:"Saves your edits as a new H.264 video. Original recordings stay unchanged. Canvas padding can change the final dimensions."}
+                        InfoHint {label:"Video export",text:"Saves your edits as a new H.264 video. Original recordings stay unchanged. Canvas padding can change the final dimensions."}
                     }
                     div { class: "editor-export-quality-options", role: "group", aria_label: "Export quality",
                         button {

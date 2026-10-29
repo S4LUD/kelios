@@ -74,7 +74,7 @@ pub(crate) fn ElementControls(
     let clip_duration = clip.duration_ticks;
     if let Some(blur)=visual.region_blur {
         return rsx! {section {class:"editor-element-controls",
-            InfoHint {label:"Blur region controls",text:"Drag to move; use the corner handle or Width/Height to resize. Adjust its element-track edges for timing. This region stays fixed in the frame; it does not track moving subjects. Always review the exported video before sharing."}
+            InfoHeading {label:"Blur region controls",text:"Drag to move; use the corner handle or Width/Height to resize. Adjust its element-track edges for timing. This region stays fixed in the frame; it does not track moving subjects. Always review the exported video before sharing."}
             for (label,property,value,min,max,format) in [
                 ("Horizontal","x",f64::from(visual.position_x_milli),-500.0,500.0,SliderValueFormat::PercentMilli),
                 ("Vertical","y",f64::from(visual.position_y_milli),-500.0,500.0,SliderValueFormat::PercentMilli),
@@ -153,10 +153,10 @@ pub(crate) fn ElementControls(
                     }}
                 }
                 if element_kind != "text" {
-                    label { "Text size (%)",
+                    div {class:"context-help-heading",span {"Text size (%)"} InfoHint {label:"Element text",text:"Changes text only; the shape size stays unchanged."}}
+                    label {aria_label:"Text size (%)",
                         input {r#type:"number",min:"1",step:"5",aria_label:"Shape text size percent",value:"{text_size}",oninput:move |event|text_size.set(event.value())}
                     }
-                    InfoHint {label:"Element text",text:"Changes text only; the shape size stays unchanged."}
                 }
                 button {
                     class:"app-primary-action",

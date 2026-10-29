@@ -15,7 +15,9 @@ mod tests {
 
     #[test]
     fn every_transition_round_trips_and_legacy_ids_remain_compatible() {
-        assert_eq!(TransitionKind::ALL.len(),17);
+        assert_eq!(TransitionKind::ALL.len(),16);
+        assert_eq!(serde_json::from_str::<TransitionKind>("\"gauss\"").unwrap(),TransitionKind::Blur);
+        assert!(TransitionKind::ALL.iter().all(|kind|kind.key()!="gauss"));
         let mut keys=std::collections::HashSet::new();
         let mut labels=std::collections::HashSet::new();
         for kind in TransitionKind::ALL {
@@ -503,13 +505,6 @@ impl ProjectManifest {
             .div_ceil(20)
             .max(1)
     }
-    fn video_effect_asset_ids(&self) -> HashSet<&str> {
-        self.assets
-            .iter()
-            .filter(|asset| asset.kind == AssetKind::Video && !asset.is_element)
-            .map(|asset| asset.id.as_str())
-            .collect()
-    }
 
     pub fn resolve_video_filter_scope(
         &self,
@@ -580,7 +575,7 @@ impl ProjectManifest {
         ])
     }
 
-    /// Actual video-to-video cuts, in timeline order. Cut identities contain
+    /// Adjacent video/image cuts, in timeline order. Cut identities contain
     /// both neighbors, so a stale selection cannot apply to a different cut.
     pub fn video_transition_cuts(&self, track_id: &str) -> Result<Vec<VideoCut>, ProjectEditError> {
         let track = self
@@ -591,7 +586,9 @@ impl ProjectManifest {
         if track.kind != TrackKind::Screen {
             return Err(ProjectEditError::TransitionNotSupported);
         }
-        let videos = self.video_effect_asset_ids();
+        let videos = self.assets.iter()
+            .filter(|asset|matches!(asset.kind,AssetKind::Video|AssetKind::Image) && !asset.is_element)
+            .map(|asset|asset.id.as_str()).collect::<HashSet<_>>();
         let mut clips = track.clips.iter().collect::<Vec<_>>();
         clips.sort_by_key(|clip| clip.timeline_start_ticks);
         Ok(clips

@@ -80,14 +80,17 @@ Only two nearby source decoders are warmed; transient buffers show a loading
 status, decoder failures report an error, hidden workspaces pause helper decoders,
 and unmount/config changes release them. Compositing buffers are capped at 1080p.
 
-New spatial transitions use a shared WebGL2 compositor. Gallery thumbnails use
-the same compositor, one GPU context for the entire gallery, rather than CSS
+Spatial transitions use a shared WebGL2 compositor; Blur uses a reusable Canvas2D
+Gaussian compositor. Gallery thumbnails use the same renderers, one GPU context
+for the entire gallery, rather than CSS
 approximations or a context per preset. Hover/keyboard-focus samples pause for
 hidden documents and respect reduced-motion preferences. Contexts, textures,
 programs, shaders, event listeners and observers are retired on unmount.
 Native export uses custom RGB `xfade` expressions matching the preview formulas,
-with explicit pure-source endpoints and clamped sampling. Move differs from
-Swipe; Blur differs from Gauss. Unsupported graphics devices report a preview
+with explicit pure-source endpoints and clamped sampling. Blur adds a dense,
+frame-timed two-axis Gaussian after its eased dissolve. Saved Gauss transitions
+resolve to Blur; Gauss is absent from the picker. Move differs from Swipe.
+Unsupported graphics devices report a preview
 error rather than silently substituting another transition. Export does not
 require the preview's GPU context.
 
@@ -99,5 +102,9 @@ all-cuts edits, persistence and no timing/asset mutation. Native tests exercise
 proposal compilation and history snapshots. FFmpeg tests decode scoped filter
 ordering and all three transition outputs with retained audio/timing. Offline
 runtime tests cover transition geometry, trim holds, buffering and cleanup,
-and two-pass GPU state/ownership. Real desktop GPU/WebView presentation remains
+and two-pass GPU state/ownership. The optional `test-smooth-blur-render.mjs`
+checks actual Edge blur pixels, endpoints, edge padding, and 6px timeline clip
+gaps in both densities. The native blur audit decodes a real exported video and
+checks diffusion on both axes, sharp unaffected frames, symmetry, and duration.
+Real desktop GPU/WebView presentation remains
 manual QA; automated mocks do not establish pixel-perfect hardware rendering.

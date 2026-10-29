@@ -37,32 +37,38 @@ the neutral/reset transform. Preserve an unambiguous no-filter reset separately.
 Existing Kelios presets with matching names must not silently stand in for
 reference-matched transforms without comparison.
 
-## Transitions — 17 supported styles
+## Transitions — 16 supported styles
 
 1. Overlap
 2. Black Flash
 3. White Flash
 4. Blur
-5. Gauss
-6. Move Left
-7. Move Right
-8. Move Up
-9. Move Down
-10. Swipe Left
-11. Swipe Right
-12. Swipe Up
-13. Swipe Down
-14. Zoom In
-15. Zoom Out
-16. Swirl In
-17. Swirl Out
+5. Move Left
+6. Move Right
+7. Move Up
+8. Move Down
+9. Swipe Left
+10. Swipe Right
+11. Swipe Up
+12. Swipe Down
+13. Zoom In
+14. Zoom Out
+15. Swirl In
+16. Swirl Out
 
 Erase was removed at the user's request. Saved `erase` effects load as Overlap,
 preserving their duration and timeline interval, and serialize as `fade` afterward.
 Erase is not available in the style picker or either renderer.
 
-These are not verified Xiaomi transition algorithms. Kelios uses centered
-25-tap box diffusion for Blur and Gaussian-weighted diffusion for Gauss.
+Gauss was removed at the user's request. Saved `gauss` effects load as Blur,
+preserving their duration and timeline interval, and serialize as `blur` afterward.
+
+These are not verified Xiaomi transition algorithms. Blur uses dense two-axis
+Gaussian diffusion, an eased dissolve, and a symmetric smooth blur envelope.
+Preview uses Canvas2D's blur filter with replicated edges; export uses FFmpeg
+`gblur` with six approximation steps and frame-timed sigma commands on both axes.
+Maximum sigma is 2.5% of the shorter frame dimension. Frames outside the effect
+remain sharp. Gallery samples use the same renderer as the preview.
 Move pushes both clips; Swipe reveals
 the stationary incoming clip over the stationary outgoing clip. Zoom blends
 center-scaled clips; Swirl adds a radius-weighted twist to those zooms.

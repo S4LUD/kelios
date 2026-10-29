@@ -109,6 +109,8 @@ body:has(.projects-workspace) .app-window-actions button.close:hover { color: #e
 .projects-workspace-titlebar { display: flex; min-height: 32px; flex: 0 0 32px; align-items: center; gap: 12px; }
 .projects-workspace-header h1 { min-width: 0; margin: 0; flex: 1 1 auto; overflow: hidden; font-size: 21px; letter-spacing: -.025em; line-height: 1.15; text-overflow: ellipsis; white-space: nowrap; }
 .projects-workspace-actions { display: flex; min-width: 0; align-items: center; justify-content: flex-end; gap: 8px; }
+.projects-workspace-actions button.project-create {display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:0 0 auto;width:auto;min-width:112px;height:32px;min-height:32px;padding:0 10px;border:0;border-radius:8px;color:#fff;background:#5279e8;box-shadow:none;font-size:12px;font-weight:600;white-space:nowrap;}
+.projects-workspace-actions button.project-create:hover:not(:disabled) {color:#fff;background:#5a80eb;filter:none;transform:none;}
 .projects-selection-reveal { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 220ms cubic-bezier(.2,.8,.2,1); }
 .projects-selection-reveal[data-open="true"] { grid-template-rows: 1fr; }
 .projects-selection-clip { min-height: 0; overflow: hidden; }

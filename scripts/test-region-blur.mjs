@@ -11,9 +11,13 @@ assert(read('src/app/features/editor/editor_tools/elements_panel.rs').includes('
 assert(read('assets/native-editor-preview.js').includes('!stage.querySelector(".editor-preview-blur-region")'));
 const preview=read('src/app/features/editor/preview/element_drag.rs');
 assert(preview.includes('visual.blur_rect_milli()'));
-assert(preview.includes('f64::from(blur.strength_percent)/5000.0'));
+assert(preview.includes('f64::from(blur.strength_percent)/50.0'));
+assert(preview.includes('--region-blur-sigma:calc(1cqw *'));
+assert(!preview.includes('--region-blur-sigma:calc(var(--preview-content-width,0px)'));
 const css=read('assets/editor/06-preview.css');
 assert(css.includes('backdrop-filter:blur(var(--region-blur-sigma))'));
+assert(!css.includes('-webkit-backdrop-filter:'),'Do not coalesce the standard blur to an unsupported WebView2 alias during asset processing');
+assert(css.includes('container-type:inline-size;'));
 assert(css.includes('.editor-preview-blur-region { z-index:7; background:#76849e; }'));
 const graph=read('crates/kelios-encode/src/editor_export_graph.rs');
 assert(graph.includes('clip.visual.blur_rect_milli()'));

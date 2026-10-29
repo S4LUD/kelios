@@ -7,6 +7,8 @@ import {readFileSync,existsSync} from 'node:fs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const checks = [
+  'test-linked-timeline.mjs',
+  'test-blank-projects.mjs',
   'test-context-help.mjs',
   'test-camera-avatar-tabs.mjs',
   'test-camera-position.mjs',

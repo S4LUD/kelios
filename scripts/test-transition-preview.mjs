@@ -14,6 +14,7 @@ function fixture({deferredSeeks=false}={}){
       const video={dataset:{},readyState:2,videoWidth:160,videoHeight:90,_time:0,seekWrites:[],paused:true,seeking:false,load(){},pause(){this.paused=true;},play(){this.paused=false;return Promise.resolve();},removeAttribute(name){delete this[name];},addEventListener(name,fn){listeners.set(name,fn);},
         get currentTime(){return this._time;},set currentTime(value){this._time=value;this.seekWrites.push(value);if(deferredSeeks){this.seeking=true;this.readyState=1;}},
         settle(){this.seeking=false;this.readyState=2;listeners.get('seeked')?.();}};
+      if(tag==='img'){video.complete=true;video.naturalWidth=160;video.naturalHeight=90;video.videoWidth=0;video.videoHeight=0;}
       videos.push(video);return video;}};
   const task=new AsyncFunction('document','dioxus','requestAnimationFrame','cancelAnimationFrame','devicePixelRatio','createTransitionRenderer',source)(document,
     {send:value=>messages.push(value),recv:()=>new Promise(r=>{resolve=r;})},cb=>{frames.set(++next,cb);return next;},id=>frames.delete(id),1,
@@ -25,6 +26,14 @@ function fixture({deferredSeeks=false}={}){
 const visual={scale_milli:1000,position_x_milli:0,position_y_milli:0,opacity_milli:1000,crop_left:0,crop_top:0,crop_right:0,crop_bottom:0};
 const from={id:'a',src:'a.mp4',start:0,duration:1,source_start:2,source_duration:2,visual};
 const to={id:'b',src:'b.mp4',start:1,duration:1,source_start:4,source_duration:1,visual};
+for(const [fromKind,toKind] of [['image','image'],['image','video'],['video','image']]) {
+  const f=fixture();await f.send({fps:10,cuts:[{id:'mixed',kind:'fade',at:1,before:.2,after:.2,
+    from:{...from,kind:fromKind},to:{...to,kind:toKind}}]});
+  f.root.dataset.effectTime='1';f.frame();
+  assert.equal(f.canvas.style.display,'block','Imported images and mixed cuts must actually composite');
+  for(let index=0;index<2;index++)if([fromKind,toKind][index]==='image')assert.deepEqual(f.videos[index].seekWrites,[],'Still images never enter the video seek/decoder path');
+  assert.equal(f.messages.length,0);await f.send({stop:true});await f.task;
+}
 const kinds=['fade','dip_to_black','white_flash','blur','gauss','slide_left','move_right','move_up','move_down','swipe_left','swipe_right','swipe_up','swipe_down','zoom_in','zoom_out','swirl_in','swirl_out'];
 for(const kind of kinds){
   const f=fixture();await f.send({fps:10,cuts:[{id:'cut',kind,at:1,before:.2,after:.2,from,to}]});

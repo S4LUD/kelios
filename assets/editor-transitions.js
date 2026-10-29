@@ -8,14 +8,15 @@ const previewContent=document.getElementById('editor-preview-content');
 let bounds=null;
 const resizeObserver=typeof ResizeObserver==='function'?new ResizeObserver(()=>{bounds=null;}):null;
 if(previewContent)resizeObserver?.observe(previewContent);
-const release=()=>{if(pair){for(const media of pair.media){media.pause();media.removeAttribute('src');media.load();}pair=null;}};
+const release=()=>{if(pair){for(const media of pair.media){media.pause?.();media.removeAttribute('src');media.load?.();}pair=null;}};
 const visible=(show,loading=false)=>{if(canvas)canvas.style.display=show?'block':'none';document.getElementById('editor-preview-content')?.toggleAttribute('data-transition-presented',show);if(status)status.style.display=loading?'block':'none';};
-const create=clip=>{const media=document.createElement('video');media.muted=true;media.playsInline=true;media.preload='auto';media.crossOrigin='anonymous';media.dataset.clipId=clip.id;
+const create=clip=>{const image=clip.kind==='image';const media=document.createElement(image?'img':'video');media.muted=true;media.playsInline=true;media.preload='auto';media.crossOrigin='anonymous';media.dataset.clipId=clip.id;
   media.keliosFrameVersion=0;
-  for(const event of ['loadeddata','seeked'])media.addEventListener(event,()=>{media.keliosFrameVersion++;});
+  for(const event of ['load','loadeddata','seeked'])media.addEventListener(event,()=>{media.keliosFrameVersion++;});
   media.addEventListener('error',()=>{if(!stopped&&pair?.media.includes(media)&&!reported){reported=true;dioxus.send('Unable to decode a transition clip. Check that its source is available.');}});
-  media.src=clip.src;media.load();return media;};
+  media.src=clip.src;media.load?.();return media;};
 const align=(media,clip,time,playing)=>{
+  if(clip.kind==='image')return media.complete&&media.naturalWidth>0&&media.naturalHeight>0;
   const rate=clip.source_duration/clip.duration;
   const local=Math.max(0,Math.min(clip.duration-1/config.fps,time-clip.start));
   const target=clip.source_start+local*rate;
@@ -64,8 +65,9 @@ const drawClip=(media,clip,target,zoom)=>{
   const source=filtered?.config.enabled&&(filtered.config.track_enabled||filtered.config.clip_filters?.[clip.id]?.enabled)?filtered.drawMedia(media):media;
   const base=pair.base;const bctx=base.getContext('2d',{alpha:false});
   bctx.fillStyle='black';bctx.fillRect(0,0,w,h);
-  const scale=Math.min(w/media.videoWidth,h/media.videoHeight);
-  const sw=media.videoWidth*scale,sh=media.videoHeight*scale;
+  const sourceWidth=media.videoWidth||media.naturalWidth,sourceHeight=media.videoHeight||media.naturalHeight;
+  const scale=Math.min(w/sourceWidth,h/sourceHeight);
+  const sw=sourceWidth*scale,sh=sourceHeight*scale;
   bctx.drawImage(source,(w-sw)/2,(h-sh)/2,sw,sh);
   const visual=clip.visual,s=visual.scale_milli/1000*(zoom?.scale??1);
   const originX=w*(zoom?.focus_x??.5),originY=h*(zoom?.focus_y??.5);
@@ -80,7 +82,7 @@ const render=()=>{
   frame=requestAnimationFrame(render);
   if(!canvas?.isConnected||!config.cuts.length){visible(false);release();return;}
   const root=document.getElementById('editor-video-preview'),content=document.getElementById('editor-preview-content');
-  if(document.hidden||root?.closest?.('[inert]')){visible(false);if(pair)for(const media of pair.media)media.pause();return;}
+  if(document.hidden||root?.closest?.('[inert]')){visible(false);if(pair)for(const media of pair.media)media.pause?.();return;}
   const time=Number(root?.dataset.effectTime||0),playing=root?.dataset.effectPlaying==='true';
   // Keep the finished incoming frame on top until the primary video slot has
   // painted its handoff. Never expose the outgoing frame between the two.

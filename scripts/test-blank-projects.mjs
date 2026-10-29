@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+const native=read('src-tauri/src/app/commands/editor_projects.rs');
+assert.match(native,/async fn create_editor_project\(app:tauri::AppHandle,window:tauri::WebviewWindow\)/);
+for(const guard of ['editor_proposal_caller_allowed','spawn_blocking','state.20.lock()','RECORDING_START_IN_PROGRESS','RECORDING_STORAGE','create_dir(&path)','sync_all()','persist_noclobber','ProjectManifest::blank']) assert(native.includes(guard),guard);
+assert.doesNotMatch(native,/remove_dir_all|kelios_engine::start|start_recording\(/);
+assert.match(read('src-tauri/src/lib.rs'),/\n\s*create_editor_project,/);
+const ui=read('src/app/screens/projects_screen.rs');
+assert(ui.includes('"New project"')&&ui.includes('"Creating…"'));
+assert(ui.includes('busy.set(true);creating.set(true)'));
+assert(ui.includes('open_project(path,workspace,error,busy,transition,initial_editor_session)'));
+assert(read('src/app/features/editor/commands/media_imports.rs').includes('invoke("create_editor_project",JsValue::UNDEFINED)'));
+assert(read('src/app/screens/editor_window.rs').includes('if starts_empty {String::from("media")}'));
+assert.match(read('src-tauri/src/app/commands/editor_loading/catalog.rs'),/project_root.join\("project.json"\).metadata\(\)/);
+assert(read('crates/kelios-encode/src/editor_export.rs').includes('None=>(1920,1080)'));
+console.log('PASS: recording-free project creation, trusted native worker, durable non-overwriting save, existing open flow and empty-canvas export wiring.');

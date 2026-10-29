@@ -212,10 +212,10 @@ pub(super) fn AutomaticCaptions(
                         span {class:"voiceover-icon",aria_hidden:"true",Captions {size:23,stroke_width:2}}
                         div {h3 {if sync_words {"English word sync"}else{"English captions"}}}
                     }
-                    label {if sync_words {"Matching spoken audio"}else{"Audio to caption"},SettingsSelect {aria_label:"Audio track",disabled:busy(),selected:track,
+                    div {class:"context-help-heading",span {if sync_words {"Matching spoken audio"}else{"Audio to caption"}} InfoHint {label:"Automatic captions",text:"Turns spoken English audio into timed captions. Your audio stays on this device. No upload."}}
+                    label {aria_label:"Audio to caption",SettingsSelect {aria_label:"Audio track",disabled:busy(),selected:track,
                         options:session.read().as_ref().map(|s|s.project.tracks.iter().filter(|t|matches!(t.kind,TrackKind::Microphone|TrackKind::SystemAudio|TrackKind::GeneratedVoice|TrackKind::Audio|TrackKind::SoundEffects)).map(|t|(t.id.clone(),t.name.clone())).collect::<Vec<_>>()).unwrap_or_default()
                     }}
-                    InfoHint {label:"Automatic captions",text:"Turns spoken English audio into timed captions. Your audio stays on this device. No upload."}
                     if sync_words {p {class:"voiceover-note","English only · Keeps your caption text"}}
                 }
                 if busy(){div {role:"status",aria_live:"polite",class:"voiceover-progress",p {if sync_words {"Syncing words to speech…"}else{"Creating captions…"}} p {"{elapsed}s elapsed · {status().completed} / {status().total.max(1)} sections"}progress {value:status().completed,max:status().total.max(1),aria_label:"Caption generation progress"}}}

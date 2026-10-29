@@ -1,6 +1,15 @@
 use super::*;
 use lucide_dioxus::Info;
 
+/// Keep the icon attached to the short label it explains, never on a spare row.
+#[component]
+pub(super) fn InfoHeading(label:String,text:String)->Element {
+    rsx! {div {class:"context-help-heading",
+        span {class:"context-help-label","{label}"}
+        InfoHint {label,text}
+    }}
+}
+
 /// Shared top-layer tooltip. It never adds a row or changes panel height.
 #[component]
 pub(super) fn InfoHint(label:String,text:String)->Element {

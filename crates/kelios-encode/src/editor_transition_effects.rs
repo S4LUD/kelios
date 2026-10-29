@@ -22,17 +22,9 @@ pub(super) fn expression(kind:TransitionKind)->String {
         SwipeRight=>"if(lt(X,W*(1-P)),B,A)".into(),
         SwipeUp=>"if(gte(Y,H*P),B,A)".into(),
         SwipeDown=>"if(lt(Y,H*(1-P)),B,A)".into(),
-        Blur|Gauss=>{
-            let blur=|source:&str| {
-                let mut terms=Vec::new();
-                    let weights=if kind==Gauss {[1,4,6,4,1]}else{[1,1,1,1,1]};
-                    for (y,wy) in weights.iter().enumerate(){for (x,wx) in weights.iter().enumerate(){
-                        terms.push(format!("{}*({})",wx*wy,sample(source,&format!("X+min(W,H)*0.008*(16*P*P*(1-P)*(1-P))*({x}-2)"),&format!("Y+min(W,H)*0.008*(16*P*P*(1-P)*(1-P))*({y}-2)"))));
-                    }}
-                    format!("({})/{}",terms.join("+"),if kind==Gauss {256}else{25})
-            };
-            format!("({})*(P*P*(3-2*P))+({})*(1-P*P*(3-2*P))",blur("a"),blur("b"))
-        },
+        // The joined stream receives a dense animated Gaussian in the graph.
+        // Blurring this eased mixture equals mixing equally blurred endpoints.
+        Blur=>"A*(P*P*(3-2*P))+B*(1-P*P*(3-2*P))".into(),
         ZoomIn|ZoomOut|SwirlIn|SwirlOut=>{
             let inward=matches!(kind,ZoomIn|SwirlIn);
             let swirl=matches!(kind,SwirlIn|SwirlOut);
@@ -58,19 +50,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn blur_styles_use_centered_two_axis_diffusion_and_eased_dissolve() {
-        for kind in [TransitionKind::Blur, TransitionKind::Gauss] {
-            let expr = expression(kind);
-            assert!(expr.contains("P*P*(3-2*P)"));
-            assert!(expr.contains("16*P*P*(1-P)*(1-P)"));
-            assert!(!expr.contains("W*0.04"));
-            for axis in ["X", "Y"] {
-                for offset in 0..5 {
-                    assert!(expr.contains(&format!("{axis}+min(W,H)*0.008*(16*P*P*(1-P)*(1-P))*({offset}-2)")));
-                }
-            }
-            assert!(expr.contains(if kind == TransitionKind::Gauss { "/256" } else { "/25" }));
-            assert!(expr.starts_with("if(gte(P,1),A,if(lte(P,0),B,"));
-        }
+    fn blur_uses_an_eased_dissolve_with_exact_endpoints() {
+        let expr=expression(TransitionKind::Blur);
+        assert!(expr.contains("P*P*(3-2*P)"));
+        assert!(!expr.contains("a0("),"Sparse, widely spaced source taps must not approximate Gaussian blur");
+        assert!(expr.starts_with("if(gte(P,1),A,if(lte(P,0),B,"));
     }
 }

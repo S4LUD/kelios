@@ -35,16 +35,18 @@ pub(super) fn render_clip_menu(
         ..
     } = signals;
     let enhance=try_consume_context::<editor_video_adjustments::ClipEnhanceActions>();
+    let selection_count=visible.as_ref().map_or(0,|menu|timeline_selection::menu_selection_ids(&menu.clip_id).len());
+    let multiple=selection_count>1;
     rsx! {
     if let Some(menu) = visible.as_ref().filter(|menu| session.read().as_ref().is_some_and(|owner|
         owner.output_path == menu.owner_path && owner.native_session_id() == menu.owner_session)) {
         if let Some(current_speed) = project.tracks.iter().flat_map(|track| &track.clips).find(|clip| clip.id == menu.clip_id).map(|clip| clip.speed_milli) {
-            if menu.show_speed && !closing {
+            if menu.show_speed && !closing && !multiple {
                 button {class:"clip-speed-menu-dismiss",r#type:"button",tabindex:"-1",aria_label:"Close clip speed",
                     onclick:move |event|{event.stop_propagation();clip_speed_menu.set(None);}
                 }
             }
-            div {id:"editor-video-clip-menu",class:if menu.audio || menu.show_speed {"clip-speed-menu"}else{"dropdown-menu element-context-menu clip-speed-menu"}, role:if menu.show_speed {"group"}else{"menu"}, aria_label: if menu.audio {"Audio clip actions"}else if menu.show_speed {"Clip speed"}else{"Video clip actions"}, tabindex: "-1", autofocus: true,
+            div {id:"editor-video-clip-menu",class:if multiple {"dropdown-menu element-context-menu clip-speed-menu"}else if menu.audio || menu.show_speed {"clip-speed-menu"}else{"dropdown-menu element-context-menu clip-speed-menu"}, role:if menu.show_speed && !multiple {"group"}else{"menu"}, aria_label: if multiple {"Selection actions"}else if menu.audio {"Audio clip actions"}else if menu.show_speed {"Clip speed"}else{"Video clip actions"}, tabindex: "-1", autofocus: true,
                 "data-bubble-closing":closing.to_string(),
                 inert:closing.then_some(""),
                 style: format!("left: {:.1}px; top: {:.1}px;", menu.x, menu.y),
@@ -73,11 +75,14 @@ pub(super) fn render_clip_menu(
                         }
                     }
                 },
-                div {class:"editor-context-heading",span {if menu.show_speed {"Clip speed"}else{"Clip actions"}}
+                div {class:"editor-context-heading",span {if multiple {"{selection_count} clips selected"}else if menu.show_speed {"Clip speed"}else{"Clip actions"}}
                     button {r#type:"button",class:"editor-context-close",aria_label:"Close clip settings",disabled:closing,
                         onclick:move |_|clip_speed_menu.set(None),X {size:14}}
                 }
-                if menu.audio {
+                if multiple {
+                    timeline_selection::SelectionActions {target:menu.clip_id.clone(),on_close:move |_|clip_speed_menu.set(None)}
+                } else if menu.audio {
+                    timeline_selection::LinkControls {menu:true}
                     if narration_creator::can_export_voice(project,&menu.clip_id) {
                         button {class:"dropdown-option",role:"menuitem",disabled:busy()||editor_commands::editor_edits_pending(),
                             onclick:{let id=menu.clip_id.clone();let owner=(menu.owner_path.clone(),menu.owner_session.clone());move |_|{
@@ -109,6 +114,7 @@ pub(super) fn render_clip_menu(
                         }
                 }
                 } else {
+                    timeline_selection::LinkControls {menu:true}
                     button {class:"dropdown-option",role:"menuitem",disabled:busy()||editor_commands::editor_edits_pending(),
                         onclick:{let id=menu.clip_id.clone();let owner=(menu.owner_path.clone(),menu.owner_session.clone());move |_| {
                             clip_speed_menu.set(None);

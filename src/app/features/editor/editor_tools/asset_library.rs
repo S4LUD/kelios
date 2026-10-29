@@ -69,12 +69,17 @@ pub(super) fn EditorAssetLibrary(
     });
     rsx! {
         div { class: "editor-asset-library",
+            if audio && selected_audio.is_some() {
+                InfoHeading {label:"Audio clip controls",text:"Right-click an audio clip for actions, or double-click to open its settings."}
+            }
             if !audio {
+                div {class:"context-help-action",
                 button {class:"app-primary-action editor-panel-primary-action",disabled:import_busy(),
                     onclick:move |_|submit_editor_asset_import("recording_track",session,import_busy,error,can_undo,can_redo),
                     Clapperboard {size:15}if import_busy() {"Importing…"}else{"Import Kelios recording"}
                 }
                 InfoHint {label:"Import Kelios recording",text:"Imports original video, microphone, system audio and camera as separate clips. Project edits are not imported; the source stays unchanged."}
+                }
             }
             button {
                 class: "app-primary-action editor-panel-primary-action",
@@ -146,9 +151,7 @@ pub(super) fn EditorAssetLibrary(
                     }
                 }
             }
-            if audio && selected_audio.is_some() {
-                InfoHint {label:"Audio clip controls",text:"Right-click an audio clip for actions, or double-click to open its settings."}
-            }
+
         }
     }
 }

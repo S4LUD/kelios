@@ -39,7 +39,7 @@ for(const menu of contextMenus) {
   assert(menu.includes('class:"editor-context-close"'),'Persistent popups need a visible explicit close button');
 }
 assert(read('src/app/features/editor/timeline/toolbar.rs').includes('class:"timeline-menu-dismiss"'),'Whole-track speed closes on outside clicks');
-assert.match(read('src/app/features/editor/timeline_tracks/clip_menu.rs'),/if menu.show_speed && !closing\s*\{\s*button \{class:"clip-speed-menu-dismiss"/,'Only the per-clip speed popup gets an outside-dismiss layer');
+assert.match(read('src/app/features/editor/timeline_tracks/clip_menu.rs'),/if menu.show_speed && !closing && !multiple\s*\{\s*button \{class:"clip-speed-menu-dismiss"/,'Only the single-clip speed popup gets an outside-dismiss layer');
 const pin=read('src/app/features/editor/element_inspector_target.rs');
 assert(pin.includes('actions.settings_open.set(false);') && pin.includes('current_owner!=*owner.peek()'),'Project changes still invalidate inspector ownership');
 assert(pin.includes('if open {settings} else {menu.unwrap_or(selection)}'),'A changed selection must not retarget open settings');
@@ -83,8 +83,15 @@ if (process.argv[2]) {
   assert.deepEqual(names.slice(start, start + files.length), files,
     'Generated static head must preserve the complete editor cascade');
   for (const path of links.slice(start, start + files.length)) {
-    assert(existsSync(join(dirname(indexPath), path.replace(/^\/+/, ''))),
+    const bundledPath=join(dirname(indexPath), path.replace(/^\/+/, ''));
+    assert(existsSync(bundledPath),
       'Every generated stylesheet link must resolve inside the bundle');
+    if(basename(path).startsWith('06-preview-')) {
+      const bundledCss=readFileSync(bundledPath,'utf8');
+      const blurRules=[...bundledCss.matchAll(/\.editor-preview-overlay-shell\.editor-preview-blur-region\s*\{([^}]*)\}/g)].map(match=>match[1]);
+      assert(blurRules.some(rule=>/(?:^|;)\s*backdrop-filter\s*:/.test(rule)),
+        'Processed CSS must retain the standard backdrop-filter declaration for WebView2, not only the unsupported -webkit alias');
+    }
   }
 }
 console.log('PASS: complete startup CSS registration, bounded modules and preserved cascade order.'

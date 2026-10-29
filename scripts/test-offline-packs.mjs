@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8').replace(/\r\n/g,'\n');
 const config=JSON.parse(read('src-tauri/tauri.conf.json'));
 assert(!config.bundle.resources.some(p=>p.includes('resources/voice')||p.includes('resources/speech')||p.includes('resources/voxcpm2')), 'No heavy speech pack in base installer');
 const native=read('src-tauri/src/app/commands/editor_narration/packs.rs');

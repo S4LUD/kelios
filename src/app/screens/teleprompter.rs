@@ -130,7 +130,7 @@ pub(super) fn TeleprompterScreen(workspace: Signal<String>) -> Element {
             header { class: "settings-screen-header teleprompter-settings-header",
                 div { class: "settings-back-area",
                     button { class: "app-back-button", aria_label: "Back to recorder", title: "Back to recorder", onclick: go_back, ArrowLeft { size: 18, stroke_width: 2 } }
-                    div { h1 { "Teleprompter" } InfoHint {label:"Teleprompter",text:"Your script stays visible to you and excluded from recordings."} }
+                    div {class:"context-help-heading", h1 { "Teleprompter" } InfoHint {label:"Teleprompter",text:"Your script stays visible to you and excluded from recordings."} }
                 }
                 div { class: "settings-save-area teleprompter-header-actions",
                     button {

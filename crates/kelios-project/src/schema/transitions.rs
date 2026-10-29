@@ -24,8 +24,8 @@ pub enum TransitionKind {
     DipToBlack,
     SlideLeft,
     WhiteFlash,
+    #[serde(alias = "gauss")]
     Blur,
-    Gauss,
     MoveRight,
     MoveUp,
     MoveDown,
@@ -40,12 +40,11 @@ pub enum TransitionKind {
 }
 
 impl TransitionKind {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 16] = [
         Self::Fade,
         Self::DipToBlack,
         Self::WhiteFlash,
         Self::Blur,
-        Self::Gauss,
         Self::SlideLeft,
         Self::MoveRight,
         Self::MoveUp,
@@ -66,7 +65,6 @@ impl TransitionKind {
             Self::SlideLeft => "slide_left",
             Self::WhiteFlash => "white_flash",
             Self::Blur => "blur",
-            Self::Gauss => "gauss",
             Self::MoveRight => "move_right",
             Self::MoveUp => "move_up",
             Self::MoveDown => "move_down",
@@ -87,7 +85,6 @@ impl TransitionKind {
             Self::SlideLeft => "Move Left",
             Self::WhiteFlash => "White Flash",
             Self::Blur => "Blur",
-            Self::Gauss => "Gauss",
             Self::MoveRight => "Move Right",
             Self::MoveUp => "Move Up",
             Self::MoveDown => "Move Down",
@@ -106,8 +103,7 @@ impl TransitionKind {
             Self::Fade => "Blend the clips together",
             Self::DipToBlack => "Pass through black",
             Self::WhiteFlash => "Pass through white",
-            Self::Blur => "Fade through a centered soft blur",
-            Self::Gauss => "Fade through a centered Gaussian blur",
+            Self::Blur => "Soften smoothly into the next clip",
             Self::SlideLeft | Self::MoveRight | Self::MoveUp | Self::MoveDown => {
                 "Push both clips in this direction"
             }

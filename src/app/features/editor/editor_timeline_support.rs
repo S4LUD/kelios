@@ -224,12 +224,24 @@ pub(super) fn timeline_drag_positions(
         return positions;
     };
     if matches!(drag.kind,TimelineClipDragKind::TrimEnd) {
-        let mut cursor=0u64;
+        let old_end=moved.timeline_start_ticks.saturating_add(moved.duration_ticks);
+        let delta=i128::from(drag.proposed_duration_ticks)-i128::from(drag.original_duration_ticks);
         for clip in &track.clips {
-            positions.insert(clip.id.clone(),cursor);
-            cursor=cursor.saturating_add(if clip.id==drag.clip_id {drag.proposed_duration_ticks}else{clip.duration_ticks});
-            cursor=cursor.saturating_add(clip.transition_out.filter(|effect|effect.inserted).map_or(0,|effect|effect.duration_ticks));
+            let start=if clip.id!=moved.id && clip.timeline_start_ticks>=old_end {
+                (i128::from(clip.timeline_start_ticks)+delta).max(0) as u64
+            }else{clip.timeline_start_ticks};
+            positions.insert(clip.id.clone(),start);
         }
+        extend_linked_drag_positions(project,&mut positions);
+        return positions;
+    }
+
+    let target_end=drag.proposed_start_ticks.saturating_add(moved.duration_ticks);
+    if !track.clips.iter().any(|clip|clip.id!=moved.id
+        && drag.proposed_start_ticks<clip.timeline_start_ticks.saturating_add(clip.duration_ticks)
+        && clip.timeline_start_ticks<target_end) {
+        positions.insert(moved.id.clone(),drag.proposed_start_ticks);
+        extend_linked_drag_positions(project,&mut positions);
         return positions;
     }
 
@@ -256,7 +268,19 @@ pub(super) fn timeline_drag_positions(
         cursor = cursor.saturating_add(clip.duration_ticks);
         cursor=cursor.saturating_add(clip.transition_out.filter(|effect|effect.inserted).map_or(0,|effect|effect.duration_ticks));
     }
+    extend_linked_drag_positions(project,&mut positions);
     positions
+}
+
+fn extend_linked_drag_positions(project:&ProjectManifest,positions:&mut std::collections::HashMap<String,u64>) {
+    for group in &project.linked_clips {
+        let timings=project.selection_timing_preview(group,kelios_project::SelectionTransform::Move,0);
+        let delta=timings.iter().find_map(|(id,start,_)|positions.get(id)
+            .filter(|next|**next!=*start).map(|next|i128::from(*next)-i128::from(*start)));
+        if let Some(delta)=delta {for (id,start,_) in timings {
+            positions.entry(id).or_insert((i128::from(start)+delta).max(0) as u64);
+        }}
+    }
 }
 
 pub(super) fn finish_timeline_clip_drag(

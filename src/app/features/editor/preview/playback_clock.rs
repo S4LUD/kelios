@@ -42,6 +42,23 @@ pub(super) type TimelineMetadata = Memo<
     )>,
 >;
 
+// Empty projects are valid. Rewriting an unchanged stopped clock would notify
+// EditorWindow's preview-session effect, which publishes a session and runs
+// this reconciliation again before the browser can paint or handle input.
+fn reconcile_preview_duration(
+    duration: f64,
+    mut playing: Signal<bool>,
+    mut playhead: Signal<f64>,
+) -> bool {
+    let current = *playhead.peek();
+    if duration != 0.0 && current <= duration { return false; }
+    let moved = current != duration;
+    let stopped = *playing.peek();
+    if moved { playhead.set(duration); }
+    if stopped { playing.set(false); }
+    moved || stopped
+}
+
 /// Runs in the preview owner's scope so playback work survives toolbar changes.
 pub(super) fn use_preview_clock(
     session: Signal<Option<EditorSessionInfo>>,
@@ -69,9 +86,7 @@ pub(super) fn use_preview_clock(
             .as_ref()
             .map(|active| active.project.duration_seconds())
             .unwrap_or_default();
-        if duration == 0.0 || *playback_playhead.peek() > duration {
-            playback_playhead.set(duration);
-            playback_clock.set(false);
+        if reconcile_preview_duration(duration, playback_clock, playback_playhead) {
             seek_editor_media_to_timeline(duration, false);
             sync_editor_playback_readouts(duration, duration);
         }
@@ -84,6 +99,7 @@ pub(super) fn use_preview_clock(
             let mut last_stage_size = None;
             let mut last_viewport_width = None;
             let mut last_overlay_membership = Vec::<String>::new();
+            let mut last_main_membership = None::<Option<String>>;
             let mut clock_timeline = playback_playhead();
             let mut observed_playhead = clock_timeline;
             loop {
@@ -202,6 +218,15 @@ pub(super) fn use_preview_clock(
                         let ticks_per_second = project.timebase.ticks_per_second.max(1);
                         let timeline_ticks =
                             (timeline.max(0.0) * f64::from(ticks_per_second)).round() as u64;
+                        let main = project.tracks.iter().filter(|track|track.kind==TrackKind::Screen)
+                            .flat_map(|track|&track.clips).find(|clip|timeline_ticks>=clip.timeline_start_ticks
+                                && timeline_ticks<clip.timeline_start_ticks.saturating_add(clip.duration_ticks)
+                                    .saturating_add(clip.transition_out.filter(|effect|effect.inserted).map_or(0,|effect|effect.duration_ticks)))
+                            .map(|clip|clip.id.clone());
+                        if last_main_membership.as_ref()!=Some(&main) {
+                            last_main_membership=Some(main);
+                            playback_playhead.set(timeline);
+                        }
                         let membership = project
                             .tracks
                             .iter()
@@ -334,4 +359,80 @@ pub(super) fn use_preview_clock(
     });
     let _camera_layout_revision = playback_camera_layout();
     timeline_metadata
+}
+
+#[cfg(test)]
+mod duration_tests {
+    use super::*;
+    use std::{cell::{Cell, RefCell}, rc::Rc};
+
+    #[derive(Default)]
+    struct Fixture {
+        playing: RefCell<Option<Signal<bool>>>,
+        playhead: RefCell<Option<Signal<f64>>>,
+        duration: RefCell<Option<Signal<f64>>>,
+        reconciliations: Cell<usize>,
+    }
+
+    fn clock_fixture() -> Element {
+        let state = consume_context::<Rc<Fixture>>();
+        let playing = use_signal(|| false);
+        let playhead = use_signal(|| 0.0);
+        let duration = use_signal(|| 0.0);
+        let mut preview_duration = use_signal(|| 0.0);
+        *state.playing.borrow_mut() = Some(playing);
+        *state.playhead.borrow_mut() = Some(playhead);
+        *state.duration.borrow_mut() = Some(duration);
+        // EditorWindow republishes the preview session when playback changes.
+        use_effect(move || {
+            let _playing = playing();
+            preview_duration.set(duration());
+        });
+        use_effect(move || {
+            let count = state.reconciliations.get() + 1;
+            state.reconciliations.set(count);
+            assert!(count < 16, "Empty preview must settle instead of starving browser input");
+            reconcile_preview_duration(preview_duration(), playing, playhead);
+        });
+        rsx! { button { "Import media" } }
+    }
+
+    #[test]
+    fn empty_preview_settles_and_repeated_session_refreshes_do_not_restart_the_clock() {
+        let state = Rc::new(Fixture::default());
+        let mut dom = dioxus::dioxus_core::VirtualDom::new(clock_fixture);
+        dom.provide_root_context(state.clone());
+        dom.rebuild_in_place();
+        dom.process_events();
+        assert!(state.reconciliations.get() <= 2);
+        let mut duration = state.duration.borrow().unwrap();
+        for _ in 0..3 {
+            dom.in_runtime(|| duration.set(0.0));
+            dom.process_events();
+        }
+        assert!(state.reconciliations.get() <= 5);
+    }
+
+    #[test]
+    fn shrinking_a_timeline_stops_and_clamps_once_then_can_grow_and_play_again() {
+        let state = Rc::new(Fixture::default());
+        let mut dom = dioxus::dioxus_core::VirtualDom::new(clock_fixture);
+        dom.provide_root_context(state.clone());
+        dom.rebuild_in_place();
+        dom.process_events();
+        let mut duration = state.duration.borrow().unwrap();
+        let mut playing = state.playing.borrow().unwrap();
+        let mut playhead = state.playhead.borrow().unwrap();
+        dom.in_runtime(|| { duration.set(5.0); playhead.set(4.0); playing.set(true); });
+        dom.process_events();
+        dom.in_runtime(|| { assert!(playing()); assert_eq!(playhead(), 4.0); duration.set(2.0); });
+        dom.process_events();
+        dom.in_runtime(|| { assert!(!playing()); assert_eq!(playhead(), 2.0); duration.set(0.0); });
+        dom.process_events();
+        dom.in_runtime(|| { assert!(!playing()); assert_eq!(playhead(), 0.0); duration.set(10.0); });
+        dom.process_events();
+        dom.in_runtime(|| { playhead.set(1.0); playing.set(true); });
+        dom.process_events();
+        dom.in_runtime(|| { assert!(playing()); assert_eq!(playhead(), 1.0); });
+    }
 }

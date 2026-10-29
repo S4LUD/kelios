@@ -113,6 +113,7 @@ mod editor_loading_cache;
 #[path = "app/commands/editor_loading/catalog.rs"]
 mod editor_loading_catalog;
 include!("app/commands/editor_loading.rs");
+include!("app/commands/editor_projects.rs");
 include!("app/commands/project_recovery.rs");
 #[path = "app/commands/editor_mutation/history.rs"]
 mod editor_mutation_history;
@@ -354,6 +355,7 @@ pub fn run() {
             save_preferences,
             take_completed_recording,
             list_editor_recordings,
+            create_editor_project,
             open_editor_recording,
             delete_editor_recording,
             get_editor_session,

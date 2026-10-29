@@ -1,7 +1,7 @@
 // Reusable application chrome and settings controls.
 #[path = "components/info_hint.rs"]
 mod info_hint;
-use info_hint::InfoHint;
+use info_hint::{InfoHeading, InfoHint};
 #[path = "components/audio_settings.rs"]
 mod audio_settings;
 #[path = "components/audio_device_refresh.rs"]

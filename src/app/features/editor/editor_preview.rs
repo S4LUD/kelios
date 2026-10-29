@@ -28,6 +28,18 @@ mod element_drag_tests {
     use super::*;
 
     #[test]
+    fn blur_strength_uses_preview_container_width_not_an_optional_layout_variable() {
+        let visual=VisualAdjustment {scale_milli:300,
+            region_blur:Some(kelios_project::RegionBlur {height_milli:200,strength_percent:60}),
+            ..Default::default()};
+        let style=preview_overlay_style(visual,true,100,200,100);
+        assert!(style.contains("visibility:visible"));
+        assert!(style.contains("--region-blur-sigma:calc(1cqw * 1.200000)"));
+        assert!(!style.contains("--preview-content-width"));
+        assert!(preview_overlay_style(visual,true,100,200,300).contains("visibility:hidden"));
+    }
+
+    #[test]
     fn resize_is_proportional_to_visible_element_and_not_capped_at_300_percent() {
         assert_eq!(resized_element_scale(350,100.0,40.0,50.0,20.0),700);
         assert_eq!(resized_element_scale(3000,100.0,40.0,50.0,20.0),6000);
@@ -192,10 +204,8 @@ pub(super) fn EditorPreview(
         })
         .or_else(|| {
             (visual_clips.last().is_some_and(|clip| {
-                timeline_ticks
-                    >= clip
-                        .timeline_start_ticks
-                        .saturating_add(clip.duration_ticks)
+                timeline_ticks == project.duration_ticks
+                    && clip.timeline_start_ticks.saturating_add(clip.duration_ticks) == project.duration_ticks
             }))
             .then(|| visual_clips.last().copied())
             .flatten()
@@ -542,7 +552,7 @@ pub(super) fn EditorPreview(
                 if !project.has_timeline_content() {
                     div {class:"editor-preview-empty-prompt",role:"status",
                         p {"Your timeline is empty"}
-                        span {"Add media or audio to get started. You can also Undo the deletion."}
+                        span {if project.assets.is_empty() {"Import a video, image or audio to get started."}else{"Add media or audio, or Undo your last deletion."}}
                     }
                 }
                 if !preview_fullscreen() {
