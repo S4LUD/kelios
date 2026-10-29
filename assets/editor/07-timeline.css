@@ -247,6 +247,16 @@ button.timeline-add-button:hover .timeline-add-icon { background: rgba(255, 255,
 .timeline-story-cue { padding:0 7px; border-radius:4px; background:rgba(83,147,154,.12); border-color:rgba(142,214,221,.25); color:var(--text-soft); cursor:pointer; font-size:11px; }
 .timeline-story-cue span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .timeline-story-cue.active { background:rgba(142,214,221,.25); border-color:var(--accent-light); color:var(--text); }
+button.timeline-guide-toggle { min-height:0; border:0; border-radius:0; background:transparent; box-shadow:none; }
+button.timeline-guide-toggle:hover { background:transparent; color:var(--text); transform:none; filter:none; }
+.timeline-story-guide-row.collapsed,
+.timeline-story-guide-row.collapsed :is(.timeline-track-label,.timeline-lane,.timeline-add-spacer) { height:8px; min-height:8px; }
+.timeline-story-guide-row.collapsed .timeline-track-label svg { width:10px; height:10px; }
+.timeline-story-guide-row.collapsed .timeline-story-cue { top:0; bottom:0; min-height:0; padding:0; border:0; border-radius:0; background:transparent; }
+.timeline-story-guide-row.collapsed .timeline-story-cue > span { display:none; }
+.timeline-story-guide-row.collapsed .timeline-story-cue::before { content:""; position:absolute; top:3px; left:0; right:0; height:2px; background:rgba(142,214,221,.35); }
+.timeline-story-guide-row.collapsed .timeline-story-cue::after { content:""; position:absolute; top:1px; bottom:1px; left:0; width:1px; background:rgba(142,214,221,.65); }
+.timeline-story-guide-row.collapsed .timeline-story-cue:is(.active,:hover)::before { background:var(--accent-light); }
 .voiceover-story-toggle { display:flex; align-items:center; gap:8px; font-size:13px; }
 .timeline-clip-name { position: relative; z-index: 1; overflow: hidden; padding: 2px 8px; font-size: var(--type-metadata); font-weight: 560; text-overflow: ellipsis; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85); white-space: nowrap; }
 .timeline-clip-screen:has(.timeline-clip-frames),

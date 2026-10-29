@@ -46,6 +46,7 @@ pub(super) struct TimelineSelection {
     can_redo: Signal<bool>,
     playing: Signal<bool>,
     pub(super) snapping: Signal<bool>,
+    pub(super) sentence_guides_expanded:Signal<bool>,
     playhead: Signal<f64>,
     on_select: EventHandler<String>,
 }
@@ -65,6 +66,11 @@ pub(super) fn use_selection(
     let mut ids = use_signal(Vec::<String>::new);
     let mut drag = use_signal(|| None::<GroupDrag>);
     let suppress_click = use_signal(|| false);
+    let sentence_guides_expanded=use_signal(||!matches!(web_sys::window().and_then(|window|window.local_storage().ok().flatten())
+        .and_then(|store|store.get_item("kelios.timeline.sentence-guides").ok().flatten()).as_deref(),Some("collapsed"|"hidden")));
+    use_effect(move||{let expanded=sentence_guides_expanded();if let Some(store)=web_sys::window().and_then(|window|window.local_storage().ok().flatten()) {
+        let _=store.set_item("kelios.timeline.sentence-guides",if expanded{"expanded"}else{"collapsed"});
+    }});
     let mut owner = use_signal(String::new);
     let mut previous_links=use_signal(Vec::<Vec<String>>::new);
     use_effect(move || {
@@ -137,6 +143,7 @@ pub(super) fn use_selection(
         can_redo,
         playing,
         snapping,
+        sentence_guides_expanded,
         playhead,
         on_select,
     };
@@ -188,6 +195,12 @@ fn release_capture(drag: &GroupDrag) {
 pub(super) fn selected(id: &str) -> bool {
     try_consume_context::<TimelineSelection>()
         .is_some_and(|s| s.ids.read().iter().any(|item| item == id))
+}
+
+pub(super) fn has_sentence_guides(id:&str)->bool {
+    let Some(context)=try_consume_context::<TimelineSelection>() else{return false;};
+    context.session.read().as_ref().is_some_and(|session|session.project.tracks.iter().flat_map(|track|&track.clips)
+        .any(|clip|clip.id==id && session.project.narration_guides.get(&clip.asset_id).is_some_and(|cues|!cues.is_empty())))
 }
 pub(super) fn preview(id: &str) -> Option<(u64, u64)> {
     let context = try_consume_context::<TimelineSelection>()?;

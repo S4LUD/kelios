@@ -218,7 +218,7 @@ pub(super) fn AutomaticCaptions(
                     }}
                     if sync_words {p {class:"voiceover-note","English only · Keeps your caption text"}}
                 }
-                if busy(){div {role:"status",aria_live:"polite",class:"voiceover-progress",p {if sync_words {"Syncing words to speech…"}else{"Creating captions…"}} p {"{elapsed}s elapsed · {status().completed} / {status().total.max(1)} sections"}progress {value:status().completed,max:status().total.max(1),aria_label:"Caption generation progress"}}}
+                if busy(){div {role:"status",aria_live:"polite",class:"voiceover-progress",p {if sync_words {"Syncing words to speech…"}else{"Creating captions…"}} p {"{elapsed}s elapsed · {status().completed} / {status().total.max(1)} audio chunks"}progress {value:status().completed,max:status().total.max(1),aria_label:"Caption generation progress"}}}
                 if status().state=="ready" {
                     div {class:"voiceover-intro",
                         span {class:"voiceover-icon",aria_hidden:"true",Captions {size:23,stroke_width:2}}

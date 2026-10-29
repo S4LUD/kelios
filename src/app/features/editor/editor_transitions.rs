@@ -4,7 +4,7 @@ use super::*;
 mod transition_framing;
 
 #[derive(Clone,Copy)]
-pub(super) struct TransitionActions {pub open:EventHandler<String>}
+pub(super) struct TransitionActions {pub open:EventHandler<String>,pub target:Signal<String>}
 
 #[cfg(test)]
 mod panel_tests {
@@ -164,6 +164,8 @@ pub(super) fn TransitionPreview(project:ProjectManifest,asset_paths:Vec<EditorAs
 
 #[component]
 pub(super) fn TransitionPanel(session:Signal<Option<EditorSessionInfo>>,selected_clip:Signal<String>,busy:Signal<bool>,error:Signal<String>,can_undo:Signal<bool>,can_redo:Signal<bool>)->Element {
+    let marker_target=try_consume_context::<TransitionActions>().map(|actions|actions.target);
+    let target=move || {let selected=selected_clip();if selected.is_empty(){marker_target.map(|target|target()).unwrap_or_default()}else{selected}};
     let mut gallery_eval=use_signal(||None::<document::Eval>);
     use_effect(move ||{if gallery_eval.peek().is_none(){gallery_eval.set(Some(document::eval(&format!("{}\n{}",include_str!("../../../../assets/transition-effects.js"),include_str!("../../../../assets/transition-gallery.js")))));}});
     use_drop(move ||{if let Some(current)=*gallery_eval.peek(){let _=current.send(serde_json::json!({"stop":true}));}});
@@ -171,12 +173,12 @@ pub(super) fn TransitionPanel(session:Signal<Option<EditorSessionInfo>>,selected
     let active=session.read();
     let track=active.as_ref().and_then(|active|active.project.tracks.iter().find(|track|track.kind==TrackKind::Screen));
     let cuts=track.and_then(|track|active.as_ref()?.project.video_transition_cuts(&track.id).ok()).unwrap_or_default();
-    let has_cut=cuts.iter().any(|cut|cut.from_clip_id==selected_clip());
-    let saved=track.and_then(|track|track.clips.iter().find(|clip|clip.id==selected_clip())).and_then(|clip|clip.transition_out);
+    let has_cut=cuts.iter().any(|cut|cut.from_clip_id==target());
+    let saved=track.and_then(|track|track.clips.iter().find(|clip|clip.id==target())).and_then(|clip|clip.transition_out);
     let kind=saved.map_or("none",|transition|transition.kind.key());
     let apply=use_callback(move |value:String|{
         let operation={let active=session.read();active.as_ref().ok_or_else(||"Open a project first.".to_string())
-            .and_then(|active|transition_style_edit(&active.project,&selected_clip(),&value))};
+            .and_then(|active|transition_style_edit(&active.project,&target(),&value))};
         match operation {
             Ok(operation)=>submit_editor_edit(operation,session,busy,error,can_undo,can_redo),
             Err(message)=>{let mut error=error;error.set(message);}

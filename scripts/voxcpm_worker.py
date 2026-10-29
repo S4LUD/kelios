@@ -36,6 +36,8 @@ def generation_arguments(text, options, reference):
         if not transcript or len(transcript) > 4000:
             raise ValueError("exact reference transcript required")
         args.update(prompt_wav_path=str(reference), prompt_text=transcript)
+        if description:
+            args.update(text=text, prompt_text=f"({description}){transcript.rstrip()} ")
     return args
 
 
@@ -106,11 +108,39 @@ def atomic_json(path, value):
     temporary.replace(path)
 
 
+def story_prompt(line, options, context):
+    """Style belongs at the start of the *combined* text, never its transcript.
+
+    VoxCPM concatenates prompt_text + target_text in continuation mode. Adding
+    a new instruction to target_text puts it mid-sentence, where it can be read
+    aloud, and storing it in the cache falsely says that the audio contains it.
+    """
+    description = options.get('description', '').strip()
+    prefix = f'({description})' if description else ''
+    if context and context.get('mode') in ('continuation', 'ref_continuation'):
+        styled = dict(context)
+        styled['prompt_text'] = prefix + context['prompt_text'].rstrip() + ' '
+        return line, styled
+    return prefix + line, context
+
+
+def validate_story_audio(audio, features, tts, line):
+    import numpy as np
+    # Upstream retries exhausted still return the final bad sample. Do not
+    # publish that sample or use it as conditioning for the rest of the story.
+    tokens = len(tts.text_tokenizer(line))
+    if features.shape[0] >= min(tokens * 6, 1499):
+        raise ArithmeticError('invalid_output')
+    if (not 480 <= audio.size <= 60 * 48000 or not np.isfinite(audio).all()
+            or np.mean(np.abs(audio) > 1.0) > 0.01):
+        raise ArithmeticError('invalid_output')
+
+
 def generate_story(model, text, options, reference, output, progress_output=None):
     """One bounded continuation session, one final PCM clip, measured guides.
 
-    Keep the original conditioning plus only the last passage, rather than
-    growing an unbounded prompt or restarting each sentence independently.
+    Keep the original conditioning plus the first accepted passage fixed.
+    Feeding later synthetic speech back into the next passage compounds drift.
     Checkpoints contain PCM/JSON only: no pickle or caller-supplied code.
     """
     import numpy as np
@@ -124,10 +154,12 @@ def generate_story(model, text, options, reference, output, progress_output=None
     if not lines or len(lines) > 500:
         raise ValueError('invalid story')
     args = generation_arguments(text, options, reference)
-    anchor = tts.build_prompt_cache(**{key:args[key] for key in
-        ('reference_wav_path', 'prompt_wav_path', 'prompt_text') if key in args}) if reference else None
+    anchor_args = {key:args[key] for key in ('reference_wav_path', 'prompt_wav_path', 'prompt_text') if key in args}
+    if options.get('mode') == 'ultimate':
+        anchor_args['prompt_text'] = options['reference_text'].strip()
+    anchor = tts.build_prompt_cache(**anchor_args) if reference else None
     context = anchor
-    fingerprint = hashlib.sha256(json.dumps([text, options], sort_keys=True).encode()).hexdigest()
+    fingerprint = hashlib.sha256(json.dumps([4, text, options], sort_keys=True).encode()).hexdigest()
     state_path = output / 'story-state.json'
     state = json.loads(state_path.read_text(encoding='utf-8')) if state_path.exists() else {
         'fingerprint':fingerprint, 'seed':secrets.randbits(32), 'completed':[]}
@@ -140,28 +172,32 @@ def generate_story(model, text, options, reference, output, progress_output=None
         joined.setparams((1,2,48000,0,'NONE','not compressed'))
         for index, line in enumerate(lines):
             path = output / f'story-{index}.wav'
-            spoken = generation_arguments(line, options, reference)['text']
             cached = state['completed'][index] if index < len(state['completed']) else None
             if cached:
                 if cached['sha256'] != hashlib.sha256(path.read_bytes()).hexdigest():
                     raise ValueError('story checkpoint is damaged')
                 # Restore audio/text conditioning without loading serialized tensors.
-                restored = tts.build_prompt_cache(prompt_text=spoken, prompt_wav_path=str(path))
-                context = dict(anchor or {})
-                context.update(prompt_text=spoken, audio_feat=restored['audio_feat'],
-                    mode='ref_continuation' if reference else 'continuation')
+                if index == 0:
+                    restored = tts.build_prompt_cache(prompt_text=line, prompt_wav_path=str(path))
+                    context = tts.merge_prompt_cache(anchor, (' ' if anchor and anchor.get('prompt_text') else '') + line, restored['audio_feat'])
             else:
-                audio, _, features = tts.generate_with_prompt_cache(target_text=spoken, prompt_cache=context,
-                    seed=(state['seed'] + index) % 2**32, inference_timesteps=10,
+                target, conditioned = story_prompt(line, options, context)
+                audio, _, features = tts.generate_with_prompt_cache(target_text=target, prompt_cache=conditioned,
+                    seed=state['seed'], inference_timesteps=10,
                     retry_badcase=True, retry_badcase_max_times=2, max_len=1500)
                 audio = np.asarray(audio.squeeze(0).cpu().numpy(), dtype=np.float32).reshape(-1)
-                if not 480 <= audio.size <= 60 * 48000 or not np.isfinite(audio).all():
-                    raise ArithmeticError('invalid_output')
+                validate_story_audio(audio, features, tts, line)
                 staged = path.with_suffix('.tmp')
                 sf.write(str(staged), np.clip(audio,-1.0,1.0),48000, subtype='PCM_16', format='WAV')
                 staged.replace(path)
-                # The fixed anchor remains intact; history is bounded to one passage.
-                context = tts.merge_prompt_cache(anchor, spoken, features)
+                # Only the first passage becomes a continuation anchor. Every
+                # later passage uses that same voice/context, without a chain
+                # of increasingly noisy synthetic references or random seeds.
+                if index == 0:
+                    context = tts.merge_prompt_cache(anchor, (' ' if anchor and anchor.get('prompt_text') else '') + line, features)
+                    successful_seed = getattr(tts, 'last_successful_seed', None)
+                    if isinstance(successful_seed, int):
+                        state['seed'] = successful_seed
                 state['completed'].append({'sha256':hashlib.sha256(path.read_bytes()).hexdigest()})
                 atomic_json(state_path, state)
             with wave.open(str(path), 'rb') as piece:

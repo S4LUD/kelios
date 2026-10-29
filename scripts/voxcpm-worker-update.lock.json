@@ -1,0 +1,20 @@
+{
+  "cpu": {
+    "url": "https://github.com/S4LUD/kelios-downloads/releases/download/voxcpm2-worker-fix-v2/Kelios-VoxCPM2-Worker-Fix-2-windows-x64-cpu.tar.gz",
+    "bytes": 68254177,
+    "sha256": "be8864955261ed77dbe76ae7c1e7080f9673ddb024c08aa350865bafa5467b9d",
+    "base_bundle_sha256": "308ac0ea4d011cb3b85399341b60e6c5d4e3e2700a4703353acd4cd2bd1c909f",
+    "compatible_base_bundles": [
+      "ffa938ec84c9048d265fe38e4c1ea80c6c8484ef6916ff95603d9d0dc0f3ddba"
+    ]
+  },
+  "gpu": {
+    "url": "https://github.com/S4LUD/kelios-downloads/releases/download/voxcpm2-worker-fix-v2/Kelios-VoxCPM2-Worker-Fix-2-windows-x64-gpu.tar.gz",
+    "bytes": 68259237,
+    "sha256": "e9bb4218d85cb1fc6377eaa3f880ac7a52aa34ca74181df4e04ec05581608007",
+    "base_bundle_sha256": "63526aff0033a32e24e2ba46ac6c2e0903166148b5d66979a935876813f9b342",
+    "compatible_base_bundles": [
+      "97e9ea15a74a71052ffe5f728f68f9d3bea6cfebeb5b1b00575f648d3126c718"
+    ]
+  }
+}

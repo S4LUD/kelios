@@ -39,6 +39,7 @@ struct NarrationJob {
 struct NarrationRecipe {
     text:String,start_ticks:u64,caption_track:Option<String>,caption_segment:Option<String>,
     story:bool,voice:kelios_project::NarrationOptions,voxcpm2:Option<kelios_project::VoxCpmOptions>,reference_name:Option<String>,
+    create_captions:bool,
 }
 impl NarrationJob {
     fn can_retry(&self,key:&str)->bool {
@@ -90,6 +91,7 @@ async fn begin_editor_narration(
     preview: Option<bool>,
     voxcpm2: Option<kelios_project::VoxCpmOptions>,
     story:Option<bool>,
+    create_captions:Option<bool>,
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
 ) -> OpResult<String> {
@@ -108,6 +110,7 @@ async fn begin_editor_narration(
     }
     let preview = preview.unwrap_or(false);
     let story=story.unwrap_or(false);
+    let create_captions=story && create_captions.unwrap_or(true);
     if story && (preview || voxcpm2.is_none() || caption_track_id.is_some()) {
         return OpResult::err("Choose VoxCPM2 and write a script for story narration.");
     }
@@ -206,7 +209,7 @@ async fn begin_editor_narration(
         use sha2::{Digest,Sha256};
         format!("{:x}",Sha256::digest(serde_json::json!({"parts":parts,"voice":voice,"voxcpm2":voxcpm2,
             "revision":expected_revision,"project":current.output_path,"preview":preview,
-            "captionTrack":caption_track_id,"captionSegment":caption_segment_id,"story":story}).to_string().as_bytes()))
+            "captionTrack":caption_track_id,"captionSegment":caption_segment_id,"story":story,"createCaptions":create_captions}).to_string().as_bytes()))
     };
     let mut temporary = match tempfile::Builder::new()
         .prefix("kelios-narration-")
@@ -237,7 +240,7 @@ async fn begin_editor_narration(
         }
     }
     *slot = Some(NarrationJob {
-        recipe:(!preview).then(||NarrationRecipe{text:script,start_ticks,caption_track:caption_track_id.clone(),caption_segment:caption_segment_id.clone(),story,voice:voice.clone(),voxcpm2:voxcpm2.clone(),reference_name:reference.as_ref().map(|r|r.name.clone())}),
+        recipe:(!preview).then(||NarrationRecipe{text:script,start_ticks,caption_track:caption_track_id.clone(),caption_segment:caption_segment_id.clone(),story,create_captions,voice:voice.clone(),voxcpm2:voxcpm2.clone(),reference_name:reference.as_ref().map(|r|r.name.clone())}),
         reference:reference.clone(),
         retry_key,
         id: id.clone(),

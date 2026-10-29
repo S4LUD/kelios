@@ -5,6 +5,7 @@ use super::voxcpm::installation::InstallJob;
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{collections::HashSet,io::Write,sync::Arc};
+#[path="voxcpm_update.rs"]pub(super) mod worker_update;
 
 pub fn check_id(id:&str)->Result<(),String>{if matches!(id,"kokoro"|"captions"|"voxcpm2"|"voxcpm2-story"|"voxcpm2-gpu"){Ok(())}else{Err("Unknown offline pack.".into())}}
 pub fn supported()->bool{cfg!(all(target_os="windows",target_arch="x86_64"))}
@@ -43,6 +44,13 @@ pub fn installed(root:&Path,id:&str)->bool{
         && root.join(if id=="kokoro"{"model/model.onnx"}else{"model/encoder.int8.onnx"}).is_file()
 }
 pub fn hint(id:&str)->u64{match id{"voxcpm2"=>5_230_000_000,"voxcpm2-gpu"=>2_557_305_444,"voxcpm2-story"=>270_000_000,"kokoro"=>700_000_000,_=>700_000_000}}
+pub fn download_hint(id:&str,root:&Path)->u64 {
+    if matches!(id,"voxcpm2-gpu"|"voxcpm2-story") && root.join("bundle.json").is_file() && !worker_update::current(root) {
+        let lock:Value=serde_json::from_str(include_str!("../../../../scripts/voxcpm-worker-update.lock.json")).unwrap_or_default();
+        return lock[if id=="voxcpm2-gpu"{"gpu"}else{"cpu"}]["bytes"].as_u64().unwrap_or_else(||hint(id));
+    }
+    hint(id)
+}
 pub fn client()->Result<reqwest::Client,String>{
     reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).read_timeout(Duration::from_secs(60))
         .timeout(Duration::from_secs(7200)).user_agent("Kelios-offline-packs/1")
@@ -219,9 +227,10 @@ fn inventory(root:&Path,base:&Path,job:&InstallJob,files:&mut Vec<Value>)->Resul
 pub async fn download(id:&str,destination:&Path,cache:&Path,job:Arc<InstallJob>)->Result<(),String>{
     check_id(id)?;if !supported(){return Err("These offline packs currently support Windows x64.".into());}
     if installed(destination,id){return Ok(());}
-    if destination.exists(){return Err("An incomplete pack folder already exists. Its contents were not changed.".into());}
+    let upgrading=destination.exists() && matches!(id,"voxcpm2-story"|"voxcpm2-gpu");
+    if destination.exists() && !upgrading{return Err("An incomplete pack folder already exists. Its contents were not changed.".into());}
     let parent=destination.parent().ok_or("Invalid pack destination.")?;std::fs::create_dir_all(parent).map_err(|_|"Cannot create pack storage.")?;
-    let needed=if id=="voxcpm2-gpu" {
+    let needed=if upgrading {512*1024*1024}else if id=="voxcpm2-gpu" {
         let lock:Value=serde_json::from_str(include_str!("../../../../scripts/voxcpm-gpu-runtime.lock.json")).map_err(|_|"Invalid GPU runtime lock.")?;
         let size=|key:&str|lock[key].as_u64().filter(|n|*n>0&&*n<=8*1024*1024*1024).ok_or("Invalid GPU runtime size.");
         // Parts + assembled archive + extracted runtime, with a 1 GiB margin.
@@ -231,11 +240,15 @@ pub async fn download(id:&str,destination:&Path,cache:&Path,job:Arc<InstallJob>)
     let temporary=tempfile::Builder::new().prefix(".offline-install-").tempdir_in(parent).map_err(|_|"Cannot stage the offline pack.")?;
     let stage=temporary.path().join("pack");std::fs::create_dir(&stage).map_err(|_|"Cannot stage the offline pack.")?;
     let client=client()?;let mut downloaded=Vec::new();
-    if matches!(id,"voxcpm2-story"|"voxcpm2-gpu") {
+    if upgrading {
+        worker_update::reuse(destination,&stage,id,&job)?;
+        worker_update::update(&client,&stage,id,cache,&job,&mut downloaded).await?;
+    }else if matches!(id,"voxcpm2-story"|"voxcpm2-gpu") {
         let runtime:Value=serde_json::from_str(if id=="voxcpm2-gpu"{include_str!("../../../../scripts/voxcpm-gpu-runtime.lock.json")}else{include_str!("../../../../scripts/voxcpm-story-runtime.lock.json")}).map_err(|_|"Invalid voice runtime lock.")?;
         job.file_count.store(1,Ordering::Release);
         let archive=runtime_asset(&client,&runtime,cache,&job,&mut downloaded).await?;
         extract_limited(&archive,&stage,true,&job,if id=="voxcpm2-gpu"{8*1024*1024*1024}else{4*1024*1024*1024})?;downloaded.push(archive);
+        worker_update::update(&client,&stage,id,cache,&job,&mut downloaded).await?;
         job.phase("verifying");super::voxcpm::verify_story_runtime(&stage,&job.cancel)?;
         if id=="voxcpm2-gpu" && !super::voxcpm::gpu_installed(&stage){return Err("This pack does not support device selection.".into());}
     }else if id=="voxcpm2" {
@@ -250,6 +263,7 @@ pub async fn download(id:&str,destination:&Path,cache:&Path,job:Arc<InstallJob>)
             let asset=fetch(&client,&url,text(file,"sha256")?,file["size"].as_u64().ok_or("Invalid model size.")?,cache,&job).await?;
             copy(&asset,&stage.join("model").join(path),&job)?;downloaded.push(asset);
         }
+        worker_update::update(&client,&stage,id,cache,&job,&mut downloaded).await?;
         job.phase("verifying");super::voxcpm::verify(&stage,&job.cancel)?;
     }else{
         let voice=id=="kokoro";
@@ -289,7 +303,7 @@ pub async fn download(id:&str,destination:&Path,cache:&Path,job:Arc<InstallJob>)
         if voice{VoiceSynth::open_cancellable(stage.clone(),&job.cancel)?;}else{Recognizer::open_cancellable(stage.clone(),&job.cancel)?;}
     }
     job.check_cancel()?;job.phase("finishing");
-    std::fs::rename(&stage,destination).map_err(|_|"Cannot activate the offline pack. No previous installation was replaced.")?;
+    worker_update::publish(&stage,destination,&job)?;
     // Exact app-owned, verified cache paths only; installed files persist.
     for path in downloaded{let _=std::fs::remove_file(path);}
     Ok(())

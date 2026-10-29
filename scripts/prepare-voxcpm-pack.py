@@ -101,7 +101,7 @@ print(json.dumps(rows))
             raise ValueError("Pack contains symbolic links; materialize runtime files before distribution")
         if path.is_file() and path != pack / "bundle.json":
             files.append({"path":path.relative_to(pack).as_posix(),"sha256":digest(path)})
-    (pack / "bundle.json").write_text(json.dumps({"version":1,"engine":"voxcpm2","story_protocol":2,"device_protocol":1,"target":f"{system}-{machine}","files":files},indent=2),encoding="utf-8")
+    (pack / "bundle.json").write_text(json.dumps({"version":1,"engine":"voxcpm2","story_protocol":2,"story_prompt_revision":4,"device_protocol":1,"target":f"{system}-{machine}","files":files},indent=2),encoding="utf-8")
 
 
 def main():

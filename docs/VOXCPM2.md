@@ -37,11 +37,22 @@ publishing a partial set of clips. Existing audio is preserved.
 scripts. It produces one continuous audio clip at the original playhead position.
 It does not automatically retime captions or media.
 
+**Create captions** defaults on. When the project has no captions, it adds
+sentence captions from the measured audio ranges; existing captions are kept.
+This does not create word alignment or karaoke timing.
+
 The model loads once. Sentence/newline passages are capped at 240 characters;
-each uses the original voice reference and the preceding passage's text/acoustic
-features through the pinned prompt-cache API. History stays bounded. Independent
+each uses the original voice reference and a fixed continuation cache built from
+the first accepted passage through the pinned prompt-cache API. The story seed
+stays fixed. Later synthetic passages never feed back into the reference, which
+prevents a chain of accumulating artifacts. History stays bounded. Independent
 narration uses native sections of at most 300 characters. Neither path promises
 identical prosody or unlimited script length.
+
+Delivery guidance prefixes the complete conditioning text once. Continuation
+transcripts contain only spoken words; instructions are never added between
+sentences or stored as spoken history. Failed length checks and excessive
+clipping reject a passage before it can condition subsequent passages.
 
 Story checkpoints contain PCM, a seed and JSON metadata. Exact failed requests
 can resume completed passages in the same app session. Changing settings,
@@ -108,6 +119,18 @@ Generation uses local paths, offline environment flags and a network-connect
 guard. Install only trusted packs: their executable code is not sandboxed, and
 manifest hashes detect corruption rather than replace publisher authentication.
 Model checksums are pinned separately in native code.
+
+Worker correction 2 requires `story_prompt_revision: 4`. Existing CPU/GPU packs
+receive a pinned worker-only update of about 68 MB; model weights and dependency
+binaries are verified and reused. Installation stages replacements separately
+and restores the previous runtime if activation fails. Old generated audio must
+be regenerated; a runtime update cannot repair instructions already spoken.
+
+English word sync matches the ordered caption words across neighboring caption
+boundaries, tolerates up to 250 ms boundary jitter, and treats punctuation such
+as em dashes as word boundaries. Caption text is preserved. Missing, additional
+or different speech rejects the batch with a caption-specific error; timestamps
+are not fabricated. Progress counts 25-second source-audio chunks, not sentences.
 
 Pinned model and code revisions live in `scripts/voxcpm-model.lock.json`.
 Upstream sources: [VoxCPM](https://github.com/OpenBMB/VoxCPM) and the

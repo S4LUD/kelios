@@ -271,9 +271,11 @@ pub(super) fn EditorWindow(
     use_context_provider(||editor_playback::EditorPlaybackFeedback {error});
     let mut ai_panel_open = use_signal(|| false);
     let mut timeline_expanded=use_signal(||false);
+    let mut transition_target=use_signal(String::new);
     let open_transition=use_callback(move |clip_id:String| {
         let transition=if timeline_expanded(){editor_playback::capture_editor_layout_transition("#editor-timeline")}else{None};
-        if *selected_clip.peek()!=clip_id {selected_clip.set(clip_id);}
+        transition_target.set(clip_id);
+        selected_clip.set(String::new());
         let mut tool=active_tool;if tool.peek().as_str()!="transitions" {tool.set("transitions".into());}
         tools_panel_open.set(true);ai_panel_open.set(false);timeline_expanded.set(false);
         editor_playback::animate_editor_layout_transition(transition);
@@ -281,7 +283,7 @@ pub(super) fn EditorWindow(
             let _=document::eval("document.getElementById('editor-transition-title')?.focus({preventScroll:true});");
         });
     });
-    use_context_provider(||editor_transitions::TransitionActions {open:open_transition});
+    use_context_provider(||editor_transitions::TransitionActions {open:open_transition,target:transition_target});
     use_effect(move || {if timeline_expanded(){element_settings_open.set(false);}});
     let mut ai_comparison=use_signal(||None::<EditorSessionInfo>);
     let ai_comparison_time=use_signal(||0.0);
@@ -347,6 +349,7 @@ pub(super) fn EditorWindow(
                         // identity changes, not on background timeline edits.
                         let name_changed = editor_name_identity_changed(session.read().as_ref(), &next);
                         if name_changed {
+                            transition_target.set(String::new());
                             timeline_expanded.set(false);
                             let mut draft = video_adjustment_draft;
                             draft.set(None);

@@ -314,7 +314,6 @@ pub(super) fn use_preview_clock(
                         position_editor_camera_overlay();
                         let active = session.read();
                         if let Some(project) = active.as_ref().map(|active| &active.project) {
-                            apply_editor_caption_overlay(project, playback_playhead());
                             let ticks_per_second = project.timebase.ticks_per_second.max(1);
                             let timeline_ticks = (playback_playhead().max(0.0)
                                 * f64::from(ticks_per_second))
@@ -339,6 +338,9 @@ pub(super) fn use_preview_clock(
                         }
                     }
                     if let Some(active) = session.peek().as_ref() {
+                        // Captions follow paused seeks even when there is no
+                        // video decoder (images/gaps) or the layout is unchanged.
+                        apply_editor_caption_overlay(&active.project, clock_timeline);
                         let ticks = (playback_playhead().max(0.0)
                             * f64::from(active.project.timebase.ticks_per_second.max(1)))
                         .round() as u64;

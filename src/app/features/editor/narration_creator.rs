@@ -176,6 +176,7 @@ struct NarrationActivity {id:String,output_path:String,elapsed_seconds:u64,statu
 struct NarrationRecipe {
     text:String,start_ticks:u64,caption_track:Option<String>,caption_segment:Option<String>,
     story:bool,voice:kelios_project::NarrationOptions,voxcpm2:Option<kelios_project::VoxCpmOptions>,reference_name:Option<String>,
+    #[serde(default)]create_captions:bool,
 }
 
 /// A native job remains visible after its editor has unmounted. Returning to
@@ -218,6 +219,7 @@ pub(super) fn NarrationCreator(
     let mut caption_segment = use_signal(|| None::<String>);
     let mut engine=use_signal(||"kokoro".to_owned());
     let mut story=use_signal(||true);
+    let mut create_captions=use_signal(||true);
     let mut story_ready=use_signal(||false);
     let mut retain_reference=use_signal(||false);
     let vox=voxcpm_controls::use_vox_state(open,engine,retain_reference);
@@ -318,7 +320,7 @@ pub(super) fn NarrationCreator(
                         let ticks=session.peek().as_ref().map_or(1,|s|s.project.timebase.ticks_per_second.max(1));
                         generation_position.set(recipe.start_ticks as f64/f64::from(ticks));
                         text.set(recipe.text);caption_track.set(recipe.caption_track);caption_segment.set(recipe.caption_segment);
-                        story.set(recipe.story);voice_id.set(recipe.voice.voice_id);
+                        story.set(recipe.story);create_captions.set(recipe.create_captions);voice_id.set(recipe.voice.voice_id);
                         if let Some(options)=recipe.voxcpm2 {engine.set("voxcpm2".into());vox.restore(options,recipe.reference_name);}
                         else {engine.set("kokoro".into());}
                     }
@@ -458,7 +460,7 @@ pub(super) fn NarrationCreator(
         f64::from(active.project.timebase.ticks_per_second.max(1))
     });
     let story_enabled=engine()=="voxcpm2" && caption_track().is_none() && story();
-    let ready = (!story_enabled || story_ready() || !vox.needs_story_runtime()) && (if engine()=="voxcpm2"{vox.ready()}else{kokoro_ready()}) && if caption_track().is_some() {
+    let ready = (engine()!="voxcpm2" || story_ready() || !vox.needs_story_runtime()) && (if engine()=="voxcpm2"{vox.ready()}else{kokoro_ready()}) && if caption_track().is_some() {
         transcript
             .as_ref()
             .is_some_and(|track| !track.segments.is_empty())
@@ -485,10 +487,11 @@ pub(super) fn NarrationCreator(
                     let options=kelios_project::NarrationOptions{voice_id:voice_id(),speed_percent:100};
                     let advanced=if engine()=="voxcpm2"{Some(vox.options())}else{None};
                     let story_request=story_enabled;
+                    let captions_request=story_request && create_captions();
                     spawn(async move{
-                        let result=caption_call::<String>("begin_editor_narration",serde_json::json!({"text":voice_text,"startTicks":start,"captionTrackId":caption_id,"captionSegmentId":segment_id,"expectedRevision":revision,"voice":options,"preview":false,"voxcpm2":advanced,"story":story_request})).await;
+                        let result=caption_call::<String>("begin_editor_narration",serde_json::json!({"text":voice_text,"startTicks":start,"captionTrackId":caption_id,"captionSegmentId":segment_id,"expectedRevision":revision,"voice":options,"preview":false,"voxcpm2":advanced,"story":story_request,"createCaptions":captions_request})).await;
                         match result {
-                            Ok(id) if epoch.try_read().ok().is_some_and(|e|*e==started)=>{request.set(id);open.set(false);},
+                            Ok(id) if epoch.try_read().ok().is_some_and(|e|*e==started)=>{request.set(id);},
                             Ok(id)=>{let _=caption_call::<serde_json::Value>("cancel_editor_narration",serde_json::json!({"requestId":id})).await;},
                             Err(message) if epoch.try_read().ok().is_some_and(|e|*e==started)=>{busy.set(false);retain_reference.set(false);error.set(message);},
                             _=>{}
@@ -589,7 +592,14 @@ pub(super) fn NarrationCreator(
                             span {"Story narration"}
                             InfoHint {label:"Story narration",text:"Keeps speech context between sentences and creates one audio clip with sentence timing guides. Guides include pauses. Drag media edges to snap to them; they do not appear in exports."}
                         }
-                        if story() && vox.needs_story_runtime() {
+                        if story() {
+                            label {class:"voiceover-story-toggle",
+                                input {r#type:"checkbox",aria_label:"Create captions",checked:create_captions(),disabled:busy()||applying(),onchange:move |event|create_captions.set(event.checked())}
+                                span {"Create captions"}
+                                InfoHint {label:"Story captions",text:"Adds sentence captions using the finished audio's sentence timing. Existing captions are kept. Word highlighting needs a separate word sync."}
+                            }
+                        }
+                        if vox.needs_story_runtime() {
                             offline_pack_controls::OfflinePackControl {pack_id:"voxcpm2-story",enabled:open,
                                 on_ready:move |ready|story_ready.set(ready)}
                         }

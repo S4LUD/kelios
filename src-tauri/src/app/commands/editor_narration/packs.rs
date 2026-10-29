@@ -8,7 +8,7 @@ pub(super) fn get_editor_offline_pack_status(pack_id:String,app:tauri::AppHandle
     if !editor_proposal_caller_allowed(&window){return OpResult::err("Trusted editor required.");}
     let root=match packs::root(&app,&pack_id){Ok(root)=>root,Err(e)=>return OpResult::err(e)};
     let state=installation::status();
-    OpResult::ok(PackState{installed:packs::installed(&root,&pack_id),supported:packs::supported(),download_bytes_hint:packs::hint(&pack_id),job:if state.pack_id==pack_id{Some(state)}else{None}})
+    OpResult::ok(PackState{installed:packs::installed(&root,&pack_id),supported:packs::supported(),download_bytes_hint:packs::download_hint(&pack_id,&root),job:if state.pack_id==pack_id{Some(state)}else{None}})
 }
 #[tauri::command]
 pub(super) async fn begin_editor_offline_pack_download(pack_id:String,app:tauri::AppHandle,window:tauri::WebviewWindow)->OpResult<bool>{

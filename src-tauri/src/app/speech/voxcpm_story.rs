@@ -8,10 +8,10 @@ struct SampleCue {text:String,start_samples:u64,end_samples:u64}
 pub fn story_installed(root:&Path)->bool {
     std::fs::read(root.join("bundle.json")).ok().filter(|bytes|bytes.len()<=2*1024*1024)
         .and_then(|bytes|serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .is_some_and(|value|value["story_protocol"].as_u64()==Some(2)) && executable(root).is_file()
+        .is_some_and(|value|value["story_protocol"].as_u64()==Some(2)) && super::super::packs::worker_update::current(root) && executable(root).is_file()
 }
 pub fn verify_story_runtime(root:&Path,cancel:&AtomicBool)->Result<(),String> {
-    if !story_installed(root){return Err("Download the story narration runtime first.".into());}
+    if !story_installed(root){return Err("Download the updated voice runtime first. Your installed model is reused.".into());}
     let (manifest,_)=read_manifest(root)?;
     let canonical=dunce::canonicalize(root).map_err(|_|"Story runtime is unavailable.")?;
     for entry in manifest.files.iter().filter(|entry|!entry.path.starts_with("model/")) {

@@ -104,14 +104,14 @@ pub(super) fn ProjectsScreen(
                                         } else {
                                             Clapperboard { size: 28, stroke_width: 2 }
                                         }
-                                    }
                                     span { class: "project-picker-copy",
-                                        b { "{recording.name}" }
+                                        b { title:"{recording.name}","{recording.name}" }
                                         if let Some(message) = recording.load_error.as_ref() {
                                             small { class: "project-picker-error", "{message}" }
                                         } else {
                                             small { {project_summary(recording)} }
                                         }
+                                    }
                                     }
                                 }
                                 if !selecting() { button {

@@ -86,3 +86,46 @@ fn fixture()->(ProjectManifest,String,String,Vec<TranscriptWord>) {
     p.tracks[0].muted=false;p.tracks[0].clips[0].audio.muted=true;
     assert!(p.caption_word_intervals(&p.transcripts[0].segments[0]).is_empty());
 }
+
+#[test] fn punctuation_boundaries_keep_caption_text_and_match_separately_spoken_words() {
+    let (mut p,track,id,_)=fixture();
+    let text="It—even now—doesn't stop.";
+    p.apply_edit(EditOperation::SetTranscriptSegmentText{transcript_id:p.transcripts[0].id.clone(),segment_id:id.clone(),text:text.into()}).unwrap();
+    let words=["It","even","now","doesn't","stop"].into_iter().enumerate().map(|(i,text)|TranscriptWord {
+        id:format!("heard-{i}"),text:text.into(),start_ticks:100_000+i as u64*500_000,end_ticks:400_000+i as u64*500_000,
+    }).collect::<Vec<_>>();
+    assert_eq!(p.sync_caption_words(&track,&words).unwrap(),5);
+    assert_eq!(p.transcripts[0].segments[0].text(),text);
+    assert_eq!(p.caption_word_sync[&id].text,text);p.validate().unwrap();
+    assert_eq!(&text[p.caption_word_sync[&id].words[0].text_start..p.caption_word_sync[&id].words[0].text_end],"It—");
+}
+
+#[test] fn neighboring_caption_boundary_jitter_does_not_assign_the_word_to_the_wrong_sentence() {
+    let (mut p,track,id,_)=fixture();
+    p.apply_edit(EditOperation::SetTranscriptSegmentText{transcript_id:p.transcripts[0].id.clone(),segment_id:id.clone(),text:"Hello".into()}).unwrap();
+    p.apply_edit(EditOperation::SetCaptionTiming{segment_id:id,start_ticks:0,end_ticks:1_000_000}).unwrap();
+    p.apply_edit(EditOperation::AddCaption{start_ticks:1_000_000,end_ticks:3_000_000,text:"world".into()}).unwrap();
+    let words=vec![TranscriptWord{id:"a".into(),text:"hello".into(),start_ticks:980_000,end_ticks:1_080_000},
+        TranscriptWord{id:"b".into(),text:"world".into(),start_ticks:1_200_000,end_ticks:1_500_000}];
+    assert_eq!(p.sync_caption_words(&track,&words).unwrap(),2);p.validate().unwrap();
+    let before=p.clone();let mut wrong=words;wrong[1].text="elsewhere".into();
+    let error=p.sync_caption_words(&track,&wrong).unwrap_err();assert!(error.contains("Caption 2"));assert!(error.contains("elsewhere"));assert_eq!(p,before);
+}
+
+#[test]
+#[ignore="Read-only local ASR/cue fixture; never writes the original project or audio"]
+fn generated_story_words_sync_against_measured_local_recognition() {
+    #[derive(Deserialize)]struct Fixture {duration_ticks:u64,cues:Vec<StoryCue>,words:Vec<TranscriptWord>}
+    let path=std::env::var_os("KELIOS_SYNC_FIXTURE").expect("Set a local recognition fixture");
+    let fixture:Fixture=serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let mut p=ProjectManifest::new("local-sync",fixture.duration_ticks as f64/1_000_000.0,30);
+    p.assets.push(ProjectAsset{id:"voice".into(),kind:AssetKind::Audio,display_name:None,is_element:false,generated:true,
+        relative_path:"voice.wav".into(),duration_ticks:fixture.duration_ticks,waveform:None});
+    p.apply_edit(EditOperation::AddAssetToTimeline{asset_id:"voice".into(),timeline_start_ticks:0,as_element:false}).unwrap();
+    let clip=p.tracks.iter().flat_map(|track|&track.clips).find(|clip|clip.asset_id=="voice").unwrap().id.clone();
+    p.narration_guides.insert("voice".into(),fixture.cues);p.install_story_captions(&clip).unwrap();
+    let track=p.transcripts[0].source_track_id.clone().unwrap();
+    let count=p.sync_caption_words(&track,&fixture.words).unwrap();p.validate().unwrap();
+    assert!(p.transcripts[0].segments.iter().all(|segment|p.caption_sync_state(segment)==CaptionSyncState::Aligned));
+    println!("Synced {count} measured words across {} story captions",p.transcripts[0].segments.len());
+}

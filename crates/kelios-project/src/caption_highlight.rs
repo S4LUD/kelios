@@ -80,30 +80,17 @@ impl ProjectManifest {
         let track=self.tracks.iter().find(|track|track.id==track_id).ok_or("Audio track is unavailable.")?;
         let transcript=self.transcripts.first().ok_or("Add captions first.")?;
         if !matches!(transcript.language.as_str(),"und"|"en"|"en-US"|"en-GB") {return Err("Word sync currently supports English audio and captions only.".into());}
-        if recognized.len()>100_000{return Err("Too many words to sync.".into());}
+        let matched=caption_word_alignment::matched_words(&transcript.segments,recognized,self.timebase.ticks_per_second)?;
         let mut next=std::collections::BTreeMap::new();let mut count=0;
-        for segment in &transcript.segments {
+        for (segment,words) in transcript.segments.iter().zip(matched) {
             let text=segment.text();
-            if text.chars().any(|ch|ch.is_alphabetic()&&!ch.is_ascii()) {return Err("Word sync currently supports English audio and captions only.".into());}
-            let words=recognized.iter().filter(|word|{
-                let midpoint=word.start_ticks.saturating_add(word.end_ticks.saturating_sub(word.start_ticks)/2);
-                segment.start_ticks<=midpoint && midpoint<segment.end_ticks
-            }).collect::<Vec<_>>();
-            let tokens=text.split_whitespace().collect::<Vec<_>>();
-            if tokens.len()!=words.len() || words.is_empty(){return Err("Speech does not match the caption text or timing. Check the selected audio and caption length. Existing timing was kept.".into());}
-            let normalize=|value:&str|value.chars().filter(|ch|ch.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
-            if tokens.iter().zip(&words).any(|(token,word)|normalize(token).is_empty() || normalize(token)!=normalize(&word.text)) {
-                return Err("Speech does not match the caption text. Correct the text or choose the matching audio, then sync again. Existing timing was kept.".into());
-            }
-            let first=words[0].start_ticks;let last=words.last().unwrap().end_ticks;
+            let first=words[0].1.start_ticks;let last=words.last().unwrap().1.end_ticks;
             let clip=track.clips.iter().find(|clip|clip.timeline_start_ticks<=first && clip.timeline_start_ticks.saturating_add(clip.duration_ticks)>=last)
                 .ok_or("A caption crosses audio clips. Split that caption at the audio boundary before syncing." )?;
             let asset=self.assets.iter().find(|asset|asset.id==clip.asset_id).ok_or("Audio source is missing.")?;
-            let mut offset=0;let mut mapped=Vec::new();
-            for (token,word) in tokens.iter().zip(words) {
-                let begin=offset+text[offset..].find(token).ok_or("Invalid caption text.")?;
-                offset=begin+token.len();
-                mapped.push(SyncedCaptionWord{text_start:begin,text_end:offset,
+            let mut mapped=Vec::new();
+            for (token,word) in words {
+                mapped.push(SyncedCaptionWord{text_start:token.start,text_end:token.end,
                     source_start_ticks:clip.source_start_ticks.saturating_add(clip.source_offset_at(word.start_ticks-clip.timeline_start_ticks)),
                     source_end_ticks:clip.source_start_ticks.saturating_add(clip.source_offset_at(word.end_ticks-clip.timeline_start_ticks))});
             }

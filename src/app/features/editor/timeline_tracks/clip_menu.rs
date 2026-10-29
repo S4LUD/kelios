@@ -83,6 +83,7 @@ pub(super) fn render_clip_menu(
                     timeline_selection::SelectionActions {target:menu.clip_id.clone(),on_close:move |_|clip_speed_menu.set(None)}
                 } else if menu.audio {
                     timeline_selection::LinkControls {menu:true}
+                    story_guide_timeline::GuideToggle {clip_id:menu.clip_id.clone(),on_close:move |_|clip_speed_menu.set(None)}
                     if narration_creator::can_export_voice(project,&menu.clip_id) {
                         button {class:"dropdown-option",role:"menuitem",disabled:busy()||editor_commands::editor_edits_pending(),
                             onclick:{let id=menu.clip_id.clone();let owner=(menu.owner_path.clone(),menu.owner_session.clone());move |_|{

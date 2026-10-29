@@ -101,6 +101,11 @@ pub(super) fn apply_narration(
                         as_element: false,
                     })
                     .map_err(|e| e.to_string())?;
+                if job.recipe.as_ref().is_some_and(|recipe|recipe.create_captions) && candidate.narration_guides.contains_key(&asset_id) {
+                    let clip=candidate.tracks.iter().flat_map(|track|&track.clips).find(|clip|clip.asset_id==asset_id)
+                        .ok_or("Story audio clip is unavailable.")?.id.clone();
+                    candidate.install_story_captions(&clip)?;
+                }
             }
             asset_ids.push(asset_id);
         }

@@ -257,28 +257,7 @@ pub(super) fn TimelineTracks(
                     div { class: "timeline-add-spacer", aria_hidden: "true" }
                 }
             }
-            if track.clips.iter().any(|clip|project.narration_guides.contains_key(&clip.asset_id)) {
-                div {class:"timeline-track-row timeline-recorded-audio-row timeline-story-guide-row",
-                    div {class:"timeline-track-label",title:"Narration sentence guides",lucide_dioxus::TextQuote {size:15}}
-                    div {class:"timeline-lane",aria_label:"Narration sentence guides",
-                        for clip in &track.clips {
-                            for (index,cue) in project.story_cues_for_clip(clip).into_iter().enumerate() {
-                                button {r#type:"button",class:if playhead_seconds()>=cue.start_ticks as f64/f64::from(ticks_per_second.max(1)) && playhead_seconds()<cue.end_ticks as f64/f64::from(ticks_per_second.max(1)) {"timeline-clip timeline-story-cue active"}else{"timeline-clip timeline-story-cue"},
-                                    key:"{clip.id}-cue-{index}",
-                                    style:format!("left:{:.8}%;width:{:.8}%;",time_map.percent(cue.start_ticks),(time_map.percent(cue.end_ticks)-time_map.percent(cue.start_ticks)).max(0.0)),
-                                    title:format!("{}–{} · {}",fmt_timeline_time(cue.start_ticks as f64/f64::from(ticks_per_second.max(1)),true),fmt_timeline_time(cue.end_ticks as f64/f64::from(ticks_per_second.max(1)),true),cue.text),
-                                    aria_label:format!("Sentence {}: {}",index+1,cue.text),
-                                    "data-cue-start":cue.start_ticks.to_string(),"data-cue-end":cue.end_ticks.to_string(),
-                                    onpointerdown:move |event|event.stop_propagation(),
-                                    onclick:move |event|{event.stop_propagation();playing.set(false);let seconds=cue.start_ticks as f64/f64::from(ticks_per_second.max(1));playhead_seconds.set(seconds);if let Some(media)=editor_preview_media(){let _=media.pause();}seek_editor_media_to_timeline(seconds,false);},
-                                    span {"{index+1}. {cue.text}"}
-                                }
-                            }
-                        }
-                    }
-                    div {class:"timeline-add-spacer"}
-                }
-            }
+            {story_guide_timeline::render_guides(&project,track,&time_map,drag_snapshot.as_ref(),&drag_positions,playing,playhead_seconds,trim_edge)}
         }
         {render_clip_menu(&project,signals,visible_menu,menu_closing)}
     }

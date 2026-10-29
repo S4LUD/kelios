@@ -89,9 +89,8 @@ pub(super) fn ProjectPicker() -> Element {
                                         } else {
                                             Clapperboard { size: 28, stroke_width: 2 }
                                         }
-                                    }
                                     span { class: "project-picker-copy",
-                                        b { "{recording.name}" }
+                                        b { title:"{recording.name}","{recording.name}" }
                                         if let Some(message) = recording.load_error.as_ref() {
                                             small { class: "project-picker-error", "{message}" }
                                         } else { small {
@@ -105,6 +104,7 @@ pub(super) fn ProjectPicker() -> Element {
                                                     .unwrap_or_default()
                                             )}
                                         } }
+                                    }
                                     }
                                 }
                                 if !selecting() { button {

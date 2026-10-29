@@ -192,6 +192,11 @@ impl TimelineScrub {
         };
         let duration = geometry.map.duration as f64 / f64::from(geometry.map.ticks_per_second);
         sync_editor_playback_readouts(target, duration);
+        // The requested clock owns captions and overlays. A busy video decoder
+        // may defer its frame, but must not hold the rest of the preview back.
+        if *self.playhead.peek() != target {
+            self.playhead.set(target);
+        }
         // Let an in-flight decoder seek finish before issuing another one.
         // Keep only the latest target; release always forces the exact final seek.
         let busy = editor_preview_media().is_some_and(|media| {
@@ -208,9 +213,6 @@ impl TimelineScrub {
         let Some(target) = self.state.write().pending.take() else {
             return;
         };
-        if *self.playhead.peek() != target {
-            self.playhead.set(target);
-        }
         seek_editor_media_to_timeline(target, false);
     }
     pub(super) fn finish(mut self, pointer: Option<i32>, client_x: Option<f64>) {

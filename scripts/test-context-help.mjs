@@ -55,7 +55,7 @@ for (const label of ['Voice reference audio', 'VoxCPM2']) {
   label+' help must share a row with its text');
 }
 assert.match(read('assets/editor/09-creator.css'),/\.voiceover-note-with-help\s*\{[^}]*display:flex;[^}]*align-items:center;/);
-for(const required of ['description_count','DESCRIPTION_MAX_CHARS','aria_invalid:description_error.is_some()','I own this voice or have permission','CPU only · Slow generation · High memory use','Reference: 1–30 seconds'])assert(vox.includes(required),'Keep visible: '+required);
+for(const required of ['description_count','DESCRIPTION_MAX_CHARS','aria_invalid:description_error.is_some()','I own this voice or have permission','Large model · Speed depends on your device','Reference: 1–30 seconds'])assert(vox.includes(required),'Keep visible: '+required);
 assert.match(read('src/app/features/editor/automatic_captions.rs'),/p \{class:"voiceover-note","Applying replaces existing captions\."\}/);
 assert.doesNotMatch(read('src/app/features/editor/editor_export.rs'),/Free: up to|Kelios watermark|request_pro/);
 assert.match(read('src/app/features/editor/editor_tools/elements_panel.rs'),/p \{class:"editor-panel-hint","Blur is not secure redaction\."\}/);

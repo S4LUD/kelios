@@ -30,7 +30,7 @@ body:has(.project-picker-window) { min-height: 0; overflow: hidden; color-scheme
 .project-picker-header > button:hover { color: var(--project-text); background: rgba(57,71,118,.09); filter: none; transform: none; }
 .project-picker-content { min-height: 0; padding: 20px 24px 24px; overflow-y: auto; scrollbar-color: rgba(68,78,111,.34) transparent; }
 .project-picker-grid { display: grid; align-content: start; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 16px; }
-.project-picker-card { position: relative; min-width: 0; overflow: hidden; background: var(--project-card); border-radius: 14px; box-shadow: 0 8px 22px rgba(22,28,48,.1); transition: background-color 150ms ease, box-shadow 150ms ease; }
+.project-picker-card { position: relative; isolation: isolate; display: flex; min-width: 0; overflow: hidden; flex-direction: column; background: transparent; border-radius: 0; box-shadow: none; }
 .project-picker-card.selected { outline: 2px solid var(--accent); outline-offset: -2px; }
 .project-selection-controls { display: flex; min-width: 0; flex: 0 0 auto; align-items: center; gap: 8px; background: transparent; }
 .project-selection-controls:empty { display: none; }
@@ -47,23 +47,22 @@ button.project-selection-toggle { width: 84px; }
 .project-selection-checkbox { position: absolute; z-index: 2; top: 10px; left: 10px; width: 22px; height: 22px; min-height: 0; margin: 0; padding: 0; accent-color: var(--accent); cursor: pointer; }
 .project-selection-delete-list { max-height: 160px; padding-left: 20px; overflow-y: auto; color: var(--project-text); font-size: 12px; }
 .project-selection-delete-list li { margin-bottom: 4px; overflow-wrap: anywhere; }
-.project-picker-card:hover,
-button.project-picker-open { display: flex; width: 100%; min-width: 0; min-height: 0; padding: 0; align-items: stretch; flex-direction: column; color: var(--project-text); text-align: left; background: transparent; border: 0; border-radius: 0; box-shadow: none; }
+button.project-picker-open { position: relative; z-index: 0; display: flex; width: 100%; min-width: 0; min-height: 0; padding: 0; align-items: stretch; flex-direction: column; color: var(--project-text); text-align: left; background: transparent; border: 0; border-radius: 0; box-shadow: none; }
 button.project-picker-open:hover { background: transparent; filter: none; transform: none; }
-.project-picker-thumbnail { display: grid; width: 100%; aspect-ratio: 16 / 9; place-items: center; overflow: hidden; color: var(--project-faint); background: rgba(36,43,67,.09); }
-.project-picker-thumbnail img { display: block; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
-.project-picker-copy { display: flex; min-width: 0; padding: 11px 13px 13px; flex-direction: column; gap: 4px; }
-.project-picker-copy b { overflow: hidden; font-size: 13px; font-weight: 620; text-overflow: ellipsis; white-space: nowrap; }
-.project-picker-copy small { overflow: hidden; color: var(--project-soft); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-button.project-picker-delete { position: absolute; z-index: 2; top: 9px; right: 9px; display: grid; width: 34px; min-width: 34px; height: 34px; min-height: 34px; padding: 0; place-items: center; color: #fff; background: rgba(36,43,67,.76); border-radius: 9px; box-shadow: 0 5px 14px rgba(22,28,48,.15); opacity: 0; backdrop-filter: blur(8px); transition: opacity 150ms ease, background-color 150ms ease; }
-.project-picker-card:hover button.project-picker-delete,
-.project-picker-card:focus-within button.project-picker-delete { opacity: 1; }
+.project-picker-thumbnail { position: relative; display: grid; width: 100%; aspect-ratio: 16 / 9; place-items: center; overflow: hidden; color: var(--project-faint); background: rgba(36,43,67,.09); }
+.project-picker-thumbnail img { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+.project-picker-thumbnail::after { content: ""; position: absolute; z-index: 1; inset: 0; background: rgba(0,0,0,.25); opacity: 0; pointer-events: none; transition: opacity 160ms ease; }
+@media (hover:hover) { .project-picker-card:hover .project-picker-thumbnail::after { opacity: 1; } }
+.project-picker-copy { position: absolute; z-index: 2; right: 0; bottom: 0; left: 0; display: flex; min-width: 0; padding: 24px 10px 9px; flex-direction: column; gap: 3px; color: #fff; background: linear-gradient(transparent,rgba(5,8,16,.85)); text-shadow: 0 1px 2px rgba(0,0,0,.5); pointer-events: none; }
+.project-picker-copy b { overflow: hidden; font-size: 12px; font-weight: 620; text-overflow: ellipsis; white-space: nowrap; }
+.project-picker-copy small { overflow: hidden; color: rgba(255,255,255,.78); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+button.project-picker-delete { position: absolute; z-index: 3; top: 9px; right: 9px; display: grid; width: 34px; min-width: 34px; height: 34px; min-height: 34px; padding: 0; place-items: center; color: #fff; background: rgba(36,43,67,.76); border-radius: 9px; box-shadow: 0 5px 14px rgba(22,28,48,.15); opacity: 1; backdrop-filter: blur(8px); transition: background-color 150ms ease; }
 button.project-picker-delete:hover { background: #cf5264; filter: none; transform: none; }
 .project-picker-empty { display: grid; min-height: 100%; place-content: center; justify-items: center; gap: 8px; color: var(--project-soft); text-align: center; }
 .project-picker-empty h2 { color: var(--project-text); font-size: 18px; }
 .project-picker-empty p { font-size: 12px; }
 .project-picker-error { position: absolute; right: 24px; bottom: 22px; left: 24px; z-index: 20; padding: 10px 12px; color: #963747; background: rgba(255,238,241,.96); border-radius: 10px; box-shadow: 0 8px 24px rgba(22,28,48,.14); }
-.project-picker-copy small.project-picker-error { position: static; padding: 0; color: var(--project-soft); background: transparent; border-radius: 0; box-shadow: none; white-space: normal; overflow-wrap: anywhere; }
+.project-picker-copy small.project-picker-error { position: static; padding: 0; color: rgba(255,255,255,.85); background: transparent; border-radius: 0; box-shadow: none; white-space: normal; overflow-wrap: anywhere; }
 .project-picker-modal-layer { position: absolute; z-index: 100; inset: 0; display: grid; padding: 24px; place-items: center; }
 button.project-picker-modal-backdrop { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; padding: 0; background: rgba(31,39,66,.22); border: 0; border-radius: 22px; box-shadow: none; backdrop-filter: blur(5px); }
 button.project-picker-modal-backdrop:hover { background: rgba(31,39,66,.22); filter: none; transform: none; }
@@ -82,7 +81,7 @@ button.project-picker-modal-backdrop:hover { background: rgba(31,39,66,.22); fil
 :root[data-theme="dark"] body:has(.project-picker-window) { color-scheme: dark; }
 :root[data-theme="dark"] .project-picker-window { --project-text: #f0f2f8; --project-soft: #abb2c5; --project-faint: #858da3; --project-line: rgba(255,255,255,.09); --project-card: rgba(255,255,255,.06); --project-card-hover: rgba(255,255,255,.1); background: radial-gradient(circle at 18% 14%, rgba(74,105,190,.18), transparent 30%), radial-gradient(circle at 84% 26%, rgba(117,69,92,.15), transparent 35%), linear-gradient(145deg, #171a24 0%, #1d1d26 48%, #151822 100%); box-shadow: none; }
 :root[data-theme="dark"] .project-picker-header > button:hover { background: rgba(255,255,255,.08); }
-:root[data-theme="dark"] .project-picker-card { box-shadow: 0 9px 24px rgba(0,0,0,.2); }
+:root[data-theme="dark"] .project-picker-card { box-shadow: none; }
 :root[data-theme="dark"] .project-picker-thumbnail { background: rgba(0,0,0,.24); }
 :root[data-theme="dark"] button.project-picker-modal-backdrop,
 :root[data-theme="dark"] button.project-picker-modal-backdrop:hover { background: rgba(4,6,12,.4); }
@@ -92,7 +91,7 @@ button.project-picker-modal-backdrop:hover { background: rgba(31,39,66,.22); fil
 
 @media (hover: none) { button.project-picker-delete { opacity: 1; } }
 @media (max-width: 760px) { .project-picker-grid { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); } }
-@media (prefers-reduced-motion: reduce) { .project-picker-modal { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .project-picker-modal { animation: none; } .project-picker-thumbnail::after { transition: none; } }
 
 /* Projects as a first-class workspace in the main Kelios window. */
 body:has(.projects-workspace) .app-titlebar { top: 0; right: 0; left: 0; height: 58px; padding: 0 18px 0 28px; color: #27304d; background: transparent; border: 0; border-radius: 0; }

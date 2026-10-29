@@ -16,7 +16,7 @@ assert(downloader.includes('reqwest::header::RANGE'));
 assert(downloader.includes('parse_range(range,offset)?'));
 assert(downloader.includes('job.check_cancel()?'));
 assert(downloader.includes('digest(&path,job)?!=hash'));
-assert(downloader.includes('std::fs::rename(&stage,destination)'));
+assert(downloader.includes('worker_update::publish(&stage,destination,&job)?'));
 assert(downloader.includes('Existing')||downloader.includes('destination.exists()'));
 assert(downloader.includes('super::voxcpm::verify(&stage,&job.cancel)?'));
 assert(downloader.includes('fs2::available_space'));

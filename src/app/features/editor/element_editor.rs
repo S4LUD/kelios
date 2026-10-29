@@ -369,11 +369,12 @@ fn ElementContextMenu(
 ) -> Element {
     let selection_count=timeline_selection::menu_selection_ids(&target).len();
     let multiple=selection_count>1;
+    let guide_action=audio && !multiple && timeline_selection::has_sentence_guides(&target);
     rsx! {
         div { id:"editor-element-context-menu", class:"dropdown-menu element-context-menu", role:"menu", aria_label:if multiple {"Selection actions"}else if caption {"Caption actions"}else if audio {"Audio clip actions"}else{"Element actions"},
             "data-bubble-closing":closing.to_string(),
             inert:closing.then_some(""),
-            style:format!("left:clamp(8px,{x}px,calc(100vw - 198px));top:clamp(8px,{y}px,calc(100dvh - {}px));",(if audio && can_trim {216}else{176})+if can_export {40}else{0}),
+            style:format!("left:clamp(8px,{x}px,calc(100vw - 198px));top:clamp(8px,{y}px,calc(100dvh - {}px));",(if audio && can_trim {216}else{176})+if can_export {40}else{0}+if guide_action {40}else{0}),
             onmounted:move |_| {
                 spawn(async move { next_animation_frame().await; focus_element_menu_item(0); });
             },
@@ -404,6 +405,7 @@ fn ElementContextMenu(
                 timeline_selection::SelectionActions {target:target.clone(),on_close:move |_|on_close.call(())}
             } else {
             timeline_selection::LinkControls {menu:true}
+            if guide_action {story_guide_timeline::GuideToggle {clip_id:target.clone(),on_close:move |_|on_close.call(())}}
             button { class:"dropdown-option", role:"menuitem", "data-menu-index":"0", disabled:busy(), onclick:move |event|{event.stop_propagation();on_edit.call(());}, Pencil {size:15} if caption {"Edit caption"}else if audio {"Edit audio"}else{"Edit element"} }
             if can_duplicate {
                 button { class:"dropdown-option", role:"menuitem", "data-menu-index":"1", disabled:busy(), onclick:move |_|on_duplicate.call(()), Copy {size:15} "Duplicate" }

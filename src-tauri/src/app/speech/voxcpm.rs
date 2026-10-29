@@ -44,7 +44,7 @@ fn executable(root:&Path)->PathBuf {
     root.join("runtime").join(if cfg!(windows){"kelios-voxcpm-worker.exe"}else{"kelios-voxcpm-worker"})
 }
 pub fn gpu_installed(root:&Path)->bool {
-    installed_metadata(root,"device_protocol",1) && executable(root).is_file()
+    installed_metadata(root,"device_protocol",1) && super::packs::worker_update::current(root) && executable(root).is_file()
 }
 fn installed_metadata(root:&Path,key:&str,value:u64)->bool {
     std::fs::read(root.join("bundle.json")).ok().filter(|v|v.len()<2*1024*1024)
@@ -55,7 +55,9 @@ pub fn device_runtime(app:&tauri::AppHandle,options:&kelios_project::VoxCpmOptio
     let runtime=super::packs::root(app,"voxcpm2-gpu")?;
     if gpu_installed(&runtime){return Ok(Some(runtime));}
     if matches!(options.execution.device,VoiceDevice::Gpu|VoiceDevice::Hybrid){return Err("Download the GPU runtime first. Your installed VoxCPM2 model is reused.".into());}
-    Ok(None)
+    let runtime=super::packs::root(app,"voxcpm2-story")?;
+    if story_installed(&runtime){return Ok(Some(runtime));}
+    Err("Update the voice runtime first. Your installed VoxCPM2 model is reused.".into())
 }
 #[derive(Serialize,Deserialize)]
 pub struct VoiceGpu {pub index:u16,pub name:String,pub total_mb:u64,pub free_mb:u64}
