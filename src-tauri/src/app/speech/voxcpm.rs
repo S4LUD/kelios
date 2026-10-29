@@ -6,6 +6,9 @@ use sha2::{Digest,Sha256};
 pub mod installation;
 #[path="voxcpm_longform.rs"]
 mod longform;
+#[path="voxcpm_story.rs"]
+mod story;
+pub use story::{generate_story,story_installed,verify_story_runtime};
 
 #[derive(Serialize,Deserialize)]
 struct SectionPlan {total:u64,cached:u64,phase:String}
@@ -18,6 +21,14 @@ fn plan_status(working:&Path,total:u64,cached:u64,phase:&str)->Result<(),String>
 pub fn section_status(working:&Path)->Option<(u64,u64,String)> {
     let mut bytes=Vec::new();File::open(working.join("voxcpm-sections.json")).ok()?.take(4096).read_to_end(&mut bytes).ok()?;
     let plan:SectionPlan=serde_json::from_slice(&bytes).ok()?;
+    if matches!(plan.phase.as_str(),"generating"|"retrying_cpu") {
+        if let Ok(bytes)=std::fs::read(working.join("story/story-progress.json")) {
+            if let Ok(value)=serde_json::from_slice::<serde_json::Value>(&bytes) {
+                let total=value["total"].as_u64()?.min(500);
+                return Some((value["completed"].as_u64()?.min(total),total,"generating".into()));
+            }
+        }
+    }
     let done=std::fs::read_to_string(working.join("sections/voxcpm-progress.txt")).ok().and_then(|v|v.parse::<u64>().ok()).unwrap_or(0);
     Some((plan.cached.saturating_add(done).min(plan.total),plan.total,plan.phase))
 }
@@ -31,6 +42,72 @@ pub fn root(app:&tauri::AppHandle)->Result<PathBuf,String> {
 }
 fn executable(root:&Path)->PathBuf {
     root.join("runtime").join(if cfg!(windows){"kelios-voxcpm-worker.exe"}else{"kelios-voxcpm-worker"})
+}
+pub fn gpu_installed(root:&Path)->bool {
+    installed_metadata(root,"device_protocol",1) && executable(root).is_file()
+}
+fn installed_metadata(root:&Path,key:&str,value:u64)->bool {
+    std::fs::read(root.join("bundle.json")).ok().filter(|v|v.len()<2*1024*1024)
+        .and_then(|v|serde_json::from_slice::<serde_json::Value>(&v).ok()).is_some_and(|v|v[key].as_u64()==Some(value))
+}
+pub fn device_runtime(app:&tauri::AppHandle,options:&kelios_project::VoxCpmOptions)->Result<Option<PathBuf>,String> {
+    use kelios_project::VoiceDevice;
+    let runtime=super::packs::root(app,"voxcpm2-gpu")?;
+    if gpu_installed(&runtime){return Ok(Some(runtime));}
+    if matches!(options.execution.device,VoiceDevice::Gpu|VoiceDevice::Hybrid){return Err("Download the GPU runtime first. Your installed VoxCPM2 model is reused.".into());}
+    Ok(None)
+}
+#[derive(Serialize,Deserialize)]
+pub struct VoiceGpu {pub index:u16,pub name:String,pub total_mb:u64,pub free_mb:u64}
+pub fn probe_devices(runtime:&Path)->Result<Vec<VoiceGpu>,String> {
+    let cancel=AtomicBool::new(false);verify_story_runtime(runtime,&cancel)?;
+    let directory=tempfile::tempdir().map_err(|_|"Cannot prepare device detection.")?;
+    let output=directory.path().join("devices.json");
+    let mut command=Command::new(executable(runtime));command.args(["--probe"]).arg(&output)
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)] {use std::os::windows::process::CommandExt;command.creation_flags(0x0800_0000);}
+    run_captured_with_policy(command.spawn().map_err(|_|"Cannot start device detection.")?,&cancel,SpeechTask::Voice,None)?;
+    let bytes=std::fs::read(output).map_err(|_|"Cannot read detected devices.")?;
+    if bytes.len()>16384{return Err("Invalid GPU information.".into());}
+    let devices:Vec<VoiceGpu>=serde_json::from_slice(&bytes).map_err(|_|"Invalid GPU information.")?;
+    if devices.len()>16 || devices.iter().any(|d|d.index>=16||d.name.len()>256||d.free_mb>d.total_mb) {return Err("Invalid GPU information.".into());}
+    Ok(devices)
+}
+
+/// Auto fallback starts a fresh process and a separate execution checkpoint.
+/// Explicit GPU/hybrid choices always surface failures instead of using CPU.
+fn run_worker(runtime:&Path,input:&Path,working:&Path,cancel:&AtomicBool,progress:&Path)->Result<(),String> {
+    let launch=|input:&Path| {
+        let mut command=Command::new(executable(runtime));
+        command.arg(input).current_dir(working).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .env("HF_HUB_OFFLINE","1").env("TRANSFORMERS_OFFLINE","1").env("DO_NOT_TRACK","1");
+        #[cfg(windows)] {use std::os::windows::process::CommandExt;command.creation_flags(0x0800_0000 | 0x0000_4000);}
+        run_captured_with_policy(command.spawn().map_err(|_|"Could not start the VoxCPM2 worker.")?,cancel,SpeechTask::Voice,Some(progress.to_path_buf())).map(|_|())
+    };
+    let result=launch(input);
+    if result.is_ok() || cancel.load(Ordering::Acquire) || !gpu_installed(runtime){return result;}
+    let mut request:serde_json::Value=serde_json::from_slice(&std::fs::read(input).map_err(|_|"Cannot read voice request.")?).map_err(|_|"Invalid voice request.")?;
+    if request["options"]["execution"]["device"]!="auto" {return result;}
+    let output=input.parent().ok_or("Invalid voice request directory.")?;
+    let code=std::fs::read_to_string(output.join("voxcpm-error.txt")).unwrap_or_default();
+    if !matches!(code.trim(),"out_of_memory"|"device_unavailable"|"invalid_output"|"inference_failed") {return result;}
+    request["options"]["execution"]["device"]="cpu".into();request["cpu_fallback"]=true.into();
+    let retry=output.join("voxcpm-cpu-request.json");
+    std::fs::write(&retry,serde_json::to_vec(&request).unwrap()).map_err(|_|"Cannot prepare CPU fallback.")?;
+    plan_status(working,0,0,"retrying_cpu")?;
+    for name in ["story-progress.json","voxcpm-progress.txt","voxcpm-error.txt"] {let _=std::fs::remove_file(output.join(name));}
+    launch(&retry)
+}
+fn worker_error(folder:&Path,fallback:String)->String {
+    let code=std::fs::read_to_string(folder.join("voxcpm-error.txt")).unwrap_or_default();
+    match code.trim() {
+        "device_unavailable"=>"The selected NVIDIA GPU is unavailable. Check its driver or retry on CPU.".into(),
+        "out_of_memory"=>"VoxCPM2 ran out of memory. Enable Lower VRAM use, choose CPU + GPU, or retry on CPU.".into(),
+        "invalid_output"=>"VoxCPM2 produced invalid audio. Retry on CPU. No audio was added.".into(),
+        "incomplete_pack"=>"The VoxCPM2 runtime is incomplete or incompatible. Reinstall the matching runtime.".into(),
+        "inference_failed"=>"VoxCPM2 could not finish generation. Retry on CPU or try again. No audio was added.".into(),
+        _=>fallback,
+    }
 }
 pub fn installed(root:&Path)->bool {root.join("bundle.json").is_file() && executable(root).is_file() && root.join("model/config.json").is_file()}
 
@@ -194,6 +271,9 @@ mod install_tests {
 }
 
 pub fn generate(root:&Path,working:&Path,utterances:Vec<Utterance>,options:&kelios_project::VoxCpmOptions,reference:Option<&Path>,cancel:&AtomicBool)->Result<(),String> {
+    generate_with_runtime(root,root,working,utterances,options,reference,cancel)
+}
+pub fn generate_with_runtime(root:&Path,runtime:&Path,working:&Path,utterances:Vec<Utterance>,options:&kelios_project::VoxCpmOptions,reference:Option<&Path>,cancel:&AtomicBool)->Result<(),String> {
     options.validate()?;
     let folder=working.join("sections");std::fs::create_dir_all(&folder).map_err(|_|"Cannot prepare voice sections.")?;
     let mut pending=Vec::new();let mut outputs=Vec::new();let mut total=0u64;let mut cached=0u64;
@@ -214,26 +294,16 @@ pub fn generate(root:&Path,working:&Path,utterances:Vec<Utterance>,options:&keli
     // Previous worker counters describe its pending batch, not this retry's.
     let _=std::fs::remove_file(folder.join("voxcpm-progress.txt"));
     plan_status(working,total,cached,"verifying")?;verify(root,cancel)?;
+    if runtime!=root {verify_story_runtime(runtime,cancel)?;}
     let request=serde_json::json!({"version":1,"model":root.join("model"),"output":folder,
         "utterances":pending,"options":options,"reference":reference});
     let input=folder.join("voxcpm-request.json");
     std::fs::write(&input,serde_json::to_vec(&request).map_err(|_|"Cannot prepare VoxCPM2 request.")?).map_err(|_|"Cannot prepare VoxCPM2 request.")?;
     let _=std::fs::remove_file(folder.join("voxcpm-error.txt"));
     plan_status(working,total,cached,"generating")?;
-    let mut command=Command::new(executable(root));
-    command.arg(&input).current_dir(working).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
-        .env("HF_HUB_OFFLINE","1").env("TRANSFORMERS_OFFLINE","1").env("HF_HUB_DISABLE_TELEMETRY","1").env("DO_NOT_TRACK","1");
-    #[cfg(windows)] {use std::os::windows::process::CommandExt;command.creation_flags(0x0800_0000 | 0x0000_4000);}
-    let result=if pending.is_empty(){Ok(())}else{run_captured_with_policy(command.spawn().map_err(|_|"Could not start the VoxCPM2 offline worker.")?,cancel,SpeechTask::Voice,Some(folder.join("voxcpm-progress.txt"))).map(|_|())};
+    let result=if pending.is_empty(){Ok(())}else{run_worker(runtime,&input,working,cancel,&folder.join("voxcpm-progress.txt"))};
     if result.is_err() && !cancel.load(Ordering::Acquire) {
-        let code=std::fs::read_to_string(folder.join("voxcpm-error.txt")).unwrap_or_default();
-        return Err(match code.trim() {
-            "out_of_memory"=>"VoxCPM2 ran out of memory. Close memory-heavy apps or choose Kokoro.",
-            "invalid_output"=>"VoxCPM2 produced invalid audio. No audio was added.",
-            "incomplete_pack"=>"The VoxCPM2 pack is incomplete or incompatible. Reinstall the matching pack.",
-            "inference_failed"=>"VoxCPM2 could not finish a voice section. Completed sections are kept for retry. No audio was added.",
-            _=>return result.map(|_|()),
-        }.into());
+        return Err(worker_error(&folder,result.err().unwrap()));
     }
     result?;plan_status(working,total,total,"assembling")?;
     for (output,paths) in outputs {longform::assemble(&paths,&output,cancel)?;}

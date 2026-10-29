@@ -51,24 +51,25 @@ print(json.dumps({'python':list(sys.version_info[:2]),'platform':sys.platform,
  'packages':{d.metadata['Name'].lower().replace('_','-'):d.version for d in m.distributions() if d.metadata['Name'].lower()!='voxcpm'}}))
 """
     actual=json.loads(subprocess.check_output([str(python),'-I','-c',probe],text=True))
-    if actual['platform']!='win32' or not actual['packages'].get('torch','').endswith('+cpu'):
-        print('WARNING: this runtime is not the qualified Windows CPU profile.')
-        return 'unqualified'
+    variant='gpu' if actual['packages'].get('torch','').endswith('+cu126') else 'cpu'
+    if actual['platform']!='win32':
+        raise ValueError('Only the qualified Windows runtime profiles can be packaged.')
     import re
-    expected=dict(re.findall(r'^([A-Za-z0-9_.-]+)==([^\s]+)',(ROOT / 'scripts/voxcpm-runtime-windows-cpu.requirements.txt').read_text(),re.M))
+    expected=dict(re.findall(r'^([A-Za-z0-9_.-]+)==([^\s]+)',(ROOT / f'scripts/voxcpm-runtime-windows-{variant}.requirements.txt').read_text(),re.M))
     expected={name.lower().replace('_','-'):version for name,version in expected.items()}
     if actual['python']!=[3,13] or actual['packages']!=expected:
-        raise ValueError('Runtime differs from the tested Windows CPU profile. Use the hash-locked requirements in a dedicated Python 3.13 environment.')
-    return 'windows-x86_64-cpu-python313'
+        raise ValueError('Runtime differs from the tested Windows profile. Use the hash-locked requirements in a dedicated Python 3.13 environment.')
+    return f'windows-x86_64-{variant}-python313'
 
 
-def finalize_pack(pack, python):
+def finalize_pack(pack, python, external_model_files=None):
     check_frozen_source(pack, python)
     profile=verify_runtime_profile(python)
     provenance=json.loads((pack / 'provenance.json').read_text(encoding='utf-8'))
-    provenance.update(runtime_profile=profile,worker_source_sha256=digest(ROOT / 'scripts/voxcpm_worker.py'))
+    provenance.update(runtime_profile=profile,worker_source_sha256=digest(ROOT / 'scripts/voxcpm_worker.py'),device_source_sha256=digest(ROOT / 'scripts/voxcpm_devices.py'))
     (pack / 'provenance.json').write_text(json.dumps(provenance,indent=2),encoding='utf-8')
-    shutil.copy2(ROOT / "scripts/voxcpm-runtime-windows-cpu.requirements.txt",pack / "runtime-windows-cpu.requirements.txt")
+    variant='gpu' if '-gpu-' in profile else 'cpu'
+    shutil.copy2(ROOT / f"scripts/voxcpm-runtime-windows-{variant}.requirements.txt",pack / f"runtime-windows-{variant}.requirements.txt")
     # Preserve upstream and dependency notices alongside the frozen runtime.
     notice_script = """
 import importlib.metadata as m,json
@@ -93,12 +94,14 @@ print(json.dumps(rows))
     if not machine or not system:
         raise ValueError("Unsupported pack build platform")
     files = []
+    if external_model_files:
+        files.extend({'path':'model/'+entry['path'],'sha256':entry['sha256']} for entry in external_model_files)
     for path in sorted(pack.rglob("*")):
         if path.is_symlink():
             raise ValueError("Pack contains symbolic links; materialize runtime files before distribution")
         if path.is_file() and path != pack / "bundle.json":
             files.append({"path":path.relative_to(pack).as_posix(),"sha256":digest(path)})
-    (pack / "bundle.json").write_text(json.dumps({"version":1,"engine":"voxcpm2","target":f"{system}-{machine}","files":files},indent=2),encoding="utf-8")
+    (pack / "bundle.json").write_text(json.dumps({"version":1,"engine":"voxcpm2","story_protocol":2,"device_protocol":1,"target":f"{system}-{machine}","files":files},indent=2),encoding="utf-8")
 
 
 def main():
@@ -106,6 +109,7 @@ def main():
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--python", type=Path, required=True, help="Dedicated, prepared build environment")
     parser.add_argument("--destination", type=Path, required=True, help="New pack folder; never overwrite an installed pack")
+    parser.add_argument("--runtime-only", action="store_true", help="Qualify the installed model, but stage only the runtime update")
     args = parser.parse_args()
     verify_runtime_profile(args.python)
     model = args.model.resolve(strict=True)
@@ -132,14 +136,16 @@ def main():
             "--specpath", str(stage), str(ROOT / "scripts/voxcpm_worker.py")], check=True,
             env={**__import__('os').environ, "HF_HUB_OFFLINE":"1", "TRANSFORMERS_OFFLINE":"1"})
         shutil.copytree(stage / "dist/kelios-voxcpm-worker", pack / "runtime",ignore=runtime_copy_ignore)
-        (pack / "model").mkdir()
-        for entry in lock["files"]:
-            shutil.copy2(model / entry["path"], pack / "model" / entry["path"])
-        verify_model(pack / "model", lock)
+        if not args.runtime_only:
+            (pack / "model").mkdir()
+            for entry in lock["files"]:
+                shutil.copy2(model / entry["path"], pack / "model" / entry["path"])
+            verify_model(pack / "model", lock)
         (pack / "provenance.json").write_text(json.dumps({"model":lock,"source":source}, indent=2))
         (pack / "python-environment.txt").write_text(subprocess.check_output([str(args.python), "-I", "-m", "pip", "freeze", "--all"], text=True))
         shutil.copy2(ROOT / "scripts/voxcpm_worker.py", pack / "kelios-worker-source.py")
-        finalize_pack(pack,args.python)
+        shutil.copy2(ROOT / "scripts/voxcpm_devices.py", pack / "kelios-devices-source.py")
+        finalize_pack(pack,args.python,lock['files'] if args.runtime_only else None)
         pack.rename(destination)
     print(f"Staged offline pack: {destination}. Runtime smoke tests and distribution signing are still required.")
 

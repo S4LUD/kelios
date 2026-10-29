@@ -1,0 +1,19 @@
+{
+  "sha256": "5701b273bb47bde54d20c255b17fdd7e37b145961a8e46db4f0a0e90ed664eb4",
+  "bytes": 2557305444,
+  "unpacked_bytes": 4142286898,
+  "target": "windows-x86_64",
+  "profile": "cuda126-python313",
+  "parts": [
+    {
+      "url": "https://github.com/S4LUD/kelios-downloads/releases/download/voxcpm2-gpu-runtime-v3/Kelios-VoxCPM2-GPU-Runtime-3-windows-x64-cu126.tar.gz.part01",
+      "sha256": "39e025940086f2c83f7db15e2c1ad97946cc63d12a4482fc74f13ed057345acd",
+      "bytes": 1500000000
+    },
+    {
+      "url": "https://github.com/S4LUD/kelios-downloads/releases/download/voxcpm2-gpu-runtime-v3/Kelios-VoxCPM2-GPU-Runtime-3-windows-x64-cu126.tar.gz.part02",
+      "sha256": "9f437be6f9da924efb732f8dea6f829b2ef41046f44aaa5c19aac1c1b556ed20",
+      "bytes": 1057305444
+    }
+  ]
+}

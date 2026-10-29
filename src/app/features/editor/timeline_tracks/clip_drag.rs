@@ -174,7 +174,6 @@ pub(super) fn move_clip_pointer(
     if magnetic_snapping()
         && !event.modifiers().alt()
         && !vertical_lane_move
-        && !(drag.ripple && matches!(drag.kind, TimelineClipDragKind::Move))
     {
         let playhead = (editor_playback_timeline_seconds()
             .unwrap_or(playhead_seconds())
@@ -193,6 +192,9 @@ pub(super) fn move_clip_pointer(
             .max()
             .unwrap_or(duration);
         let mut targets = vec![playhead, video_end, duration, 0];
+        for clip in pointer_project.tracks.iter().flat_map(|track|&track.clips).filter(|clip|clip.id!=drag.clip_id) {
+            for cue in pointer_project.story_cues_for_clip(clip) {targets.extend([cue.start_ticks,cue.end_ticks]);}
+        }
         for segment in pointer_project.transcripts.iter().flat_map(|t| &t.segments) {
             targets.push(segment.start_ticks);
             targets.push(segment.end_ticks);

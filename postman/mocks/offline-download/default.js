@@ -1,16 +1,18 @@
 // Local HTTP artifact contract, not a mock of Kelios. No sign-in/provider
 // mock search was possible; these cases model HTTP range/content semantics.
 const http = require('http');
-const body = Buffer.from('Kelios download fixture.');
+const fixture = Buffer.from('Kelios download fixture.');
 http.createServer((req, res) => {
   const path = new URL(req.url, 'http://localhost').pathname;
+  const body=path==='/part-a'?fixture.subarray(0,10):path==='/part-b'?fixture.subarray(10):fixture;
+  res.on('finish',()=>console.log(JSON.stringify({path,range:req.headers.range||null,status:res.statusCode})));
   if (path === '/missing') {res.writeHead(404); return res.end('missing');}
   if (path === '/error') {res.writeHead(503); return res.end('<html>unavailable</html>');}
   if (path === '/slow') {
     const timer = setTimeout(() => {res.writeHead(200, {'Content-Length':body.length}); res.end(body);}, 5000);
     res.on('close', () => clearTimeout(timer)); return;
   }
-  if (!['/file', '/ignore-range', '/corrupt', '/bad-range', '/oversize'].includes(path)) {res.writeHead(501); return res.end();}
+  if (!['/file', '/ignore-range', '/corrupt', '/bad-range', '/oversize','/part-a','/part-b'].includes(path)) {res.writeHead(501); return res.end();}
   if (path === '/oversize') {res.writeHead(200, {'Content-Length':999999999}); return res.end(body);}
   if (path === '/corrupt') {res.writeHead(200, {'Content-Length':body.length}); return res.end(Buffer.alloc(body.length, 0));}
   const match = /^bytes=(\d+)-$/.exec(req.headers.range || '');

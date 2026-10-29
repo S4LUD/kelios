@@ -1,5 +1,7 @@
 use super::*;
 use kelios_project::{VoxCpmMode,VoxCpmOptions};
+#[path="voice_device_controls.rs"] mod voice_device_controls;
+use voice_device_controls::VoiceDeviceControls;
 
 #[derive(Clone,Copy,PartialEq)]
 pub(super) struct VoxState {
@@ -7,6 +9,7 @@ pub(super) struct VoxState {
     mode:Signal<String>,description:Signal<String>,reference:Signal<Option<ReferenceInfo>>,
     transcript:Signal<String>,consent:Signal<bool>,choosing:Signal<bool>,installed:Signal<Option<bool>>,
     installation:Signal<InstallStatus>,install_epoch:Signal<u64>,
+    device:Signal<String>,gpu_index:Signal<String>,low_vram:Signal<bool>,gpu_ready:Signal<bool>,
 }
 #[derive(Clone,Deserialize,PartialEq,Default)]
 struct InstallStatus {state:String,completed:u64,total:u64,elapsed_seconds:u64,error:Option<String>,#[serde(default)]pack_id:String,#[serde(default)]file_index:u64,#[serde(default)]file_count:u64,#[serde(default)]bytes_per_second:u64}
@@ -37,7 +40,7 @@ pub(super) fn InstallNotice()->Element {
         }
     });});
     let current=status();
-    let name=match current.pack_id.as_str(){"kokoro"=>"Kokoro","captions"=>"Caption engine",_=>"VoxCPM2"};
+    let name=match current.pack_id.as_str(){"kokoro"=>"Kokoro","captions"=>"Caption engine","voxcpm2-story"=>"Story runtime","voxcpm2-gpu"=>"GPU runtime",_=>"VoxCPM2"};
     let caption=if current.active(){format!("{name} · {} · {} elapsed",current.title(),current.elapsed())}
         else if current.state=="ready" {format!("{name} is ready to use")}
         else if current.state=="failed" {format!("{name} installation failed. Reopen its dialog for details.")}
@@ -78,19 +81,40 @@ impl VoxState {
     fn choosing(self)->bool {(self.choosing)()}
     fn installed(self)->Option<bool> {(self.installed)()}
     pub fn installing(self)->bool {(self.installation)().active()}
+    pub fn needs_story_runtime(self)->bool {!(self.gpu_ready)() && matches!((self.device)().as_str(),"cpu"|"auto")}
+    pub fn use_cpu(mut self){self.device.set("cpu".into());}
+    pub fn uses_gpu(self)->bool {(self.device)()!="cpu"}
+    pub fn restore(mut self,options:VoxCpmOptions,name:Option<String>){
+        self.mode.set(serde_json::to_value(options.mode).unwrap().as_str().unwrap().into());
+        self.description.set(options.description);self.transcript.set(options.reference_text);self.consent.set(options.consent);
+        self.reference.set(options.reference_id.map(|id|ReferenceInfo{id,name:name.unwrap_or_else(||"Voice reference".into())}));
+        self.device.set(serde_json::to_value(options.execution.device).unwrap().as_str().unwrap().into());
+        self.gpu_index.set(options.execution.gpu_index.to_string());self.low_vram.set(options.execution.low_vram);
+    }
     pub fn options(self)->VoxCpmOptions {
         let mode=match self.mode().as_str(){"design"=>VoxCpmMode::Design,"clone"=>VoxCpmMode::Clone,"ultimate"=>VoxCpmMode::Ultimate,_=>VoxCpmMode::Narration};
         let cloning=matches!(mode,VoxCpmMode::Clone|VoxCpmMode::Ultimate);
         VoxCpmOptions{mode,description:if mode==VoxCpmMode::Narration{String::new()}else{self.description()},
             reference_id:if cloning{self.reference().map(|r|r.id)}else{None},
-            reference_text:if mode==VoxCpmMode::Ultimate{self.transcript()}else{String::new()},consent:cloning&&self.consent()}
+            reference_text:if mode==VoxCpmMode::Ultimate{self.transcript()}else{String::new()},consent:cloning&&self.consent(),
+            execution:kelios_project::VoiceExecution{device:match (self.device)().as_str(){"cpu"=>kelios_project::VoiceDevice::Cpu,"gpu"=>kelios_project::VoiceDevice::Gpu,"hybrid"=>kelios_project::VoiceDevice::Hybrid,_=>kelios_project::VoiceDevice::Auto},
+                gpu_index:(self.gpu_index)().parse().unwrap_or(0),low_vram:(self.low_vram)()}}
     }
-    pub fn ready(self)->bool {self.installed()==Some(true) && !self.choosing() && !self.installing() && self.options().validate().is_ok()}
+    pub fn ready(self)->bool {self.installed()==Some(true) && !self.choosing() && !self.installing() && self.options().validate().is_ok()
+        && (!matches!((self.device)().as_str(),"gpu"|"hybrid") || (self.gpu_ready)())}
 }
-pub(super) fn use_vox_state(open:Signal<bool>,engine:Signal<String>)->VoxState {
+pub(super) fn use_vox_state(open:Signal<bool>,engine:Signal<String>,retain:Signal<bool>)->VoxState {
+    let saved=use_hook(||web_sys::window().and_then(|w|w.local_storage().ok().flatten()).and_then(|s|s.get_item("kelios.voice.execution.v1").ok().flatten())
+        .and_then(|s|serde_json::from_str::<kelios_project::VoiceExecution>(&s).ok()).unwrap_or_default());
+    let saved_device=serde_json::to_value(saved.device).unwrap().as_str().unwrap_or("auto").to_owned();
     let mut state=VoxState{open,mode:use_signal(||"narration".into()),description:use_signal(String::new),reference:use_signal(||None),
         transcript:use_signal(String::new),consent:use_signal(||false),choosing:use_signal(||false),installed:use_signal(||None),
-        installation:use_signal(InstallStatus::default),install_epoch:use_signal(||0)};
+        installation:use_signal(InstallStatus::default),install_epoch:use_signal(||0),
+        device:use_signal(||saved_device),gpu_index:use_signal(||saved.gpu_index.to_string()),low_vram:use_signal(||saved.low_vram),gpu_ready:use_signal(||false)};
+    use_effect(move||{
+        let execution=kelios_project::VoiceExecution{device:match (state.device)().as_str(){"cpu"=>kelios_project::VoiceDevice::Cpu,"gpu"=>kelios_project::VoiceDevice::Gpu,"hybrid"=>kelios_project::VoiceDevice::Hybrid,_=>kelios_project::VoiceDevice::Auto},gpu_index:(state.gpu_index)().parse().unwrap_or(0),low_vram:(state.low_vram)()};
+        if let Some(storage)=web_sys::window().and_then(|w|w.local_storage().ok().flatten()){let _=storage.set_item("kelios.voice.execution.v1",&serde_json::to_string(&execution).unwrap());}
+    });
     use_effect(move||{
         if !open() || engine()!="voxcpm2" {return;}
         let epoch=(state.install_epoch)();
@@ -110,7 +134,7 @@ pub(super) fn use_vox_state(open:Signal<bool>,engine:Signal<String>)->VoxState {
     });
     // Reference audio is temporary and never serialized into the project.
     use_effect(move||{
-        if open(){return;}
+        if open() || retain(){return;}
         let reference=state.reference.peek().clone();
         if let Some(reference)=reference {
             state.reference.set(None);state.consent.set(false);state.transcript.set(String::new());
@@ -134,6 +158,7 @@ pub(super) fn VoxControls(mut state:VoxState,disabled:bool,mut error:Signal<Stri
     let options_error=if description_error.is_none() && transcript_error.is_none(){options.validate().err()}else{None};
     rsx! {
         div {class:"voiceover-advanced",
+            VoiceDeviceControls {state,disabled}
             p {class:"voiceover-note",role:"status",
                 if installation.active(){"Installing VoxCPM2…"}else{match state.installed(){None=>"Checking offline pack…",Some(false)=>"VoxCPM2 not installed",Some(true)=>"Offline · 30 languages · 48 kHz"}}
             }
@@ -208,7 +233,7 @@ pub(super) fn VoxControls(mut state:VoxState,disabled:bool,mut error:Signal<Stri
                 if let Some(reference)=state.reference(){p {class:"voiceover-reference-name","{reference.name}"}}
                 div {class:"voiceover-note voiceover-note-with-help",
                     span {"Reference: 1–30 seconds"}
-                    InfoHint {label:"Voice reference audio",text:"Use a clear clip. It is converted locally to 16 kHz mono and removed when this dialog closes. No upload."}
+                    InfoHint {label:"Voice reference audio",text:"Use a clear clip. It is converted locally to 16 kHz mono and kept temporarily for this generation and retry. No upload."}
                 }
                 label {class:"creator-consent",input {r#type:"checkbox",checked:state.consent(),disabled,
                     onchange:move|e|state.consent.set(e.checked())},"I own this voice or have permission to clone it."}
@@ -226,8 +251,8 @@ pub(super) fn VoxControls(mut state:VoxState,disabled:bool,mut error:Signal<Stri
             }
             if let Some(message)=options_error {p {class:"editor-caption-form-error",role:"status","{message}"}}
             div {class:"voiceover-note voiceover-note-with-help",
-                span {"CPU only · Slow generation · High memory use"}
-                InfoHint {label:"VoxCPM2",text:"Language is inferred from your text. Expression and cloning accuracy vary; review the result. Generated voices must not be used to impersonate people. The downloadable Windows pack uses CPU; generation is slow and memory-intensive."}
+                span {"Large model · Speed depends on your device"}
+                InfoHint {label:"VoxCPM2",text:"Language is inferred from your text. Expression and cloning accuracy vary; review the result. Use voices you own or have permission to clone. CPU and hybrid generation can be slow; GPU mode still needs enough available memory for its assigned model components."}
             }
         }
     }

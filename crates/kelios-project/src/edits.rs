@@ -162,6 +162,7 @@ impl ProjectManifest {
             edited.refresh_edited_duration()?;
         }
         edited.retire_unused_voiceovers();
+        edited.narration_guides.retain(|id,_|edited.assets.iter().any(|asset|&asset.id==id));
         if let Some(id)=split_audio {for sync in edited.caption_word_sync.values_mut().filter(|sync|sync.audio_clip_id==id){sync.outdated=true;}}
         let caption_ids=edited.transcripts.iter().flat_map(|track|&track.segments).map(|segment|segment.id.as_str()).collect::<HashSet<_>>();
         edited.caption_word_sync.retain(|id,_|caption_ids.contains(id.as_str()));

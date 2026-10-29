@@ -69,6 +69,7 @@ pub(in super::super) fn OfflinePackControl(
                         }
                     }else {
                         p {class:"voiceover-note","Download: ~{size(view.download_bytes_hint)} · Offline after installation"}
+                        if matches!(begin_id.as_str(),"voxcpm2-story"|"voxcpm2-gpu") {p {class:"voiceover-note","Runtime update only · Reuses your VoxCPM2 model"}}
                         if let Some(message)=job.error {p {role:"alert",class:"editor-caption-form-error","{message}"}}
                         if job.state=="canceled" {p {class:"voiceover-note","Installation canceled. Retry to resume the download."}}
                         button {r#type:"button",class:"app-primary-action",disabled:starting(),onclick:move |_|{

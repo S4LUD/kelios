@@ -27,11 +27,11 @@ assert(generation.includes('voiceover-preview-spinner'), 'Generation activity re
 assert(generation.includes('role:"timer",aria_live:"off"'), 'Elapsed updates must not announce every second');
 assert(generation.includes('else if total()>1 && completed()>0'), 'Single-utterance inference stays indeterminate until real section completion');
 assert(generation.includes('voiceover-generation-counter'));
-assert(ui.includes('if next.section_total>0 || *section_total.peek()==0'), 'Unavailable status must not flicker back to preparation');
+assert(ui.includes('next.section_total>0 || *section_total.peek()==0'), 'Unavailable status must not flicker back to preparation');
 assert(css.includes('transition:width 350ms ease-out'));
 assert(css.includes('.voiceover-generation-elapsed { flex:0 0 94px'));
 assert(read('src-tauri/src/app/commands/editor_export.rs').includes('app.path().video_dir().ok().filter(|path|path.is_dir())'));
-assert(generation.includes('VoxCPM2 can take several minutes on CPU.'),'A concise slow-CPU notice remains visible during generation');
+assert(generation.includes('Long scripts and voice cloning can take several minutes.'),'Generation guidance applies to every processing device');
 assert(ui.includes('generation_started.set(js_sys::Date::now());generation_elapsed.set(0)'));
 assert(ui.includes('if *busy.peek() || *applying.peek()'), 'Timer must not subscribe to generation state and restart inference');
 assert(css.includes('.voiceover-generation-progress { flex:0 0 100%'));

@@ -5,6 +5,9 @@ from pathlib import Path
 import re
 import sys
 import wave
+import hashlib
+import secrets
+import shutil
 
 for key in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_HUB_DISABLE_TELEMETRY", "DO_NOT_TRACK"):
     os.environ[key] = "1"
@@ -73,6 +76,110 @@ def load_model(model_path, device):
         voxcpm2.pick_runtime_dtype = original
 
 
+def story_lines(text):
+    """Keep sentence/newline boundaries, with bounded pathological long lines."""
+    lines, start = [], 0
+    for index, char in enumerate(text):
+        if char == '\n' or (char in '.!?。！？' and
+                (index + 1 == len(text) or text[index + 1].isspace() or char in '。！？')):
+            part = text[start:index + 1].strip()
+            if part:
+                lines.append(part)
+            start = index + 1
+    if text[start:].strip():
+        lines.append(text[start:].strip())
+    result = []
+    for line in lines:
+        while len(line) > 240:
+            cut = line.rfind(' ', 0, 241)
+            cut = cut if cut >= 80 else 240
+            result.append(line[:cut].strip())
+            line = line[cut:].strip()
+        if line:
+            result.append(line)
+    return result
+
+
+def atomic_json(path, value):
+    temporary = path.with_suffix('.tmp')
+    temporary.write_text(json.dumps(value, ensure_ascii=False), encoding='utf-8')
+    temporary.replace(path)
+
+
+def generate_story(model, text, options, reference, output, progress_output=None):
+    """One bounded continuation session, one final PCM clip, measured guides.
+
+    Keep the original conditioning plus only the last passage, rather than
+    growing an unbounded prompt or restarting each sentence independently.
+    Checkpoints contain PCM/JSON only: no pickle or caller-supplied code.
+    """
+    import numpy as np
+    import soundfile as sf
+    tts = model.tts_model
+    for method in ('build_prompt_cache', 'generate_with_prompt_cache', 'merge_prompt_cache'):
+        if not callable(getattr(tts, method, None)):
+            raise ValueError('story runtime is incompatible')
+    lines = story_lines(text)
+    progress_output=progress_output or output
+    if not lines or len(lines) > 500:
+        raise ValueError('invalid story')
+    args = generation_arguments(text, options, reference)
+    anchor = tts.build_prompt_cache(**{key:args[key] for key in
+        ('reference_wav_path', 'prompt_wav_path', 'prompt_text') if key in args}) if reference else None
+    context = anchor
+    fingerprint = hashlib.sha256(json.dumps([text, options], sort_keys=True).encode()).hexdigest()
+    state_path = output / 'story-state.json'
+    state = json.loads(state_path.read_text(encoding='utf-8')) if state_path.exists() else {
+        'fingerprint':fingerprint, 'seed':secrets.randbits(32), 'completed':[]}
+    if state.get('fingerprint') != fingerprint:
+        raise ValueError('story checkpoint changed')
+    atomic_json(state_path, state)
+    cues, total = [], 0
+    atomic_json(progress_output / 'story-progress.json', {'completed':0,'total':len(lines)})
+    with wave.open(str(output / 'story-output.tmp'), 'wb') as joined:
+        joined.setparams((1,2,48000,0,'NONE','not compressed'))
+        for index, line in enumerate(lines):
+            path = output / f'story-{index}.wav'
+            spoken = generation_arguments(line, options, reference)['text']
+            cached = state['completed'][index] if index < len(state['completed']) else None
+            if cached:
+                if cached['sha256'] != hashlib.sha256(path.read_bytes()).hexdigest():
+                    raise ValueError('story checkpoint is damaged')
+                # Restore audio/text conditioning without loading serialized tensors.
+                restored = tts.build_prompt_cache(prompt_text=spoken, prompt_wav_path=str(path))
+                context = dict(anchor or {})
+                context.update(prompt_text=spoken, audio_feat=restored['audio_feat'],
+                    mode='ref_continuation' if reference else 'continuation')
+            else:
+                audio, _, features = tts.generate_with_prompt_cache(target_text=spoken, prompt_cache=context,
+                    seed=(state['seed'] + index) % 2**32, inference_timesteps=10,
+                    retry_badcase=True, retry_badcase_max_times=2, max_len=1500)
+                audio = np.asarray(audio.squeeze(0).cpu().numpy(), dtype=np.float32).reshape(-1)
+                if not 480 <= audio.size <= 60 * 48000 or not np.isfinite(audio).all():
+                    raise ArithmeticError('invalid_output')
+                staged = path.with_suffix('.tmp')
+                sf.write(str(staged), np.clip(audio,-1.0,1.0),48000, subtype='PCM_16', format='WAV')
+                staged.replace(path)
+                # The fixed anchor remains intact; history is bounded to one passage.
+                context = tts.merge_prompt_cache(anchor, spoken, features)
+                state['completed'].append({'sha256':hashlib.sha256(path.read_bytes()).hexdigest()})
+                atomic_json(state_path, state)
+            with wave.open(str(path), 'rb') as piece:
+                frames = piece.getnframes()
+                if (piece.getnchannels(),piece.getsampwidth(),piece.getframerate()) != (1,2,48000) or not 480<=frames<=60*48000:
+                    raise ArithmeticError('invalid_output')
+                pcm = piece.readframes(frames)
+                if len(pcm) != frames * 2 or total + frames > 600 * 48000:
+                    raise ArithmeticError('invalid_output')
+                joined.writeframesraw(pcm)
+            cues.append({'text':line,'start_samples':total,'end_samples':total+frames})
+            total += frames
+            atomic_json(progress_output / 'story-progress.json', {'completed':index+1,'total':len(lines)})
+            (progress_output / 'voxcpm-progress.txt').write_text(str(index+1), encoding='ascii')
+    (output / 'story-output.tmp').replace(output / 'voice-0.wav')
+    atomic_json(output / 'story-cues.json', {'version':1,'sample_rate':48000,'total_samples':total,'cues':cues})
+
+
 def run(request):
     # Enforce no network even if an optional upstream dependency tries fetching.
     import socket
@@ -81,7 +188,7 @@ def run(request):
     socket.socket.connect = no_network
     socket.socket.connect_ex = no_network
     socket.create_connection = no_network
-    if request.get("version") != 1:
+    if request.get("version") not in (1, 2):
         raise ValueError("unsupported worker protocol")
     model_path = Path(request["model"]).resolve(strict=True)
     output = Path(request["output"]).resolve(strict=True)
@@ -103,30 +210,60 @@ def run(request):
             raise ValueError("invalid output filename")
         names.add(name)
         path = output / name
-        if path.exists():
+        if path.exists() and request['version'] != 2:
             raise ValueError("output already exists")
         prepared.append((path, generation_arguments(item["text"], options, reference)))
     import numpy as np
     import soundfile as sf
     import torch
-    device = select_device(torch)
+    execution=options.get('execution')
+    plan=None
+    if execution is not None:
+        from voxcpm_devices import plan_execution
+        plan=plan_execution(torch,execution)
+        if request.get('cpu_fallback'): plan['label']='CPU · GPU attempt failed'
+        atomic_json(output / 'execution.json',plan)
+    device = plan['device'] if plan else select_device(torch)
     if device == "cpu":
         torch.set_num_threads(min(os.cpu_count() or 1, 8))
-    model = load_model(model_path, device)
+    # Leave CPU headroom for the editor while its native job runs independently.
+    torch.set_num_threads(min(os.cpu_count() or 1, 6))
+    if plan:
+        from voxcpm_devices import load_execution_model
+        model=load_execution_model(model_path,plan,bool(execution.get('low_vram',True)),load_model)
+        attempt=output / ('attempt-'+plan['mode']+'-'+str(execution.get('gpu_index',0)))
+        attempt.mkdir(exist_ok=True)
+    else:
+        model = load_model(model_path, device)
+        attempt=output
     rate = model.tts_model.sample_rate
     if rate != 48000:
         raise ValueError("expected native 48kHz VoxCPM2 output")
+    if request['version'] == 2:
+        if len(utterances) != 1 or utterances[0]['filename'] != 'voice-0.wav':
+            raise ValueError('invalid story output')
+        generate_story(model, utterances[0]['text'], options, reference, attempt,progress_output=output)
+        if attempt!=output:
+            for name in ('voice-0.wav','story-cues.json'):
+                shutil.copyfile(attempt/name,output/name)
+        return
     for index, (path, args) in enumerate(prepared):
         audio = np.asarray(model.generate(**args), dtype=np.float32).reshape(-1)
         if not 480 <= audio.size <= 600 * rate or not np.isfinite(audio).all():
             raise ArithmeticError("invalid_output")
-        sf.write(str(path), np.clip(audio, -1.0, 1.0), rate, subtype="PCM_16")
+        sf.write(str(attempt/path.name), np.clip(audio, -1.0, 1.0), rate, subtype="PCM_16")
         progress = output / "voxcpm-progress.tmp"
         progress.write_text(str(index + 1), encoding="ascii")
         progress.replace(output / "voxcpm-progress.txt")
+    if attempt!=output:
+        for path,_ in prepared: shutil.copyfile(attempt/path.name,path)
 
 
 def main():
+    if len(sys.argv)==3 and sys.argv[1]=='--probe':
+        import torch
+        from voxcpm_devices import probe_devices
+        atomic_json(Path(sys.argv[2]),probe_devices(torch));return 0
     if len(sys.argv) != 2:
         return 2
     request_path = Path(sys.argv[1]).resolve(strict=True)
@@ -138,9 +275,9 @@ def main():
         return 0
     except Exception as error:
         # Never echo text, reference transcripts, local paths, or model traces.
-        code = "out_of_memory" if isinstance(error, MemoryError) or "out of memory" in str(error).lower() else (
+        code = "device_unavailable" if 'device_unavailable' in str(error) else ("out_of_memory" if isinstance(error, MemoryError) or "out of memory" in str(error).lower() else (
             "invalid_output" if isinstance(error, ArithmeticError) else (
-                "incomplete_pack" if isinstance(error, (ImportError, FileNotFoundError)) else "inference_failed"))
+                "incomplete_pack" if isinstance(error, (ImportError, FileNotFoundError)) else "inference_failed")))
         (request_path.parent / "voxcpm-error.txt").write_text(code, encoding="utf-8")
         return 1
 

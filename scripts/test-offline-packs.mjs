@@ -42,6 +42,20 @@ assert(migration.includes('Rename "$3" "$1"'));
 assert(migration.includes('${AndIfNot} ${FileExists} "$1\\bundle.json"'));
 const runtime=JSON.parse(read('scripts/voxcpm-runtime.lock.json'));
 assert.match(runtime.sha256,/^[0-9a-f]{64}$/);
-assert.equal(runtime.bytes,268604646);
+assert.equal(runtime.bytes,268615241);
+const storyRuntime=JSON.parse(read('scripts/voxcpm-story-runtime.lock.json'));
+assert.equal(storyRuntime.sha256,runtime.sha256,'Fresh installs and runtime-only upgrades must receive the same qualified worker');
+assert.equal(storyRuntime.url,runtime.url);
+assert(downloader.includes('super::voxcpm::verify_story_runtime(&stage,&job.cancel)?'));
 assert(runtime.url.startsWith('https://github.com/S4LUD/kelios-downloads/releases/download/'));
+const gpuRuntime=JSON.parse(read('scripts/voxcpm-gpu-runtime.lock.json'));
+assert(gpuRuntime.bytes>2_000_000_000);
+assert.equal(gpuRuntime.parts.reduce((sum,part)=>sum+part.bytes,0),gpuRuntime.bytes);
+assert.match(gpuRuntime.sha256,/^[0-9a-f]{64}$/);
+for(const part of gpuRuntime.parts){
+  assert(part.bytes>0&&part.bytes<2_000_000_000);assert.match(part.sha256,/^[0-9a-f]{64}$/);
+  assert(part.url.startsWith('https://github.com/S4LUD/kelios-downloads/releases/download/'));
+}
+assert(downloader.includes('runtime_asset(&client,&runtime'));
+assert(downloader.includes('digest(assembled.path(),job)?!=hash'));
 console.log('PASS: on-demand engines, explicit resumable downloads, trusted native commands, lean resources and pre-uninstall pack preservation. Live HTTP/filesystem tests are separate.');

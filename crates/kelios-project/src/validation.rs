@@ -2,6 +2,7 @@ use super::*;
 
 impl ProjectManifest {
     pub fn validate(&self) -> Result<(), ProjectValidationError> {
+        self.validate_narration_guides()?;
         if self.caption_highlight.color_rgb>0xffffff || self.caption_word_sync.len()>10_000
             || self.caption_word_sync.values().map(|sync|sync.words.len()).sum::<usize>()>100_000
             || self.caption_word_sync.values().map(|sync|sync.text.len()).sum::<usize>()>8*1024*1024

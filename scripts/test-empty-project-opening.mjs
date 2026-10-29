@@ -33,13 +33,13 @@ try {
   await page.route('https://fonts.googleapis.com/**', route => route.abort());
   await page.routeWebSocket('**/_dioxus*', () => {});
   await page.addInitScript(() => {
-    const project = {schema_version:31, project_id:'Untitled project',
+    const project = {schema_version:32, project_id:'Untitled project',
       timebase:{ticks_per_second:1_000_000}, duration_ticks:0,
       timeline_speed_milli:1000, frame_rate:{numerator:30, denominator:1}, assets:[],
       tracks:[{id:'track-screen', kind:'screen', name:'Video', muted:false, clips:[]}]};
     const session = {output_path:'C:/kelios-test/project', project, asset_paths:[],
       source_aspect_ratio:null, edit_revision:{session_id:'test', revision:'0'}, recovery_notice:null};
-    window.openingTest = {created:0, opened:0, sessionReads:0, failOpen:false, edits:[],history:[],redo:[]};
+    window.openingTest = {created:0, opened:0, sessionReads:0, failOpen:false, edits:[],history:[],redo:[],storyRuntime:false,gpuRuntime:false,packRequests:[],voiceJob:null,voiceRequests:[],voiceCanceled:0,voiceApplied:0};
     window.openingTest.seedClips = () => {
       const canvas=document.createElement('canvas');canvas.width=96;canvas.height=64;
       const ctx=canvas.getContext('2d');ctx.fillStyle='red';ctx.fillRect(0,0,96,64);const red=canvas.toDataURL();
@@ -52,9 +52,41 @@ try {
       project.transcripts=[{id:'captions',language:'en',source_track_id:null,segments:[{id:'line',start_ticks:0,end_ticks:2_000_000,linked_media:false,
         words:[{id:'word',text:'Hello',start_ticks:0,end_ticks:2_000_000}]}]}];
       session.asset_paths=[{asset_id:'red',path:red},{asset_id:'blue',path:blue}];
+      project.narration_guides={'voice':[{text:'First sentence.',start_ticks:0,end_ticks:1_000_000},
+        {text:'Second sentence.',start_ticks:1_000_000,end_ticks:2_000_000}]};
+    };
+    window.openingTest.retimeVoice=()=>{
+      const clip=project.tracks.find(track=>track.id==='voice-track').clips[0];
+      Object.assign(clip,{timeline_start_ticks:2_000_000,source_start_ticks:500_000,
+        source_duration_ticks:1_500_000,duration_ticks:1_000_000,speed_milli:1500});
     };
     const invoke = async (command, args) => {
+      const plain=value=>value instanceof Map?Object.fromEntries([...value].map(([key,v])=>[key,plain(v)])):
+        Array.isArray(value)?value.map(plain):value&&typeof value==='object'?Object.fromEntries(Object.entries(value).map(([key,v])=>[key,plain(v)])):value;
+      args=plain(args);
       const state = window.openingTest;
+      if(command==='get_editor_offline_pack_status'){state.packRequests.push(args);return {ok:true,data:{installed:args.packId==='voxcpm2-story'?state.storyRuntime:args.packId==='voxcpm2-gpu'?state.gpuRuntime:true,supported:true,download_bytes_hint:270000000,job:null}};}
+      if(command==='get_editor_voice_devices')return {ok:true,data:[{index:0,name:'NVIDIA GeForce GTX 1660 Ti',total_mb:6144,free_mb:3000}]};
+      if(command==='get_editor_narration_activity'){
+        const request=state.voiceRequests.at(-1);
+        const recipe=request?{text:request.text,start_ticks:request.startTicks,caption_track:request.captionTrackId,
+          caption_segment:request.captionSegmentId,story:request.story,voice:request.voice,voxcpm2:request.voxcpm2,reference_name:null}:null;
+        return {ok:true,data:state.voiceJob?[{id:'voice-job',output_path:session.output_path,elapsed_seconds:12,status:state.voiceJob,recipe}]:[]};
+      }
+      if(command==='begin_editor_narration'){
+        state.voiceRequests.push(args);state.voiceJob={state:'running',device:args.voxcpm2?.execution.device==='cpu'?'CPU':'CPU + NVIDIA GeForce GTX 1660 Ti · FP16',phase:'generating',section_total:2,section_completed:0,total:1,completed:0,error:null};
+        return {ok:true,data:'voice-job'};
+      }
+      if(command==='get_editor_narration_status')return {ok:true,data:state.voiceJob};
+      if(command==='cancel_editor_narration'){state.voiceCanceled++;state.voiceJob=null;return {ok:true,data:null};}
+      if(command==='apply_editor_narration'){
+        if(state.voiceApplyError)return {ok:false,error:'The target captions changed. Your finished audio was kept.'};
+        state.voiceApplied++;state.voiceJob=null;
+        project.assets.push({id:'generated',kind:'audio',generated:true,relative_path:'generated.wav',duration_ticks:2_000_000});
+        project.tracks.push({id:'generated-track',kind:'audio',name:'Voiceover',muted:false,clips:[{id:'generated-clip',asset_id:'generated',timeline_start_ticks:0,source_start_ticks:0,duration_ticks:2_000_000}]});
+        return {ok:true,data:{project,can_undo:true,can_redo:false}};
+      }
+      if(command==='get_editor_voxcpm_install_status')return {ok:true,data:{state:'ready',completed:0,total:0,elapsed_seconds:0,error:null,pack_id:'voxcpm2',file_index:0,file_count:0,bytes_per_second:0}};
       if (command === 'set_main_workspace') {
         document.documentElement.setAttribute('data-window-maximized', args.editor ? 'true' : 'false');
         return {ok:true};
@@ -214,6 +246,97 @@ try {
   await page.getByRole('button',{name:'Pause preview',exact:true}).click();
   assert.deepEqual(errors,[]);
   console.log('PASS: actual WASM seek into a blank main-track gap, no retained frame or empty-project prompt, and playback resumes the next image at its own start.');
+  const secondCue=page.getByRole('button',{name:'Sentence 2: Second sentence.',exact:true});
+  await secondCue.click();
+  await page.waitForFunction(()=>document.querySelector('.timeline-story-cue.active')?.getAttribute('data-cue-start')==='1000000');
+  await page.evaluate(()=>window.openingTest.retimeVoice());
+  await page.waitForFunction(()=>document.querySelector('.timeline-story-cue')?.getAttribute('data-cue-start')==='2000000');
+  assert.equal(await secondCue.getAttribute('data-cue-start'),'2333333');
+  assert.equal(await secondCue.getAttribute('data-cue-end'),'3000000');
+  await secondCue.click();
+  await page.waitForFunction(()=>document.querySelector('.timeline-story-cue.active')?.getAttribute('data-cue-start')==='2333333');
+  assert.deepEqual(errors,[]);
+  console.log('PASS: real sentence-guide rendering, click-to-seek/current-sentence highlight, and source-clock guide projection after audio move, trim and speed changes.');
+  await page.getByRole('button',{name:'Audio',exact:true}).click();
+  await page.getByRole('button',{name:'Create voiceover',exact:true}).click();
+  const dialog=page.locator('#create-voice-dialog');
+  await dialog.getByRole('button',{name:'Voice engine',exact:true}).click();
+  await dialog.getByRole('option',{name:'VoxCPM2 · Multilingual',exact:true}).click();
+  await dialog.getByRole('button',{name:'Write text instead',exact:true}).click();
+  const story=dialog.getByRole('checkbox',{name:'Story narration',exact:true});
+  await story.waitFor();assert(await story.isChecked());
+  await dialog.getByRole('textbox',{name:'Voiceover text',exact:true}).fill('A quiet evening. A gentle story.');
+  await dialog.getByRole('region',{name:'Voiceover content',exact:true}).getByText('Runtime update only · Reuses your VoxCPM2 model',{exact:true}).waitFor().catch(async error=>{
+    console.log('Voice dialog state:',await dialog.innerText(),await page.evaluate(()=>window.openingTest.packRequests));assert.deepEqual(errors,[]);throw error;
+  });
+  assert(await dialog.getByRole('button',{name:'Create voiceover',exact:true}).isDisabled(),'Story must require the updated runtime, not silently use the old worker');
+  await story.uncheck();
+  await page.waitForFunction(()=>!document.querySelector('#create-voice-dialog .app-primary-action[disabled]'));
+  await story.check();
+  await page.evaluate(()=>{window.openingTest.storyRuntime=true;});
+  await page.waitForFunction(()=>!document.querySelector('#create-voice-dialog .app-primary-action[disabled]'));
+  await dialog.getByRole('button',{name:'Close',exact:true}).click();
+  await dialog.waitFor({state:'hidden'});
+  assert.deepEqual(errors,[]);
+  console.log('PASS: story option defaults on for written VoxCPM2 scripts, blocks an old runtime with an explicit download action, and preserves independent narration when switched off.');
+  await page.evaluate(()=>{window.openingTest.gpuRuntime=true;});
+  await page.getByRole('button',{name:'Create voiceover',exact:true}).click();
+  await dialog.getByRole('button',{name:'Voice processing device',exact:true}).click();
+  await dialog.getByRole('option',{name:'GPU',exact:true}).click();
+  await dialog.getByRole('button',{name:'Write text instead',exact:true}).click();
+  await dialog.getByRole('button',{name:'Voice generation GPU',exact:true}).getByText(/GTX 1660 Ti/).waitFor();
+  assert(await dialog.getByRole('checkbox',{name:'Lower VRAM usage',exact:true}).isChecked());
+  assert(await dialog.getByRole('button',{name:'Create voiceover',exact:true}).isEnabled(),'A 6 GB GPU must remain selectable');
+  await page.screenshot({path:resolve(output,'voice-device-controls.png')});
+  await dialog.getByRole('button',{name:'Create voiceover',exact:true}).click();
+  const notice=page.getByRole('complementary',{name:'Background voice generation',exact:true});
+  await notice.waitFor();assert.equal(await dialog.evaluate(d=>d.open),false);
+  await page.screenshot({path:resolve(output,'voice-background-progress.png')});
+  assert.equal(await page.evaluate(()=>window.openingTest.voiceRequests.at(-1).voxcpm2.execution.device),'gpu');
+  assert.equal(await page.evaluate(()=>window.openingTest.voiceRequests.at(-1).story),true);
+  await page.getByRole('button',{name:'Elements',exact:true}).click();
+  await page.getByRole('button',{name:'Add blur region',exact:true}).waitFor();
+  await notice.getByRole('button',{name:'Details',exact:true}).click();
+  await dialog.getByRole('button',{name:'Continue editing',exact:true}).click();
+  assert.equal(await page.evaluate(()=>window.openingTest.voiceCanceled),0);
+  await selectMixed();
+  await page.getByRole('button',{name:'Link selected clips',exact:true}).click();
+  await page.getByRole('button',{name:'Unlink selected clips',exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>window.openingTest.voiceCanceled),0,'Editing must not cancel inference');
+  await page.getByRole('button',{name:'Back to projects',exact:true}).click();
+  await notice.getByRole('button',{name:'Open project',exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>window.openingTest.voiceCanceled),0,'Navigation must not cancel inference');
+  await page.evaluate(()=>{window.openingTest.voiceApplyError=true;window.openingTest.voiceJob.state='ready';});
+  await notice.getByText('Voiceover ready',{exact:true}).waitFor();
+  await notice.getByRole('button',{name:'Open project',exact:true}).click();
+  await notice.getByRole('button',{name:'Add voiceover',exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>window.openingTest.voiceApplied),0,'An application conflict must keep the finished job');
+  await notice.getByRole('button',{name:'Details',exact:true}).click();
+  await dialog.getByRole('button',{name:'Add voiceover',exact:true}).waitFor();
+  assert.equal(await dialog.getByRole('textbox',{name:'Voiceover text',exact:true}).inputValue(),'A quiet evening. A gentle story.');
+  assert.match(await dialog.getByRole('button',{name:'Voice engine',exact:true}).innerText(),/VoxCPM2/);
+  await page.evaluate(()=>{window.openingTest.voiceApplyError=false;});
+  await dialog.getByRole('button',{name:'Add voiceover',exact:true}).click();
+  await page.locator('#timeline-clip-generated-clip').waitFor();
+  assert.equal(await page.evaluate(()=>window.openingTest.voiceApplied),1);
+  assert.equal(await page.evaluate(()=>window.openingTest.voiceCanceled),0);
+  assert(await page.evaluate(()=>window.openingTest.edits.at(-1).type==='link_clips'));
+  await page.getByRole('button',{name:'Audio',exact:true}).click();
+  await page.getByRole('button',{name:'Create voiceover',exact:true}).click();
+  await dialog.getByRole('button',{name:'Voice engine',exact:true}).click();
+  await dialog.getByRole('option',{name:'VoxCPM2 · Multilingual',exact:true}).click();
+  await dialog.getByRole('button',{name:'Write text instead',exact:true}).click();
+  await dialog.getByRole('textbox',{name:'Voiceover text',exact:true}).fill('Retry this story.');
+  await dialog.getByRole('button',{name:'Create voiceover',exact:true}).click();
+  await notice.waitFor();
+  await page.evaluate(()=>{Object.assign(window.openingTest.voiceJob,{state:'failed',error:'GPU ran out of memory.'});});
+  await notice.getByRole('button',{name:'Retry on CPU',exact:true}).click();
+  await page.waitForFunction(()=>window.openingTest.voiceRequests.at(-1).voxcpm2.execution.device==='cpu');
+  await notice.getByRole('button',{name:'Cancel',exact:true}).click();
+  await notice.waitFor({state:'detached'});
+  assert.equal(await page.evaluate(()=>window.openingTest.voiceCanceled),1);
+  assert.deepEqual(errors,[]);
+  console.log('PASS: 6 GB GPU selection, background editing/linking, dialog hide/reopen, navigation and ready-job reattachment, one additive application, explicit CPU retry and cancel. Native lifecycle mocked.');
 } finally {
   if (browser) await browser.close();
   await new Promise(resolve => server.close(resolve));

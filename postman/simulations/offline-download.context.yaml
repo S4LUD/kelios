@@ -1,0 +1,23 @@
+purpose:
+  stands_in_for: HTTP artifact servers serving pinned Kelios offline runtime parts.
+  unblocks: Resumable downloads and multipart archive integrity before installation.
+assumptions:
+  - id: artifact-range-recovery
+    status: supported
+    claim: The real Rust downloader resumes a valid local prefix when the stand-in returns a consistent 206 range, and restarts when it returns 200.
+    reason: The fixture received Range requests and the resulting saved bytes exactly matched the pinned SHA-256.
+    verification: On 2026-10-29 ran download_http_contract against the existing member directly on localhost; its log recorded 206 and ignored-range 200. The Postman CLI was unavailable, so the simulation proxy was not exercised. Provider-specific behavior remains separately qualified by release installation.
+    source: src-tauri/src/app/speech/packs.rs; postman/mocks/offline-download/default.js; target/voice-device/download-contract.log; target/voice-device/download-mock.log
+    updated_at: "2026-10-29"
+  - id: multipart-publication-integrity
+    status: supported
+    claim: In the scenarios tested, a resumed first part and complete second part assemble exactly; a missing part or incorrect whole-archive digest prevents archive publication.
+    reason: Tests inspect the assembled bytes and assert no final archive exists after either failure. A verified assembled cache works with an unreachable provider.
+    verification: On 2026-10-29 the real runtime_asset path passed resumed part-a, part-b, missing second part, wrong final digest, and offline verified-cache reuse. Mock logs confirm the requests and status codes. No installed pack is modified by this contract test.
+    source: src-tauri/src/app/speech/packs.rs download_http_contract; target/voice-device/download-contract.log; target/voice-device/download-mock.log
+    updated_at: "2026-10-29"
+fingerprints:
+  - id: gpu-runtime-v3-local-contract
+    date: "2026-10-29"
+    commit: ee185af plus current worktree
+    cli: Postman CLI unavailable; Node member and real Rust reqwest client run directly.

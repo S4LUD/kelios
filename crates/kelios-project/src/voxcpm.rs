@@ -5,6 +5,19 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all="snake_case")]
 pub enum VoxCpmMode { #[default] Narration, Design, Clone, Ultimate }
 
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="snake_case")]
+pub enum VoiceDevice {#[default] Auto,Cpu,Gpu,Hybrid}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VoiceExecution {
+    #[serde(default)] pub device:VoiceDevice,
+    #[serde(default)] pub gpu_index:u16,
+    #[serde(default="low_vram_default")] pub low_vram:bool,
+}
+fn low_vram_default()->bool{true}
+impl Default for VoiceExecution {fn default()->Self{Self{device:VoiceDevice::Auto,gpu_index:0,low_vram:true}}}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VoxCpmOptions {
@@ -13,6 +26,7 @@ pub struct VoxCpmOptions {
     #[serde(default)] pub reference_id: Option<String>,
     #[serde(default)] pub reference_text: String,
     #[serde(default)] pub consent: bool,
+    #[serde(default)] pub execution:VoiceExecution,
 }
 impl VoxCpmOptions {
     pub const DESCRIPTION_MAX_CHARS: usize = 500;
@@ -36,6 +50,7 @@ impl VoxCpmOptions {
         Ok(())
     }
     pub fn validate(&self)->Result<(),String> {
+        if self.execution.gpu_index>=16 {return Err("Choose a GPU between 0 and 15.".into());}
         use VoxCpmMode::*;
         Self::validate_description(&self.description)?;
         Self::validate_reference_text(&self.reference_text)?;
@@ -53,6 +68,17 @@ impl VoxCpmOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn execution_defaults_preserve_old_requests_and_do_not_impose_vram_limits() {
+        let mut options:VoxCpmOptions=serde_json::from_str(r#"{"mode":"narration"}"#).unwrap();
+        assert_eq!(options.execution.device,VoiceDevice::Auto);assert!(options.execution.low_vram);
+        for device in [VoiceDevice::Cpu,VoiceDevice::Gpu,VoiceDevice::Hybrid] {
+            options.execution.device=device;assert!(options.validate().is_ok());
+            let decoded:VoxCpmOptions=serde_json::from_str(&serde_json::to_string(&options).unwrap()).unwrap();
+            assert_eq!(decoded.execution.device,device);
+        }
+        options.execution.gpu_index=16;assert!(options.validate().is_err());
+        assert!(serde_json::from_str::<VoiceExecution>(r#"{"device":"cloud"}"#).is_err());
+    }
     #[test] fn guidance_limits_count_unicode_and_report_actionable_reasons() {
         assert!(VoxCpmOptions::validate_description(&"声".repeat(500)).is_ok());
         assert!(VoxCpmOptions::validate_description(&"声".repeat(501)).unwrap_err().contains("500 characters"));

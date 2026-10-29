@@ -3,7 +3,8 @@
 The voice worker is sherpa-onnx 1.13.8, run as a separate process; Kelios does
 not link this GPL-containing worker into its executable. English synthesis
 uses the pinned Kokoro English v0.19 model, its 11 bundled speaker profiles,
-and the packaged eSpeak English phonemizer. Nothing is downloaded at runtime.
+and the packaged eSpeak English phonemizer. Packs install explicitly; synthesis
+does not download anything.
 Voice choices include American/British male/female speakers. The default is
 Bella. The dialog has no speaking-speed control: creation starts at normal
 speed and caption-based speech is fitted to its caption window as described
@@ -78,8 +79,8 @@ and required expectedRevision arguments. New optional arguments:
 - `preview`: legacy compatibility boolean, default false. True uses a fixed English sample, ignores
   caption/script inputs, and creates a temporary preview-only job.
 
-All begin calls require a trusted editor window, CreatorTools entitlement and
-a current project revision. Generation is asynchronous, cancelable and bounded
+All begin calls require a trusted editor window and a current project revision.
+Application features are free; no paid entitlement is required. Generation is asynchronous, cancelable and bounded
 by the existing worker deadline. `get_editor_narration_status` and
 `cancel_editor_narration` keep their existing requestId contracts.
 
@@ -106,7 +107,7 @@ resources/voice/sources; do not distribute just the executable/DLLs.
 Preparation downloads and verifies the complete source archives, including
 the exact eSpeak/piper forks and other native dependencies selected by the
 pinned sherpa-onnx CMake configuration. ONNX Runtime source is included too.
-These archives enlarge the installer; they are not loaded for inference.
+These archives enlarge the optional pack; they are not loaded for inference.
 
 ## Building the worker from its accompanying source
 

@@ -419,6 +419,7 @@ pub fn App() -> Element {
 
     rsx! {
         Stylesheets {}
+        narration_creator::NarrationAwayNotice {workspace,error,transition:workspace_transition,initial_session:initial_editor_session,disabled:busy()||(recording&&!dev_recording_access())}
         PreferencesLoader { state: preferences, error }
         dev_recording_settings::DevRecordingAccessLoader { access: dev_recording_access }
         WindowChrome { maximizable: window_maximizable,project:if window_chrome::shows_project_name(&workspace.read()) {project_header()}else{None} }

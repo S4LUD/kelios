@@ -34,9 +34,9 @@ pub(super) fn apply_narration(
             .clone()
             .ok_or("Open the original project first.")?;
         if current.output_path != job.output_path {
-            return Err("The project changed. Create the voice again.".into());
+            return Err("Open the original project to add this voiceover. Your finished audio was kept.".into());
         }
-        job.revision.require_current(&current.edit_revision)?;
+        validate_narration_destination(&job,&current.project)?;
         let revision = current.edit_revision.next()?;
         let output_path = PathBuf::from(&current.output_path);
         protect_active_recording_path(&output_path)?;
@@ -92,6 +92,7 @@ pub(super) fn apply_narration(
                 duration_ticks: voice.duration,
                 waveform: voice.waveform,
             });
+            if !voice.guides.is_empty() {candidate.narration_guides.insert(asset_id.clone(),voice.guides);}
             if job.caption_track.is_none() {
                 candidate
                     .apply_edit(EditOperation::AddAssetToTimeline {
@@ -137,6 +138,7 @@ pub(super) fn apply_narration(
             revision,
         ));
         job.cancel.store(true, Ordering::Release);
+        if let Some(owned)=narration_job_slot().lock().unwrap().as_mut().filter(|owned|owned.id==job.id){owned.reference=None;}
         Ok(EditorEditResult {
             project: candidate,
             can_undo: true,
@@ -147,6 +149,19 @@ pub(super) fn apply_narration(
         Ok(result) => OpResult::ok(result),
         Err(e) => OpResult::err(e),
     }
+}
+
+/// Rebase additive narration onto the latest project, without accepting changed
+/// caption text/timing or changing the project's source clock.
+fn validate_narration_destination(job:&NarrationJob,current:&ProjectManifest)->Result<(),String> {
+    if current.timebase.ticks_per_second!=job.timebase {return Err("The project's timebase changed. Your finished voiceover was kept.".into());}
+    if let Some(snapshot)=job.caption_snapshot.as_ref() {
+        let mut now=current.transcripts.iter().find(|track|track.id==snapshot.id).cloned()
+            .ok_or("The original captions were removed. Your finished voiceover was kept.")?;
+        if let Some(id)=job.caption_segment.as_ref(){now.segments.retain(|segment|&segment.id==id);}
+        if &now!=snapshot {return Err("The target captions changed. Restore their original text and timing, or create a new voiceover. Your finished audio was kept.".into());}
+    }
+    Ok(())
 }
 
 struct NarrationFiles {
@@ -160,5 +175,27 @@ impl Drop for NarrationFiles {
                 let _ = std::fs::remove_file(path);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod background_tests {
+    use super::*;
+    #[test]
+    fn additive_audio_accepts_unrelated_edits_and_rejects_changed_target_captions() {
+        let mut project=ProjectManifest::new("background",5.0,30);
+        let mut job=super::super::narration_preview_tests::job(false);
+        job.timebase=project.timebase.ticks_per_second;
+        assert!(validate_narration_destination(&job,&project).is_ok());
+        project.duration_ticks+=1_000_000;project.project_id="Edited during generation".into();
+        assert!(validate_narration_destination(&job,&project).is_ok());
+        let track=kelios_project::TranscriptTrack{id:"captions".into(),language:"en".into(),source_track_id:None,segments:vec![]};
+        project.transcripts.push(track.clone());job.caption_snapshot=Some(track);
+        assert!(validate_narration_destination(&job,&project).is_ok());
+        project.transcripts[0].language="ja".into();
+        assert!(validate_narration_destination(&job,&project).unwrap_err().contains("finished audio was kept"));
+        project.transcripts.clear();assert!(validate_narration_destination(&job,&project).is_err());
+        job.caption_snapshot=None;project.timebase.ticks_per_second+=1;
+        assert!(validate_narration_destination(&job,&project).is_err());
     }
 }

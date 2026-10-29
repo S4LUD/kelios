@@ -6,11 +6,19 @@ use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{collections::HashSet,io::Write,sync::Arc};
 
-pub fn check_id(id:&str)->Result<(),String>{if matches!(id,"kokoro"|"captions"|"voxcpm2"){Ok(())}else{Err("Unknown offline pack.".into())}}
+pub fn check_id(id:&str)->Result<(),String>{if matches!(id,"kokoro"|"captions"|"voxcpm2"|"voxcpm2-story"|"voxcpm2-gpu"){Ok(())}else{Err("Unknown offline pack.".into())}}
 pub fn supported()->bool{cfg!(all(target_os="windows",target_arch="x86_64"))}
 pub fn root(app:&tauri::AppHandle,id:&str)->Result<PathBuf,String>{
     use tauri::Manager;check_id(id)?;
+    if id=="voxcpm2-gpu" {return destination(app,id);}
     if id=="voxcpm2" {return super::voxcpm::root(app);}
+    if id=="voxcpm2-story" {
+        let model=super::voxcpm::root(app)?;
+        if super::voxcpm::story_installed(&model){return Ok(model);}
+        let gpu=destination(app,"voxcpm2-gpu")?;
+        if super::voxcpm::gpu_installed(&gpu){return Ok(gpu);}
+        return destination(app,id);
+    }
     let private=app.path().app_data_dir().map_err(|_|"Offline pack storage is unavailable.")?.join("speech-packs").join(id);
     if private.join("bundle.json").is_file(){return Ok(private);}
     let folder=if id=="kokoro"{"voice"}else{"speech"};
@@ -25,14 +33,16 @@ pub fn root(app:&tauri::AppHandle,id:&str)->Result<PathBuf,String>{
 pub fn destination(app:&tauri::AppHandle,id:&str)->Result<PathBuf,String>{
     use tauri::Manager;check_id(id)?;
     Ok(app.path().app_data_dir().map_err(|_|"Offline pack storage is unavailable.")?
-        .join(if id=="voxcpm2"{"voice-packs"}else{"speech-packs"}).join(id))
+        .join(if id.starts_with("voxcpm2"){"voice-packs"}else{"speech-packs"}).join(id))
 }
 pub fn installed(root:&Path,id:&str)->bool{
+    if id=="voxcpm2-gpu"{return super::voxcpm::gpu_installed(root);}
+    if id=="voxcpm2-story"{return super::voxcpm::story_installed(root);}
     if id=="voxcpm2"{return super::voxcpm::installed(root);}
     root.join("bundle.json").is_file() && root.join("runtime/onnxruntime.dll").is_file()
         && root.join(if id=="kokoro"{"model/model.onnx"}else{"model/encoder.int8.onnx"}).is_file()
 }
-pub fn hint(id:&str)->u64{match id{"voxcpm2"=>5_230_000_000,"kokoro"=>700_000_000,_=>700_000_000}}
+pub fn hint(id:&str)->u64{match id{"voxcpm2"=>5_230_000_000,"voxcpm2-gpu"=>2_557_305_444,"voxcpm2-story"=>270_000_000,"kokoro"=>700_000_000,_=>700_000_000}}
 pub fn client()->Result<reqwest::Client,String>{
     reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).read_timeout(Duration::from_secs(60))
         .timeout(Duration::from_secs(7200)).user_agent("Kelios-offline-packs/1")
@@ -69,7 +79,6 @@ pub async fn fetch(client:&reqwest::Client,url:&str,hash:&str,max:u64,cache:&Pat
 }
 async fn fetch_once(client:&reqwest::Client,url:&str,hash:&str,max:u64,cache:&Path,job:&InstallJob)->Result<PathBuf,String>{
     job.check_cancel()?;
-    #[cfg(test)] eprintln!("Fetching pinned asset: {url}");
     if hash.len()!=64 || !hash.bytes().all(|b|b.is_ascii_hexdigit()){return Err("Invalid download checksum.".into());}
     std::fs::create_dir_all(cache).map_err(|_|"Cannot create the offline download cache.")?;
     let path=cache.join(format!("{hash}.part"));
@@ -79,6 +88,7 @@ async fn fetch_once(client:&reqwest::Client,url:&str,hash:&str,max:u64,cache:&Pa
         if offset>=max {std::fs::write(&path,[]).map_err(|_|"Cannot reset the incomplete download.")?;offset=0;}
     }
     job.phase("downloading");job.completed.store(offset,Ordering::Release);job.total.store(0,Ordering::Release);job.bytes_per_second.store(0,Ordering::Release);
+    #[cfg(test)] eprintln!("Fetching pinned asset: {url}");
     let mut request=client.get(url).header(reqwest::header::ACCEPT_ENCODING,"identity");
     if offset>0{request=request.header(reqwest::header::RANGE,format!("bytes={offset}-"));}
     let mut response=tokio::select!{result=request.send()=>result.map_err(|_error|{
@@ -127,6 +137,9 @@ fn parse_range(value:&str,offset:u64)->Result<u64,String>{
 }
 fn safe(path:&Path)->bool{!path.as_os_str().is_empty() && path.components().all(|p|matches!(p,std::path::Component::Normal(_)))}
 fn extract(path:&Path,dest:&Path,gzip:bool,job:&InstallJob)->Result<(),String>{
+    extract_limited(path,dest,gzip,job,4*1024*1024*1024)
+}
+fn extract_limited(path:&Path,dest:&Path,gzip:bool,job:&InstallJob,limit:u64)->Result<(),String>{
     job.phase("extracting");std::fs::create_dir_all(dest).map_err(|_|"Cannot prepare pack extraction.")?;
     let input=File::open(path).map_err(|_|"Cannot read the pack archive.")?;
     let reader:Box<dyn Read>=if gzip{Box::new(flate2::read::GzDecoder::new(input))}else{Box::new(bzip2::read::BzDecoder::new(input))};
@@ -139,7 +152,7 @@ fn extract(path:&Path,dest:&Path,gzip:bool,job:&InstallJob)->Result<(),String>{
         if !safe(&relative){return Err("Unsafe archive path.".into());}
         if entry.header().entry_type().is_dir(){continue;}
         if !entry.header().entry_type().is_file() || !seen.insert(relative.to_string_lossy().to_lowercase()) || seen.len()>100_000 {return Err("Unsupported or duplicate archive entry.".into());}
-        total=total.checked_add(entry.size()).filter(|n|*n<=4*1024*1024*1024).ok_or("Pack archive is too large.")?;
+        total=total.checked_add(entry.size()).filter(|n|*n<=limit).ok_or("Pack archive is too large.")?;
         let target=dest.join(relative);if let Some(parent)=target.parent(){std::fs::create_dir_all(parent).map_err(|_|"Cannot create a pack folder.")?;}
         let mut output=std::fs::OpenOptions::new().create_new(true).write(true).open(target).map_err(|_|"Cannot extract the pack. Check disk space.")?;
         let mut buffer=vec![0;256*1024];loop{job.check_cancel()?;let n=entry.read(&mut buffer).map_err(|_|"Damaged pack archive.")?;if n==0{break;}output.write_all(&buffer[..n]).map_err(|_|"Cannot extract the pack. Check disk space.")?;}
@@ -164,6 +177,39 @@ fn copy_tree(source:&Path,dest:&Path,job:&InstallJob)->Result<(),String>{
 fn write(root:&Path,path:&str,data:&[u8])->Result<(),String>{let dest=root.join(path);if let Some(parent)=dest.parent(){std::fs::create_dir_all(parent).map_err(|_|"Cannot create pack metadata.")?;}std::fs::write(dest,data).map_err(|_|"Cannot save pack metadata.".into())}
 fn text<'a>(value:&'a Value,key:&str)->Result<&'a str,String>{value[key].as_str().ok_or_else(||"Invalid built-in download inventory.".into())}
 async fn asset(client:&reqwest::Client,entry:&Value,cache:&Path,job:&InstallJob)->Result<PathBuf,String>{fetch(client,text(entry,"url")?,text(entry,"sha256")?,entry["size"].as_u64().or_else(||entry["bytes"].as_u64()).unwrap_or(2*1024*1024*1024),cache,job).await}
+/// Large CUDA runtimes exceed a release asset's size limit. Each part resumes
+/// independently; the assembled archive must also match its compiled digest.
+async fn runtime_asset(client:&reqwest::Client,entry:&Value,cache:&Path,job:&InstallJob,downloaded:&mut Vec<PathBuf>)->Result<PathBuf,String>{
+    let Some(parts)=entry["parts"].as_array() else{return asset(client,entry,cache,job).await;};
+    if parts.is_empty() || parts.len()>8{return Err("Invalid runtime parts.".into());}
+    let bytes=entry["bytes"].as_u64().filter(|n|*n>0&&*n<=8*1024*1024*1024).ok_or("Invalid runtime size.")?;
+    let hash=text(entry,"sha256")?;
+    if hash.len()!=64 || !hash.bytes().all(|b|b.is_ascii_hexdigit()){return Err("Invalid runtime checksum.".into());}
+    let archive=cache.join(format!("{hash}.part"));
+    job.file_count.store(parts.len() as u64,Ordering::Release);
+    if std::fs::metadata(&archive).is_ok_and(|m|m.len()==bytes) && digest(&archive,job)?==hash {return Ok(archive);}
+    let mut paths=Vec::new();let mut total=0u64;
+    for part in parts {
+        total=total.checked_add(part["bytes"].as_u64().ok_or("Invalid runtime part size.")?).filter(|n|*n<=bytes).ok_or("Invalid runtime parts.")?;
+        let path=asset(client,part,cache,job).await?;downloaded.push(path.clone());paths.push(path);
+    }
+    if total!=bytes{return Err("Incomplete runtime inventory.".into());}
+    job.phase("copying");job.total.store(bytes,Ordering::Release);job.completed.store(0,Ordering::Release);
+    let mut assembled=tempfile::NamedTempFile::new_in(cache).map_err(|_|"Cannot assemble the runtime download.")?;
+    let mut written=0u64;let mut buffer=vec![0;256*1024];
+    for path in paths {
+        let mut input=File::open(path).map_err(|_|"Cannot read a runtime part.")?;
+        loop {job.check_cancel()?;let count=input.read(&mut buffer).map_err(|_|"Cannot read a runtime part.")?;if count==0{break;}
+            written=written.checked_add(count as u64).filter(|n|*n<=bytes).ok_or("Runtime parts exceed the expected size.")?;
+            assembled.write_all(&buffer[..count]).map_err(|_|"Cannot assemble the runtime. Check disk space.")?;job.completed.store(written,Ordering::Release);
+        }
+    }
+    assembled.as_file().sync_all().map_err(|_|"Cannot finish assembling the runtime.")?;
+    job.phase("verifying");
+    if written!=bytes || digest(assembled.path(),job)?!=hash{return Err("Assembled runtime checksum failed. No pack was installed.".into());}
+    job.check_cancel()?;assembled.persist(&archive).map_err(|_|"Cannot save the verified runtime archive.")?;
+    Ok(archive)
+}
 fn inventory(root:&Path,base:&Path,job:&InstallJob,files:&mut Vec<Value>)->Result<(),String>{
     for item in std::fs::read_dir(root).map_err(|_|"Cannot check pack contents.")? {
         let entry=item.map_err(|_|"Cannot check pack contents.")?;let kind=entry.file_type().map_err(|_|"Cannot check pack metadata.")?;
@@ -175,12 +221,24 @@ pub async fn download(id:&str,destination:&Path,cache:&Path,job:Arc<InstallJob>)
     if installed(destination,id){return Ok(());}
     if destination.exists(){return Err("An incomplete pack folder already exists. Its contents were not changed.".into());}
     let parent=destination.parent().ok_or("Invalid pack destination.")?;std::fs::create_dir_all(parent).map_err(|_|"Cannot create pack storage.")?;
-    let needed=if id=="voxcpm2"{13*1024*1024*1024}else{3*1024*1024*1024};
-    if fs2::available_space(parent).map_err(|_|"Cannot check available disk space.")?<needed {return Err(format!("Free at least {} GB before installing this pack.",needed/1024/1024/1024));}
+    let needed=if id=="voxcpm2-gpu" {
+        let lock:Value=serde_json::from_str(include_str!("../../../../scripts/voxcpm-gpu-runtime.lock.json")).map_err(|_|"Invalid GPU runtime lock.")?;
+        let size=|key:&str|lock[key].as_u64().filter(|n|*n>0&&*n<=8*1024*1024*1024).ok_or("Invalid GPU runtime size.");
+        // Parts + assembled archive + extracted runtime, with a 1 GiB margin.
+        2*size("bytes")?+size("unpacked_bytes")?+1024*1024*1024
+    }else if id=="voxcpm2"{13*1024*1024*1024}else{3*1024*1024*1024};
+    if fs2::available_space(parent).map_err(|_|"Cannot check available disk space.")?<needed {return Err(format!("Free at least {} GB before installing this pack.",needed.div_ceil(1024*1024*1024)));}
     let temporary=tempfile::Builder::new().prefix(".offline-install-").tempdir_in(parent).map_err(|_|"Cannot stage the offline pack.")?;
     let stage=temporary.path().join("pack");std::fs::create_dir(&stage).map_err(|_|"Cannot stage the offline pack.")?;
     let client=client()?;let mut downloaded=Vec::new();
-    if id=="voxcpm2" {
+    if matches!(id,"voxcpm2-story"|"voxcpm2-gpu") {
+        let runtime:Value=serde_json::from_str(if id=="voxcpm2-gpu"{include_str!("../../../../scripts/voxcpm-gpu-runtime.lock.json")}else{include_str!("../../../../scripts/voxcpm-story-runtime.lock.json")}).map_err(|_|"Invalid voice runtime lock.")?;
+        job.file_count.store(1,Ordering::Release);
+        let archive=runtime_asset(&client,&runtime,cache,&job,&mut downloaded).await?;
+        extract_limited(&archive,&stage,true,&job,if id=="voxcpm2-gpu"{8*1024*1024*1024}else{4*1024*1024*1024})?;downloaded.push(archive);
+        job.phase("verifying");super::voxcpm::verify_story_runtime(&stage,&job.cancel)?;
+        if id=="voxcpm2-gpu" && !super::voxcpm::gpu_installed(&stage){return Err("This pack does not support device selection.".into());}
+    }else if id=="voxcpm2" {
         let runtime:Value=serde_json::from_str(include_str!("../../../../scripts/voxcpm-runtime.lock.json")).map_err(|_|"Invalid runtime lock.")?;
         let model:Value=serde_json::from_str(include_str!("../../../../scripts/voxcpm-model.lock.json")).map_err(|_|"Invalid model lock.")?;
         let files=model["files"].as_array().ok_or("Invalid model lock.")?;
@@ -277,6 +335,23 @@ mod tests {
         let temp=tempfile::tempdir().unwrap();let job=Arc::new(InstallJob::new());let cancel=job.clone();
         tokio::spawn(async move{tokio::time::sleep(Duration::from_millis(150)).await;cancel.cancel.store(true,Ordering::Release);});
         let start=Instant::now();assert!(fetch(&client,&format!("{base}/slow"),&hash,1024,temp.path(),&job).await.is_err());assert!(start.elapsed()<Duration::from_secs(2));
+        // Multipart assembly exercises real HTTP/range semantics for every part,
+        // followed by a second, independent integrity check of the whole file.
+        let temp=tempfile::tempdir().unwrap();let mut downloaded=Vec::new();
+        let part=|name:&str,body:&[u8]|json!({"url":format!("{base}/{name}"),"bytes":body.len(),"sha256":format!("{:x}",Sha256::digest(body))});
+        let mut lock=json!({"bytes":BODY.len(),"sha256":hash,"parts":[part("part-a",&BODY[..10]),part("part-b",&BODY[10..])]});
+        let first_hash=lock["parts"][0]["sha256"].as_str().unwrap();
+        std::fs::write(temp.path().join(format!("{first_hash}.part")),&BODY[..5]).unwrap();
+        let archive=runtime_asset(&client,&lock,temp.path(),&InstallJob::new(),&mut downloaded).await.unwrap();
+        assert_eq!(std::fs::read(&archive).unwrap(),BODY);assert_eq!(downloaded.len(),2);
+        lock["parts"][0]["url"]="http://127.0.0.1:1/unreachable".into();
+        assert_eq!(runtime_asset(&client,&lock,temp.path(),&InstallJob::new(),&mut downloaded).await.unwrap(),archive);
+        let fail=tempfile::tempdir().unwrap();lock["parts"][0]=part("part-a",&BODY[..10]);lock["parts"][1]["url"]=format!("{base}/missing").into();
+        assert!(runtime_asset(&client,&lock,fail.path(),&InstallJob::new(),&mut downloaded).await.is_err());
+        assert!(!fail.path().join(format!("{hash}.part")).exists());
+        lock["parts"][1]=part("part-b",&BODY[10..]);lock["sha256"]="0".repeat(64).into();
+        assert!(runtime_asset(&client,&lock,fail.path(),&InstallJob::new(),&mut downloaded).await.unwrap_err().contains("checksum failed"));
+        assert!(!fail.path().join(format!("{}.part","0".repeat(64))).exists());
     }
     #[tokio::test]
     #[ignore="Explicit real upstream download/install acceptance; writes only a new target test directory"]

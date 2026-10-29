@@ -417,10 +417,13 @@ fn worker_cpu_time(_child:&Child)->Option<u64> {None}
 fn speech_timed_out(longform:bool,total:Duration,idle:Duration)->bool {
     if longform {idle>Duration::from_secs(1800)}else{total>DEADLINE}
 }
+#[cfg(windows)] mod process_lifetime;
 fn run_captured_with_policy(
     child:Child,cancel:&AtomicBool,task:SpeechTask,section_progress:Option<PathBuf>,
 ) -> Result<Captured,String> {
     let mut child = ChildGuard(child);
+    #[cfg(windows)]
+    let _lifetime=process_lifetime::WorkerLifetime::attach(&child.0)?;
     let stdout = child
         .0
         .stdout

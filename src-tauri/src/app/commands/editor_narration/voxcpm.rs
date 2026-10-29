@@ -3,6 +3,7 @@ use super::*;
 #[derive(Clone)]
 pub(super) struct VoiceReference {
     pub id:String,
+    pub name:String,
     pub temporary:Arc<tempfile::TempDir>,
 }
 fn reference_slot()->&'static Mutex<Option<VoiceReference>> {
@@ -10,11 +11,38 @@ fn reference_slot()->&'static Mutex<Option<VoiceReference>> {
     SLOT.get_or_init(||Mutex::new(None))
 }
 pub(super) fn reference(id:&str)->Result<VoiceReference,String> {
-    reference_slot().lock().map_err(|_|"Voice reference is unavailable.")?.as_ref()
+    let chosen=reference_slot().lock().map_err(|_|"Voice reference is unavailable.")?.as_ref().filter(|r|r.id==id).cloned();
+    if let Some(chosen)=chosen{return Ok(chosen);}
+    narration_job_slot().lock().map_err(|_|"Voice reference is unavailable.")?.as_ref()
+        .filter(|job|!job.cancel.load(Ordering::Acquire)).and_then(|job|job.reference.as_ref())
         .filter(|r|r.id==id).cloned().ok_or_else(||"The voice reference expired. Choose the clip again.".into())
+}
+#[cfg(test)]
+mod retained_reference_tests {
+    use super::*;
+    #[test]
+    fn a_navigation_cleared_picker_can_reuse_only_the_live_jobs_reference() {
+        let mut job=narration_preview_tests::job(false);let id=uuid::Uuid::new_v4().to_string();
+        job.reference=Some(VoiceReference{id:id.clone(),name:"Synthetic reference".into(),temporary:job.temporary.clone()});
+        let cancel=job.cancel.clone();let previous=narration_job_slot().lock().unwrap().replace(job);
+        assert_eq!(reference(&id).unwrap().name,"Synthetic reference");
+        assert!(reference(&uuid::Uuid::new_v4().to_string()).is_err());
+        cancel.store(true,Ordering::Release);assert!(reference(&id).is_err());
+        *narration_job_slot().lock().unwrap()=previous;
+    }
 }
 #[derive(Serialize)]
 pub(super) struct ReferenceInfo {id:String,name:String}
+
+#[tauri::command]
+pub(super) async fn get_editor_voice_devices(app:tauri::AppHandle,window:tauri::WebviewWindow)->OpResult<Vec<local_speech::voxcpm::VoiceGpu>> {
+    if !editor_proposal_caller_allowed(&window){return OpResult::err("Trusted editor required.");}
+    let root=match local_speech::packs::root(&app,"voxcpm2-gpu"){Ok(root)=>root,Err(e)=>return OpResult::err(e)};
+    if !local_speech::voxcpm::gpu_installed(&root){return OpResult::ok(Vec::new());}
+    match tauri::async_runtime::spawn_blocking(move||local_speech::voxcpm::probe_devices(&root)).await {
+        Ok(Ok(devices))=>OpResult::ok(devices),Ok(Err(error))=>OpResult::err(error),Err(_)=>OpResult::err("GPU detection failed. You can still try the selected device."),
+    }
+}
 
 #[tauri::command]
 pub(super) fn get_editor_voxcpm_status(app:tauri::AppHandle,window:tauri::WebviewWindow)->OpResult<bool> {
@@ -80,7 +108,7 @@ pub(super) async fn choose_editor_voice_reference(app:tauri::AppHandle,window:ta
         std::fs::write(temporary.path().join("reference.wav"),wav).map_err(|_|"Cannot prepare the reference audio.")?;
         let id=uuid::Uuid::new_v4().to_string();
         let name=path.file_name().map_or_else(||"Voice reference".into(),|n|n.to_string_lossy().into_owned());
-        *reference_slot().lock().map_err(|_|"Voice reference is unavailable.")?=Some(VoiceReference{id:id.clone(),temporary});
+        *reference_slot().lock().map_err(|_|"Voice reference is unavailable.")?=Some(VoiceReference{id:id.clone(),name:name.clone(),temporary});
         Ok(Some(ReferenceInfo{id,name}))
     }).await;
     match result {Ok(Ok(info))=>OpResult::ok(info),Ok(Err(e))=>OpResult::err(e),Err(_)=>OpResult::err("Could not prepare the voice reference.")}

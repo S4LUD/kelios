@@ -1,8 +1,8 @@
 {
-  "url": "https://github.com/S4LUD/kelios-downloads/releases/download/voxcpm2-runtime-v1/Kelios-VoxCPM2-Runtime-1-windows-x64-cpu.tar.gz",
-  "sha256": "3f158a59c751a776673879a5d505d2d0923358a6fbfd2ea3422045147cc50357",
-  "bytes": 268604646,
-  "unpacked_bytes": 734527628,
+  "url": "https://github.com/S4LUD/kelios-downloads/releases/download/voxcpm2-story-runtime-v2/Kelios-VoxCPM2-Story-Runtime-2-windows-x64-cpu.tar.gz",
+  "sha256": "4445a0ae8487054d138f23a9ce7b5ea9ef728659f40db12df57dd6fe310549aa",
+  "bytes": 268615241,
+  "unpacked_bytes": 734540805,
   "target": "windows-x86_64",
   "profile": "cpu-python313"
 }

@@ -1,4 +1,4 @@
-# Phase 5 analysis contract
+# Native analysis service contract
 
 Current UI scope: the Analyze dialog was removed at the user's request.
 Ordinary chat sends `analysisGrant: null` and `transcriptGrant: null`.

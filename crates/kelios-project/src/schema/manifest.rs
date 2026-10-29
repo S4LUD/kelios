@@ -15,6 +15,10 @@ pub struct ProjectManifest {
     /// Owned voice files retired from the library, pending Undo/recovery-safe cleanup.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retired_voice_files: Vec<String>,
+    /// Sentence audio ranges, keyed by immutable voice asset. Editing guides
+    /// only: these are not captions and are never burned into exports.
+    #[serde(default,skip_serializing_if="std::collections::BTreeMap::is_empty")]
+    pub narration_guides:std::collections::BTreeMap<String,Vec<StoryCue>>,
     /// Editable source for rasterized elements, keyed by immutable asset ID.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub element_designs: std::collections::BTreeMap<String, ElementDesign>,
@@ -112,6 +116,7 @@ impl ProjectManifest {
             },
             assets: Vec::new(),
             retired_voice_files: Vec::new(),
+            narration_guides:Default::default(),
             element_designs: Default::default(),
             tracks: Vec::new(),
             linked_clips: Vec::new(),

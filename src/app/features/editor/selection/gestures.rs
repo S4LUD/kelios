@@ -192,6 +192,9 @@ pub(crate) fn move_pointer(event: &PointerEvent) -> bool {
                 .round() as u64,
         ]);
         let tolerance = 8.0 / width * time_map.display_duration() as f64;
+        for clip in drag.project.tracks.iter().flat_map(|track|&track.clips).filter(|clip|!drag.ids.contains(&clip.id)) {
+            for cue in drag.project.story_cues_for_clip(clip) {targets.extend([cue.start_ticks,cue.end_ticks]);}
+        }
         let mut anchors = Vec::new();
         for (_, start, len) in
             drag.project

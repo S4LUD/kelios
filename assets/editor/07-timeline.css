@@ -244,6 +244,10 @@ button.timeline-add-button:hover .timeline-add-icon { background: rgba(255, 255,
 .timeline-recorded-audio-row .timeline-track-icon { width:26px; height:26px; flex-basis:26px; }
 .timeline-recorded-audio-clip { top:3px; bottom:3px; border-radius:4px; cursor:default; touch-action:pan-y; pointer-events:none; }
 .timeline-recorded-audio-clip:hover { filter:none; }
+.timeline-story-cue { padding:0 7px; border-radius:4px; background:rgba(83,147,154,.12); border-color:rgba(142,214,221,.25); color:var(--text-soft); cursor:pointer; font-size:11px; }
+.timeline-story-cue span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.timeline-story-cue.active { background:rgba(142,214,221,.25); border-color:var(--accent-light); color:var(--text); }
+.voiceover-story-toggle { display:flex; align-items:center; gap:8px; font-size:13px; }
 .timeline-clip-name { position: relative; z-index: 1; overflow: hidden; padding: 2px 8px; font-size: var(--type-metadata); font-weight: 560; text-overflow: ellipsis; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85); white-space: nowrap; }
 .timeline-clip-screen:has(.timeline-clip-frames),
 .timeline-clip-media:has(.timeline-clip-frames),

@@ -26,7 +26,7 @@ pub(super) fn sections(text:&str)->Vec<String> {
 }
 
 // Accept only bounded mono PCM16 at native 48kHz; do not concatenate WAV headers.
-fn pcm(path:&Path)->Result<(File,u64,u64),String> {
+pub(super) fn pcm(path:&Path)->Result<(File,u64,u64),String> {
     let mut file=File::open(path).map_err(|_|"Cannot read a generated voice section.")?;
     let len=file.metadata().map_err(|_|"Cannot read a generated voice section.")?.len();
     let mut header=[0u8;12];file.read_exact(&mut header).map_err(|_|"Incomplete voice section.")?;

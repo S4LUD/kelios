@@ -61,17 +61,10 @@ Manual editing, playback, saving and export do not require an AI key. Export
 is a separate user action. Source resolution preserves dimensions, not a
 guarantee of bit-identical output; edited video generally needs encoding.
 
-## Qualification status
+## Verification
 
-Local Windows automation: 380 workspace tests and ten offline suites passed;
-FFmpeg provenance/distribution guards passed separately. Three default-suite
-ignores are documented; both large-resource fixtures passed explicitly.
-Isolated QA install/startup/restart/navigation/uninstall passed at 96 DPI.
-These are not real-provider or full native-preview/device acceptance.
-
-No production model has completed Phase 6 qualification. Live tests were
-declined. Chat history is memory-only and Undo/Redo is session-only. Remaining
-manual tests and the deferred FFmpeg distribution gate are in the
-[active checklist](release-checklist.md). Raw execution reports were
-removed during documentation cleanup; automated suites can be rerun to capture
-fresh release-candidate evidence.
+Run the current workspace tests and `node scripts/test-release-offline.mjs` for
+automated checks. Live-provider behavior, native previews, device handling and
+installed-release acceptance require separate evidence against the exact build.
+Use the [release checklist](release-checklist.md); historical test counts and
+successful compilation are not release certification.

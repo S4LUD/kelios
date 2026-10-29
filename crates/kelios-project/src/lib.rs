@@ -22,7 +22,7 @@ pub use video_effect_scopes::{
     ResolvedVideoFilterScope, TransitionEditScope, VideoCut, VideoFilterScope,
 };
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 31;
+pub const CURRENT_SCHEMA_VERSION: u32 = 32;
 pub const MIN_CURSOR_SIZE_PERCENT: u16 = 50;
 pub const MAX_CURSOR_SIZE_PERCENT: u16 = 200;
 pub const fn default_cursor_size_percent() -> u16 {
@@ -101,8 +101,10 @@ mod encoding;
 pub use encoding::*;
 mod edits;
 mod narration;
+mod story;
+pub use story::StoryCue;
 mod voxcpm;
-pub use voxcpm::{VoxCpmMode, VoxCpmOptions};
+pub use voxcpm::{VoxCpmMode, VoxCpmOptions,VoiceDevice,VoiceExecution};
 mod selection;
 pub use narration::{NARRATION_VOICES, NarrationOptions, NarrationVoice};
 mod validation;

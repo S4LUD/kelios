@@ -10,8 +10,7 @@ detected and reused. Eleven small Kokoro voice-preview clips remain bundled.
 
 1. Open Create voiceover or Automatic captions.
 2. Select the engine, read its approximate download size, and press Download
-   and install. Downloading Creator Tools resources requires the same access
-   as generating speech/captions.
+   and install. No account or application license is required.
 3. The dialog shows the current file, bytes, transfer speed and elapsed time.
    Each file has its own progress bar; this is not a percentage for the entire
    multi-file pack. Extraction and verification use indeterminate progress.
@@ -35,7 +34,7 @@ switching engines does not cancel the job. Cancel installation is explicit.
 - VoxCPM2: original Hugging Face OpenBMB model revision from
   `scripts/voxcpm-model.lock.json`; only the Kelios-specific frozen worker,
   runtime, licenses, provenance and original pack manifest are in the public
-  [runtime release](https://github.com/S4LUD/kelios-downloads/releases/tag/voxcpm2-runtime-v1).
+  [runtime release](https://github.com/S4LUD/kelios-downloads/releases/tag/voxcpm2-story-runtime-v2).
   Its archive checksum/size are pinned in `scripts/voxcpm-runtime.lock.json`.
   This tested Windows runtime uses CPU PyTorch; it is not a CUDA pack.
 
@@ -72,7 +71,9 @@ Under the app's roaming application-data directory (`com.s4lud.kelios`):
 
 - `speech-packs/kokoro`
 - `speech-packs/captions`
-- `voice-packs/voxcpm2`
+- `voice-packs/voxcpm2` (model and CPU runtime)
+- `voice-packs/voxcpm2-story` (runtime-only continuation upgrade)
+- `voice-packs/voxcpm2-gpu` (optional CUDA runtime)
 - `offline-download-cache` (partial/verified downloads pending installation)
 
 Downloaded packs persist across normal application updates. Full removal of
@@ -116,23 +117,17 @@ Full installed-application upgrade acceptance, visual desktop QA and MSI legacy
 pack migration remain separate release checks. Do not treat a fixture or a
 native check build as a rebuilt/released application installer.
 
-### Recorded acceptance on 2026-10-20/21
+## VoxCPM2 runtime variants
 
-- VoxCPM2: real public runtime download, reconstruction with the already
-  downloaded pinned model (no repeat five-GB transfer), full integrity check
-  and atomic installation: 105.56 seconds in the workspace acceptance test.
-- Kokoro: runtime, model and all required source/notice downloads completed;
-  an interrupted upstream source request recovered through bounded retry.
-  Resumed acceptance finished in 80.75 seconds. The installed runtime then
-  generated a non-silent speech WAV successfully (7.09 seconds).
-- Captions: all pinned runtime/model/notices downloaded and the installed pack
-  verified in 80.55 seconds. Its included public sample produced 23 timed words
-  in the actual recognition smoke test (5.40 seconds).
-- Local HTTP simulation: the real downloader passed resume, ignored Range,
-  corrupt bytes, inconsistent Content-Range, oversized body, HTTP 404/503,
-  bounded retries, cache reuse and prompt cancellation against a slow response.
-- Real NSIS fixture: nested legacy copies preserved, originals retained, repeat
-  migration did not overwrite installed packs. No Kelios app installer built.
+The base model/CPU runtime, story-runtime upgrade and optional NVIDIA runtime
+have separate compiled locks. The GPU runtime reuses existing weights and also
+supports explicit CPU execution. Its two release parts and assembled archive
+have independent SHA-256 identities. Missing/corrupt parts cannot activate a
+partial installation; verified local caches avoid repeat transfers.
 
-These are measurements on the development machine, not promised installation
-or generation times for other hardware/networks, nor desktop visual approval.
+The GPU runtime download is about 2.56 GB and extracts to about 4.14 GB. Temporary
+space must cover parts, assembly and extraction. It is installed separately from
+the CPU pack and does not enlarge the base application installer. See
+[VoxCPM2](VOXCPM2.md) for device selection, background generation, input limits,
+continuation guides and runtime build commands. Runtime file sizes, revisions
+and hashes belong in the checked-in lock files rather than copied test logs.
