@@ -25,8 +25,8 @@ body:has(.teleprompter-overlay) { min-height: 0; overflow: hidden; background: t
 .teleprompter-header-actions { display:flex; flex:0 0 auto; align-items:center; gap:8px; }
 .teleprompter-settings-content { display:grid; min-height:0; padding:4px 10px 18px 18px; overflow-y:auto; flex:1; align-content:start; grid-template-columns:minmax(0,1fr); grid-auto-rows:max-content; gap:12px; scrollbar-gutter:stable; scrollbar-color:rgba(68,78,111,.34) transparent; }
 .teleprompter-script-card,.teleprompter-options-card { display:flex; overflow:hidden; flex-direction:column; background:rgba(255,255,255,.5); border-radius:13px; box-shadow:0 7px 20px rgba(22,28,48,.08); }
-.teleprompter-script-card > label { padding:14px 16px 10px; color:#27304d; font-size:13px; font-weight:650; }
-.teleprompter-script-card textarea { width:100%; min-height:210px; padding:14px 16px; resize:vertical; color:#27304d; background:rgba(255,255,255,.42); border:0; border-top:1px solid rgba(73,87,130,.09); border-bottom:1px solid rgba(73,87,130,.09); outline:0; font:500 14px/1.6 var(--font); }
+.teleprompter-script-card > label,.teleprompter-script-card > .recording-utility-card-title { margin:0; padding:14px 16px 10px; color:#27304d; font-size:13px; font-weight:650; }
+.teleprompter-script-card textarea,.teleprompter-script-card .recording-utility-copy { width:100%; min-height:210px; padding:14px 16px; resize:vertical; color:#27304d; background:rgba(255,255,255,.42); border:0; border-top:1px solid rgba(73,87,130,.09); border-bottom:1px solid rgba(73,87,130,.09); outline:0; font:500 14px/1.6 var(--font); }
 .teleprompter-script-card textarea::placeholder { color:#8a93ad; }
 .teleprompter-script-meta { display:flex; padding:9px 16px 11px; justify-content:space-between; color:#7b84a3; font-size:10px; }
 .teleprompter-option-row { display:flex; min-height:62px; padding:10px 16px; flex:0 0 auto; align-items:center; justify-content:space-between; gap:14px; border-bottom:1px solid rgba(73,87,130,.1); }
@@ -49,13 +49,15 @@ body:has(.teleprompter-settings-page) .app-titlebar-brand span { display:none; }
 :root[data-theme="dark"] .teleprompter-settings-page { --text:#eef1fa; --text-soft:#aeb5cb; --text-faint:#858ea8; --line:rgba(255,255,255,.08); background:radial-gradient(circle at 18% 14%,rgba(75,105,188,.15),transparent 31%),radial-gradient(circle at 84% 26%,rgba(130,76,110,.12),transparent 35%),linear-gradient(145deg,#171a26 0%,#1d1b25 52%,#171925 100%); }
 :root[data-theme="dark"] .teleprompter-settings-header h1,
 :root[data-theme="dark"] .teleprompter-option-row strong,
-:root[data-theme="dark"] .teleprompter-script-card > label { color:#eef1fa; }
+:root[data-theme="dark"] .teleprompter-script-card > label,
+:root[data-theme="dark"] .teleprompter-script-card > .recording-utility-card-title { color:#eef1fa; }
 :root[data-theme="dark"] .teleprompter-settings-header p,
 :root[data-theme="dark"] .teleprompter-option-row small,
 :root[data-theme="dark"] .teleprompter-script-meta { color:#aeb5cb; }
 :root[data-theme="dark"] .teleprompter-script-card,
 :root[data-theme="dark"] .teleprompter-options-card { background:rgba(255,255,255,.055); box-shadow:none; }
-:root[data-theme="dark"] .teleprompter-script-card textarea { color:#eef1fa; background:rgba(255,255,255,.025); border-color:rgba(255,255,255,.08); }
+:root[data-theme="dark"] .teleprompter-script-card textarea,
+:root[data-theme="dark"] .teleprompter-script-card .recording-utility-copy { color:#eef1fa; background:rgba(255,255,255,.025); border-color:rgba(255,255,255,.08); }
 :root[data-theme="dark"] .teleprompter-reset-button { color:#aeb5cb; background:rgba(255,255,255,.07); }
 :root[data-theme="dark"] .teleprompter-reset-button:hover { color:#eef1fa; background:rgba(255,255,255,.11); }
 

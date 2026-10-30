@@ -79,6 +79,7 @@ jobs:
 
       - name: Verify locked workspace
         run: |
+          node scripts/prepare-transcript-worker.mjs --dev
           cargo fmt --all -- --check
           cargo test --workspace --locked
 

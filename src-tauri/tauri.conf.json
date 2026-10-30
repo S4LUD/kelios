@@ -4,9 +4,9 @@
   "version": "0.1.1",
   "identifier": "com.s4lud.kelios",
   "build": {
-    "beforeDevCommand": "dx serve --web --port 1420 --interactive false",
+    "beforeDevCommand": {"script":"node scripts/prepare-transcript-worker.mjs --dev && dx serve --web --port 1420 --interactive false","cwd":".."},
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "dx bundle --release",
+    "beforeBuildCommand": {"script":"node scripts/prepare-transcript-worker.mjs && dx bundle --release","cwd":".."},
     "frontendDist": "../dist/public"
   },
   "app": {
@@ -234,6 +234,27 @@
         "shadow": false
       },
       {
+        "label": "live-transcript",
+        "devtools": false,
+        "url": "/#live-transcript",
+        "width": 420,
+        "height": 420,
+        "minWidth": 320,
+        "minHeight": 240,
+        "decorations": false,
+        "transparent": true,
+        "backgroundColor": "#00000000",
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "visible": false,
+        "resizable": true,
+        "minimizable": false,
+        "maximizable": false,
+        "closable": false,
+        "shadow": false
+      },
+      {
         "label": "area-selection-overlay",
         "devtools": false,
         "url": "/#area-selection",
@@ -269,7 +290,7 @@
     "active": true,
     "category": "Utility",
     "targets": "all",
-    "externalBin": ["binaries/ffmpeg"],
+    "externalBin": ["binaries/ffmpeg", "binaries/kelios-transcript-worker"],
     "resources": ["resources/licenses/*"],
     "windows": {
       "webviewInstallMode": {

@@ -100,6 +100,8 @@ pub(super) fn render_timeline_toolbar(
                 span {class:"timeline-selection-count",role:"status",title:"Drag a selected clip to move the group, or drag an edge to resize. Ctrl-click to change the selection. Escape clears it.","{selection_count} selected"}
             }
             timeline_selection::LinkControls {}
+            button {r#type:"button",class:"timeline-tool-button timeline-pause-add",aria_label:"Add timeline pause",title:"Add timeline pause",disabled:busy()||!project.has_timeline_content(),
+                onclick:move |_|{if let Some(mut actions)=try_consume_context::<super::pauses::PauseActions>(){actions.edit.set(Some(String::new()));}},Pause {size:15} Plus {size:9}}
             button {
                 class: "timeline-tool-button",
                 title: "Undo",
@@ -242,8 +244,8 @@ pub(super) fn render_timeline_toolbar(
             span { class: "timeline-duration", "data-editor-playback-clock": "true", "data-clock-milliseconds": show_milliseconds.to_string(),
                 {format!(
                     "{} / {}",
-                    fmt_timeline_time(current_seconds, show_milliseconds),
-                    fmt_timeline_time(duration_seconds, show_milliseconds)
+                    fmt_timeline_time(pause_readout_times(current_seconds,duration_seconds).0, show_milliseconds),
+                    fmt_timeline_time(project.output_duration_seconds(), show_milliseconds)
                 )}
             }
             }

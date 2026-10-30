@@ -114,6 +114,7 @@ pub(super) fn use_preview_seek(
             media.set_current_time(desired_source.max(0.0));
         }
         if playing()
+            && !editor_timeline_holding()
             && !editor_replay_pending()
             && timeline < *timeline_end
             && media.paused()

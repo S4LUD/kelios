@@ -62,7 +62,8 @@ impl ProjectManifest {
     pub(super) fn refresh_edited_duration(&mut self) -> Result<(), ProjectEditError> {
         self.duration_ticks = self
             .timeline_content_end_ticks()
-            .ok_or(ProjectEditError::ArithmeticOverflow)?;
+            .ok_or(ProjectEditError::ArithmeticOverflow)?
+            .max(self.timeline_pauses.iter().map(|pause|pause.at_ticks).max().unwrap_or(0));
         Ok(())
     }
 

@@ -64,6 +64,8 @@ mod feature_policy;
 mod feedback_identity;
 #[path = "app/speech/mod.rs"]
 mod local_speech;
+#[path="app/live_transcript/mod.rs"]
+mod live_transcript;
 
 // Commands exposed to the Dioxus frontend.
 include!("app/commands/settings.rs");
@@ -242,6 +244,9 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label()=="live-transcript"&&matches!(event,tauri::WindowEvent::Moved(_)|tauri::WindowEvent::Resized(_)) {
+                live_transcript::persist_bounds(window);
+            }
             if recording_toolbar_window(window.label())
                 && matches!(event, tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_)
                 | tauri::WindowEvent::ScaleFactorChanged { .. } | tauri::WindowEvent::Focused(_)) {
@@ -328,6 +333,13 @@ pub fn run() {
             set_teleprompter_playing,
             restart_teleprompter,
             get_notes_state,
+            live_transcript::get_live_transcript,
+            live_transcript::start_live_transcript,
+            live_transcript::control_live_transcript,
+            live_transcript::list_live_transcripts,
+            live_transcript::open_live_transcript,
+            live_transcript::export_live_transcript,
+            live_transcript::show_live_transcript,
             save_notes,
             show_notes,
             hide_notes,

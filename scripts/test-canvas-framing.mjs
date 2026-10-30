@@ -37,8 +37,9 @@ for(const attribute of ['data-reels-layout','data-reels-camera-active']) {
   assert(preview.includes(attribute)&&layout.includes(attribute));
 }
 const graph=read('crates/kelios-encode/src/editor_export_graph.rs');
-assert(graph.indexOf('canvas::append_canvas_output')>graph.indexOf('ass=filename=captions.ass'),
-  'The same composed source, including overlays, is framed in preview and export');
+assert(graph.indexOf('canvas::append_canvas_output')<graph.indexOf('ass=filename=captions.ass'),
+  'Captions must be applied after canvas crop, padding and Reels composition');
+assert.match(graph,/\(canvas_width, canvas_height\),\s*generated_assets/, 'Caption coordinates use final canvas dimensions');
 const output=read('crates/kelios-encode/src/export_graph/canvas.rs');
 assert(output.includes('CanvasFit::Fill'));assert(output.includes('canvas.content_bounds(cw,ch)'));
 assert(output.includes('crop={bw}:{bh}:{x}:{y}:exact=1'));

@@ -156,6 +156,7 @@ pub(super) fn restart_editor_preview(mut playing: Signal<bool>, mut playhead: Si
     if let Some(media) = editor_preview_next_media() {
         let _ = media.pause();
     }
+    begin_pause_at_position(0.0);
     playhead.set(0.0);
     playing.set(true);
     seek_editor_media_to_timeline(0.0, false);
@@ -173,8 +174,9 @@ pub(super) fn restart_editor_preview(mut playing: Signal<bool>, mut playhead: Si
             ready_frames=if ready{ready_frames+1}else{0};
             if ready_frames>=2 {
                 let _=root.remove_attribute("data-replay-pending");
+                begin_pause_at_position(0.0);
                 seek_editor_media_to_timeline(0.0,true);
-                if let Some(media)=media {if !expected.is_empty(){let _=media.play();}}
+                if let Some(media)=media {if !expected.is_empty()&&!editor_timeline_holding(){let _=media.play();}}
                 if expected.is_empty(){clear_editor_preview_freeze();}
                 return;
             }

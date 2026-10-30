@@ -3,7 +3,7 @@ use kelios_project::{CaptionStyle, ProjectManifest};
 use std::{fmt::Write as _, path::Path};
 
 /// ASS keeps a long transcript out of the filter graph and gives preview and
-/// export one predictable, source-resolution caption style.
+/// export one predictable caption style on the final output canvas.
 pub(super) fn prepare_caption_script(
     project: &ProjectManifest,
     size: (u32, u32),
@@ -16,14 +16,15 @@ pub(super) fn prepare_caption_script(
         return Ok(false);
     };
     let (width, height) = size;
-    let font_size = (height as f64 * 0.05).round().max(12.0) as u32;
-    let margin_v = (height as f64 * 0.05).round() as u32;
-    let margin_h = (width as f64 * 0.07).round() as u32;
+    let layout = kelios_project::caption_layout(f64::from(width), f64::from(height));
+    let font_size = layout.font_size.max(1.0);
+    let margin_v = layout.bottom_margin.round() as u32;
+    let margin_h = layout.horizontal_margin.round() as u32;
     let (border_style, outline, shadow, back_color) = match project.caption_style {
         // libass BorderStyle 4 draws one event-wide rectangle using BackColour.
         // BorderStyle 3 uses OutlineColour and a zero outline makes the box
         // disappear. Shadow here controls padding, not a drop shadow.
-        CaptionStyle::Box => (4, 0, (font_size as f64 * 0.34).round().max(1.0) as u32, "&H47000000"),
+        CaptionStyle::Box => (4, 0, (font_size * 0.34).round().max(1.0) as u32, "&H47000000"),
         CaptionStyle::Outline => (1, 3, 0, "&HFF000000"),
         CaptionStyle::Minimal => (1, 0, 2, "&HFF000000"),
     };

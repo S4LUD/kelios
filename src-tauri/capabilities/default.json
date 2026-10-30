@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Capability for Kelios application windows",
-  "windows": ["main", "cam-bubble", "countdown-overlay", "recording-controls", "recording-preview", "annotation-overlay", "area-selection-overlay", "invisible-notes", "teleprompter"],
+  "windows": ["main", "cam-bubble", "countdown-overlay", "recording-controls", "recording-preview", "annotation-overlay", "area-selection-overlay", "invisible-notes", "teleprompter", "live-transcript"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

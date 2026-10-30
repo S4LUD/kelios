@@ -16,3 +16,4 @@
 src-tauri/resources/voxcpm2/*
 !src-tauri/resources/voxcpm2/README.txt
 __pycache__/
+/src-tauri/binaries/kelios-transcript-worker*

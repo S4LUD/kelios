@@ -15,6 +15,9 @@ mod video_sync;
 mod handoff;
 #[path = "playback/seek_guard.rs"]
 mod seek_guard;
+#[path = "playback/pauses.rs"]
+mod pauses;
+pub(super) use pauses::{editor_has_timeline_pauses,editor_timeline_holding,begin_pause_at_position,request_pause_seek,pause_seek_serial,pause_media,release_pause_frame,publish_pause_clock,pause_readout_times,PausePreviewClock};
 pub(super) use seek_guard::{advance_playback_clock, begin_editor_seek, editor_seek_pending, forward_playback_time};
 
 pub(super) use audio_sync::{
@@ -220,9 +223,12 @@ mod audio_scheduling_tests {
 }
 
 pub(super) fn toggle_editor_preview(mut playing: Signal<bool>, mut playhead_seconds: Signal<f64>) {
+    if editor_timeline_holding() {
+        playing.set(!playing());pause_media();return;
+    }
     if playing() {
         let media = editor_preview_media();
-        let timeline_seconds = if editor_replay_pending() {
+        let timeline_seconds = if editor_replay_pending() || editor_has_timeline_pauses() {
             playhead_seconds()
         } else {
             editor_playback_timeline_seconds().unwrap_or_else(&*playhead_seconds)
@@ -256,6 +262,7 @@ pub(super) fn toggle_editor_preview(mut playing: Signal<bool>, mut playhead_seco
         return;
     }
 
+    if begin_pause_at_position(playhead_seconds()) {playing.set(true);return;}
     let Some(media) = editor_preview_media() else {
         let duration = web_sys::window()
             .and_then(|window| window.document())
@@ -273,10 +280,10 @@ pub(super) fn toggle_editor_preview(mut playing: Signal<bool>, mut playhead_seco
         };
         playhead_seconds.set(target);
         playing.set(true);
-        sync_editor_preview_audio(target, true, true);
+        if !begin_pause_at_position(target){sync_editor_preview_audio(target, true, true);}
         return;
     };
-    let timeline_seconds = editor_playback_timeline_seconds().unwrap_or(playhead_seconds());
+    let timeline_seconds = if editor_has_timeline_pauses(){playhead_seconds()}else{editor_playback_timeline_seconds().unwrap_or(playhead_seconds())};
     let project_duration = editor_media_number(&media, "data-project-duration");
     if preview_replay_requested(project_duration, timeline_seconds, playhead_seconds()) {
         restart_editor_preview(playing, playhead_seconds);
@@ -300,6 +307,7 @@ pub(super) fn seek_editor_preview(
     playing: Signal<bool>,
 ) {
     let target = (playhead_seconds() + seconds).clamp(0.0, duration_seconds);
+    request_pause_seek();
     playhead_seconds.set(target);
     seek_editor_media_to_timeline(target, playing());
 }
@@ -359,7 +367,8 @@ pub(super) fn sync_editor_playback_readouts(timeline_seconds: f64, duration_seco
             };
             let milliseconds =
                 element.get_attribute("data-clock-milliseconds").as_deref() == Some("true");
-            let text = playback_readout_text(current, duration_seconds, milliseconds);
+            let (output_time,output_duration)=pause_readout_times(current,duration_seconds);
+            let text = playback_readout_text(output_time, output_duration, milliseconds);
             // Preserve the renderer-owned text node so later pause/seek
             // renders still update the same node rather than a detached one.
             if let Some(node) = element

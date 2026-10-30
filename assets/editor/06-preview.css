@@ -100,6 +100,7 @@ button.editor-preview-fullscreen-toggle { z-index: 20; display: grid; width: 38p
 .editor-preview-canvas > button.editor-preview-fullscreen-toggle { position: absolute; right: 12px; bottom: 12px; }
 .editor-export-watermark { position:absolute; z-index:19; right:var(--export-mark-inset,2%); bottom:var(--export-mark-inset,2%); width:var(--export-mark-size,0px); height:var(--export-mark-size,0px); pointer-events:none; user-select:none; }
 .editor-export-watermark > svg { display:block; width:100%; height:100%; }
+#editor-video-preview[data-timeline-hold] * { animation-play-state: paused !important; }
 /* Keep the preview-only button clear of branding; it is never exported. */
 .editor-preview-canvas:has(.editor-export-watermark) > button.editor-preview-fullscreen-toggle { bottom:calc(var(--export-mark-inset,0px) + var(--export-mark-size,0px) + 12px); }
 .editor-preview-stage:hover button.editor-preview-fullscreen-toggle,
@@ -136,7 +137,7 @@ button.editor-preview-element-resize:hover { background: var(--accent-light); fi
 .editor-annotation-transform { position: absolute; inset: 0; z-index: 5; overflow: hidden; pointer-events: none; transform-origin: center; }
 .editor-pointer-layer { position: absolute; top: var(--preview-inset-y, 0); right: var(--preview-inset-x, 0); bottom: var(--preview-inset-y, 0); left: var(--preview-inset-x, 0); z-index: 6; overflow: hidden; pointer-events: none; }
 .editor-pointer-cursor { position: absolute; display: none; width: 32px; height: 32px; max-width: none; image-rendering: auto; pointer-events: none; }
-.editor-preview-caption { position: absolute; right: calc(var(--preview-inset-x, 0px) + 7%); bottom: calc(var(--preview-inset-y, 0px) + 5%); left: calc(var(--preview-inset-x, 0px) + 7%); z-index: 8; display: none; width: fit-content; max-width: calc(86% - var(--preview-inset-x, 0px) * 2); margin: 0 auto; padding: .14em .34em; color: #fff; background: rgba(0, 0, 0, .72); border-radius: .16em; font-size: var(--preview-caption-size, 28px); font-weight: 700; line-height: 1.25; text-align: center; overflow-wrap: anywhere; pointer-events: none; }
+.editor-preview-caption { position: absolute; right: 7%; bottom: 5%; left: 7%; z-index: 8; display: none; box-sizing: border-box; width: fit-content; max-width: 86%; margin: 0 auto; padding: .14em .34em; color: #fff; background: rgba(0, 0, 0, .72); border-radius: .16em; font-family: Arial, sans-serif; font-size: var(--preview-caption-size, 28px); font-weight: 700; line-height: 1.25; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: none; }
 .editor-preview-caption.style-outline { padding: .14em .34em; background: transparent; -webkit-text-stroke: .11em #000; paint-order: stroke fill; }
 .editor-preview-caption.style-minimal { padding: .14em .34em; background: transparent; text-shadow: 0 .08em .14em #000, 0 .03em .05em #000; }
 .editor-caption-style-picker { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; margin: 0 0 12px; }

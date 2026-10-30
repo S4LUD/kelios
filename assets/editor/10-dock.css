@@ -79,6 +79,7 @@ body:has(.editor-window) .app-window-actions { margin-left:auto; }
 .editor-timeline.compact .timeline-ruler-tick { top:6px; font-size:10px; }
 .editor-timeline.compact .timeline-track-row { height:36px; min-height:36px; }
 .editor-timeline.compact :is(.timeline-track-label,.timeline-lane,.timeline-add-spacer,button.timeline-add-button) { height:36px; min-height:36px; }
+.editor-timeline.compact .timeline-grid :is(.timeline-pause-label,.timeline-pause-spacer) { height:28px; min-height:28px; }
 .editor-timeline.compact .timeline-recorded-audio-row,
 .editor-timeline.compact .timeline-recorded-audio-row :is(.timeline-track-label,.timeline-lane,.timeline-add-spacer) { height:24px; min-height:24px; }
 .editor-timeline.compact .timeline-track-icon { width:26px; height:26px; flex-basis:26px; }
@@ -95,7 +96,7 @@ button.timeline-density-toggle { display:inline-flex; width:auto; min-width:0; h
 button.timeline-density-toggle[aria-pressed="true"] { color:var(--accent-light); background:rgba(82,121,232,.2); }
 button.timeline-density-toggle[aria-pressed="true"] .timeline-density-switch { background:var(--accent-light); }
 button.timeline-density-toggle[aria-pressed="true"] .timeline-density-switch::after { transform:translateX(10px); background:#141821; }
-@media (max-width:1100px) {
+@media (max-width:1400px) {
     .editor-window .timeline-heading { grid-template-columns:1fr auto; gap:4px 8px; }
     .editor-window .timeline-heading .editor-preview-transport { grid-column:2; grid-row:1; }
     .editor-window .timeline-toolbar-end { grid-column:1 / -1; grid-row:2; justify-self:stretch; justify-content:flex-end; }

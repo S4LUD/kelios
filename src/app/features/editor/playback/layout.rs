@@ -168,6 +168,8 @@ pub(crate) fn position_editor_camera_overlay() {
         .unwrap_or(video_width / video_height);
     let (canvas_width, canvas_height) =
         fitted_preview_canvas(stage_width, stage_height, canvas_aspect);
+    let captions = kelios_project::caption_layout(canvas_width, canvas_height);
+    let _ = canvas.style().set_property("--preview-caption-size", &format!("{:.4}px", captions.font_size));
     let (mark_size, mark_inset) =
         kelios_project::export_watermark_layout(canvas_width, canvas_height);
     let _ = canvas
@@ -244,7 +246,6 @@ pub(crate) fn position_editor_camera_overlay() {
         .clamp(120.0_f64.min(content_width * 0.4), 320.0)
         .min(content_width * 0.4);
     let camera_max_height = content_height * 0.34;
-    let caption_size = (content_height * 0.05).max(10.0);
     let style = content.style();
     let _ = style.set_property("--preview-content-width", &format!("{content_width:.2}px"));
     let _ = style.set_property(
@@ -258,6 +259,5 @@ pub(crate) fn position_editor_camera_overlay() {
         "--preview-camera-max-height",
         &format!("{camera_max_height:.2}px"),
     );
-    let _ = style.set_property("--preview-caption-size", &format!("{caption_size:.2}px"));
     canvas_follow::update_follow_preview(editor_preview_live_timeline().unwrap_or_default());
 }

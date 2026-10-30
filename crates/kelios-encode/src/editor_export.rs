@@ -54,6 +54,7 @@ pub struct EditorExportControl {
 fn copyable_video_asset(project: &ProjectManifest, quality: EditorExportQuality) -> Option<&str> {
     use kelios_project::{OutputAspect, VideoAdjustments, VisualAdjustment};
     if quality != EditorExportQuality::Original
+        || !project.timeline_pauses.is_empty()
         || project.output_canvas.aspect != OutputAspect::Source
         || project.output_canvas.padding_percent != 0
         || project.output_canvas.framing.fit != kelios_project::CanvasFit::Fit
@@ -144,7 +145,7 @@ pub fn export_editor_project(
     let (width, height) = export_dimensions(source_width, source_height, request.quality);
     let fps = request.project.frame_rate.numerator.max(1) as f64
         / request.project.frame_rate.denominator.max(1) as f64;
-    let duration = request.project.duration_seconds();
+    let duration = request.project.output_duration_seconds();
     let copy_asset = copyable_video_asset(&request.project, request.quality)
         .and_then(|id| asset_map.get(id).map(|path| (id, path)))
         .filter(|(_, path)| first_asset.is_some_and(|reference|canonical_identity(path) == canonical_identity(reference)))

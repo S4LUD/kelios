@@ -49,6 +49,10 @@ pub(super) fn auxiliary_window() -> Option<Element> {
         set_transparent_document_background();
         return Some(rsx! { InvisibleNotesOverlay {} });
     }
+    if window_hash_is("#live-transcript") {
+        set_transparent_document_background();
+        return Some(rsx! { LiveTranscriptOverlay {} });
+    }
     None
 }
 

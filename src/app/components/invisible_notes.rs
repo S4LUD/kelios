@@ -111,27 +111,19 @@ pub(super) fn InvisibleNotesScreen(workspace: Signal<String>) -> Element {
     let word_count = current.text.split_whitespace().count();
     rsx! {
         main { class: "settings-page teleprompter-settings-page notes-settings-page",
-            header { class: "settings-screen-header teleprompter-settings-header",
-                div { class: "settings-back-area",
-                    button {
-                        class: "app-back-button", aria_label: "Back to recorder", title: "Back to recorder",
-                        disabled: busy(),
-                        onclick: move |_| {
+            RecordingUtilityHeader {title:"Invisible notes",back_disabled:busy(),
+                on_back:move |_| {
                             leaving.set(true);
                             submit_notes_action(NotesAction::Close, document, saved, visible, workspace, busy, error);
                         },
-                        ArrowLeft { size: 18, stroke_width: 2 }
-                    }
-                    div { h1 { "Invisible notes" } }
-                }
-                div { class: "settings-save-area teleprompter-header-actions",
+                actions:rsx! {
                     button {
                         class: "app-primary-action",
                         disabled: !loaded() || busy() || (!visible() && current.text.trim().is_empty()),
                         onclick: move |_| submit_notes_action(if visible() { NotesAction::Hide } else { NotesAction::Show }, document, saved, visible, workspace, busy, error),
                         if visible() { "Hide" } else { "Show notes" }
                     }
-                }
+                },
             }
             div { class: "settings-page-content teleprompter-settings-content",
                 section { class: "settings-panel teleprompter-script-card",
@@ -264,17 +256,10 @@ pub(super) fn InvisibleNotesOverlay() -> Element {
         main { class: "recording-utility-overlay invisible-notes-overlay", style: "--utility-opacity: {opacity}; --notes-font-size: {current.document.font_size}px;",
             onpointerenter: move |_| async move { set_cursor_suppressed(true).await; },
             onpointerleave: move |_| async move { set_cursor_suppressed(false).await; },
-            header {
-                div { class: "recording-utility-drag-handle notes-drag-handle", "data-tauri-drag-region": "deep", title: "Drag to move notes",
-                    StickyNote { size: 15, stroke_width: 2 }
-                    span { "Notes" }
-                }
-                button { class: "notes-overlay-close", "data-tauri-drag-region": "false", title: "Hide notes", aria_label: "Hide notes",
-                    onclick: move |_| { spawn(async move {
+            RecordingUtilityOverlayHeader {title:"Notes",icon:rsx!{StickyNote {size:15,stroke_width:2}},hide_label:"Hide notes",
+                on_close: move |_| { spawn(async move {
                         if let Err(message) = ack_command("hide_notes", JsValue::UNDEFINED).await { error.set(message); }
                     }); },
-                    X { size: 16, stroke_width: 2 }
-                }
             }
             article { "{current.document.text}" }
             if !error().is_empty() { p { class: "notes-overlay-error", role: "alert", "{error}" } }

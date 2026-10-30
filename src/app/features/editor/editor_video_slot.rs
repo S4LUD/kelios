@@ -105,7 +105,7 @@ pub(super) fn EditorVideoSlot(
                         }
                         sync_editor_preview_audio(timeline, playing()&&!editor_replay_pending(), !playing());
                         position_editor_camera_overlay();
-                        if playing()&&!editor_replay_pending() {
+                        if playing()&&!editor_replay_pending()&&!editor_timeline_holding() {
                             let _ = media.play();
                         }
                     }
@@ -123,6 +123,7 @@ pub(super) fn EditorVideoSlot(
                     if media.get_attribute("data-editor-video-active").as_deref() == Some("true")
                         && playing()
                         && !editor_replay_pending()
+                        && !editor_timeline_holding()
                         && media.paused()
                     {
                         let _ = media.play();
@@ -130,6 +131,7 @@ pub(super) fn EditorVideoSlot(
                 }
             },
             ontimeupdate: move |_| {
+                if editor_has_timeline_pauses(){return;}
                 if let Some(media) = editor_preview_slot_media(&update_slot)
                     && media.get_attribute("data-editor-video-active").as_deref() == Some("true")
                     && playing()
@@ -184,6 +186,7 @@ pub(super) fn EditorVideoSlot(
                 }
             },
             onended: move |_| {
+                if editor_has_timeline_pauses(){return;}
                 if editor_replay_pending(){return;}
                 if editor_seek_pending() { return; }
                 if let Some(media) = editor_preview_slot_media(&ended_slot) {

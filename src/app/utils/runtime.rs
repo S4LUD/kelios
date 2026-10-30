@@ -137,6 +137,7 @@ static NOTES_CSS: Asset = asset!(
     "/assets/invisible_notes.css",
     AssetOptions::css().with_static_head(true)
 );
+static LIVE_TRANSCRIPT_CSS:Asset=asset!("/assets/live_transcript.css",AssetOptions::css().with_static_head(true));
 static DROPDOWNS_CSS: Asset = asset!(
     "/assets/dropdowns.css",
     AssetOptions::css().with_static_head(true)
@@ -188,6 +189,7 @@ pub(super) fn Stylesheets() -> Element {
         link { rel: "stylesheet", href: OVERLAYS_RESPONSIVE_CSS }
         link { rel: "stylesheet", href: TELEPROMPTER_CSS }
         link { rel: "stylesheet", href: NOTES_CSS }
+        link { rel: "stylesheet", href: LIVE_TRANSCRIPT_CSS }
         link { rel: "stylesheet", href: DROPDOWNS_CSS }
     }
 }

@@ -1,5 +1,87 @@
 use super::*;
 #[test]
+fn captions_follow_the_final_canvas_instead_of_the_cropped_source() {
+    let root=Fixture::new();
+    let source=root.video("caption-canvas.mp4","black","640x360",1.0,false);
+    let mut project=ProjectManifest::new("caption-canvas",1.0,10);
+    project.add_recording_track(TrackKind::Screen,"caption-canvas.mp4");
+    project.apply_edit(EditOperation::AddCaption{start_ticks:0,end_ticks:1_000_000,
+        text:"Canvas captions stay visible and wrap safely across portrait, square and padded video layouts.".into()}).unwrap();
+    project.caption_style=CaptionStyle::Minimal;
+    project.output_canvas.background_rgb=0;
+    let mut portrait_bounds:Option<[f64;4]>=None;
+    for (name,aspect,fit,padding,reels) in [
+        ("landscape",OutputAspect::Source,CanvasFit::Fit,0,ReelsLayout::Standard),
+        ("portrait-fit",OutputAspect::Portrait,CanvasFit::Fit,20,ReelsLayout::Standard),
+        ("portrait-fill",OutputAspect::Portrait,CanvasFit::Fill,0,ReelsLayout::Standard),
+        ("square",OutputAspect::Square,CanvasFit::Fill,20,ReelsLayout::Standard),
+        ("reels",OutputAspect::Portrait,CanvasFit::Fill,0,ReelsLayout::CameraBottom),
+    ] {
+        project.output_canvas.aspect=aspect;project.output_canvas.framing.fit=fit;
+        project.output_canvas.padding_percent=padding;project.output_canvas.reels=reels;
+        let (width,height)=project.output_canvas.dimensions(640,360);
+        let output=root.export(project.clone(),vec![("asset-screen".into(),source.clone())],&format!("{name}.mp4"));
+        let pixels=frame(&output,0.5);
+        assert_eq!(pixels.len(),width as usize*height as usize*3);
+        let white=pixels.chunks_exact(3).enumerate().filter(|(_,pixel)|pixel.iter().all(|&value|value>180))
+            .map(|(index,_)|(index%width as usize,index/width as usize)).collect::<Vec<_>>();
+        assert!(white.len()>100,"{name}: caption is missing or cropped");
+        let bounds=(white.iter().map(|p|p.0).min().unwrap(),white.iter().map(|p|p.1).min().unwrap(),
+            white.iter().map(|p|p.0).max().unwrap(),white.iter().map(|p|p.1).max().unwrap());
+        assert!(bounds.0 as f64>=f64::from(width)*0.06 && (bounds.2 as f64)<f64::from(width)*0.94,"{name}: horizontal safe area {bounds:?}");
+        assert!(bounds.1 as f64>f64::from(height)*0.7 && (bounds.3 as f64)<f64::from(height)*0.97,"{name}: bottom safe area {bounds:?}");
+        if aspect==OutputAspect::Portrait {
+            // Padding can increase output resolution. Compare canvas-relative
+            // geometry, allowing a few rasterization pixels at each size.
+            let relative=[bounds.0 as f64/f64::from(width),bounds.1 as f64/f64::from(height),
+                bounds.2 as f64/f64::from(width),bounds.3 as f64/f64::from(height)];
+            if let Some(expected)=portrait_bounds {for (a,b) in relative.into_iter().zip(expected) {
+                assert!((a-b).abs()<0.006,"{name}: caption framing changed: {relative:?} vs {expected:?}");
+            }} else {portrait_bounds=Some(relative);}
+        }
+    }
+}
+
+#[test]
+fn timeline_pauses_freeze_composed_frames_and_silence_all_audio_without_losing_the_tail() {
+    let root=Fixture::new();let source=root.0.join("pause-source.mp4");
+    assert!(ffmpeg_command().args(["-v","error","-y","-f","lavfi","-i","testsrc2=size=96x64:rate=10:duration=2",
+        "-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=2","-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac"])
+        .arg(&source).status().unwrap().success());
+    let original=std::fs::read(&source).unwrap();
+    let mut project=ProjectManifest::new("pause-audit",2.0,10);
+    project.add_recording_track(TrackKind::Screen,"pause-source.mp4");project.add_recording_track(TrackKind::SystemAudio,"pause-source.mp4");
+    project.apply_edit(EditOperation::Split{clip_id:"clip-screen".into(),timeline_ticks:1_000_000}).unwrap();
+    project.captions_enabled=true;
+    project.transcripts.push(kelios_project::TranscriptTrack{id:"words".into(),language:"en".into(),source_track_id:None,
+        segments:[("first",0,1_000_000,"First"),("second",1_000_000,2_000_000,"Second")].into_iter().map(|(id,start,end,text)|kelios_project::TranscriptSegment{
+            id:id.into(),start_ticks:start,end_ticks:end,linked_media:false,words:vec![kelios_project::TranscriptWord{id:format!("{id}-word"),text:text.into(),start_ticks:start,end_ticks:end}]}).collect()});
+    let assets=vec![("asset-screen".into(),source.clone()),("asset-system_audio".into(),source.clone())];
+    let baseline=root.export(project.clone(),assets.clone(),"pause-baseline.mp4");
+    let tracks=project.tracks.clone();
+    for (id,at,duration) in [("start",0,200_000),("middle",1_000_000,500_000),("end",2_000_000,200_000)] {
+        project.apply_edit(EditOperation::SetTimelinePause{pause:kelios_project::TimelinePause{id:id.into(),at_ticks:at,duration_ticks:duration}}).unwrap();
+    }
+    assert_eq!(project.tracks,tracks);
+    let output=root.export(project,assets,"paused.mp4");assert!((probe_media(&output).unwrap().duration_s-2.9).abs()<0.06);
+    let difference=|a:Vec<u8>,b:Vec<u8>|{assert_eq!(a.len(),b.len());a.iter().zip(b).map(|(a,b)|a.abs_diff(b) as f64).sum::<f64>()/a.len() as f64};
+    assert!(difference(frame(&output,1.3),frame(&output,1.6))<1.5,"The whole composed frame, including captions, must stay frozen");
+    assert!(difference(frame(&output,1.35),frame(&baseline,0.9))<5.0,"At a cut the outgoing frame and caption are retained");
+    assert!(difference(frame(&output,1.8),frame(&baseline,1.1))<5.0,"Resume must return to the untouched project clock");
+    let pcm=ffmpeg_command().args(["-v","error","-i"]).arg(&output).args(["-vn","-ar","48000","-ac","1","-f","f32le","-"]).output().unwrap();
+    assert!(pcm.status.success());let samples=pcm.stdout.chunks_exact(4).map(|bytes|f32::from_le_bytes(bytes.try_into().unwrap()) as f64).collect::<Vec<_>>();
+    let rms=|start:f64,end:f64|{let samples=&samples[(start*48_000.0) as usize..(end*48_000.0) as usize];(samples.iter().map(|sample|sample*sample).sum::<f64>()/samples.len() as f64).sqrt()};
+    assert!(rms(0.04,0.16)<0.001&&rms(1.27,1.63)<0.001&&rms(2.74,2.86)<0.001,"Every hold must be silent");
+    assert!(rms(0.4,0.8)>0.02&&rms(1.85,2.2)>0.02,"Real audio must resume on both sides of a hold");
+    assert_eq!(std::fs::read(&source).unwrap(),original);
+    let (mut images,image_assets)=imported_image_pair(&root,1);
+    images.apply_edit(EditOperation::SetTimelinePause{pause:kelios_project::TimelinePause{id:"image-cut".into(),at_ticks:1_000_000,duration_ticks:500_000}}).unwrap();
+    let images_output=root.export(images,image_assets,"image-pause.mp4");
+    let probe=probe_media(&images_output).unwrap();assert!((probe.duration_s-2.5).abs()<0.06&&!probe.has_audio);
+    let held=frame(&images_output,1.2);let resumed=frame(&images_output,1.6);
+    assert!(held[0]>150&&held[2]<60&&resumed[2]>150&&resumed[0]<60,"Image holds keep the outgoing image and then show the next image");
+}
+#[test]
 fn transparent_camera_recording_round_trips_alpha_and_exports_over_screen(){
     let root=Fixture::new();let (tx,rx)=crossbeam_channel::bounded(2);
     let encoder=spawn_encoder(EncodeConfig{width:32,height:32,fps:10,out_dir:root.0.clone(),recording_name:"camera".into(),format:OutputFormat::Webm,audio_pcm:None},rx);

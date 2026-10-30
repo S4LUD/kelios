@@ -448,6 +448,8 @@ pub fn App() -> Element {
                 TeleprompterScreen { workspace }
             } else if workspace.read().as_str() == "notes" {
                 InvisibleNotesScreen { workspace }
+            } else if workspace.read().as_str() == "live-transcript" {
+                LiveTranscriptScreen { workspace }
             } else {
                 RecorderScreen { workspace, transition: workspace_transition, initial_editor_session, status, done, error, busy, capture_targets, capture_target, capture_region, camera_devices: cam_devices, microphone_devices: mic_devices, saved_path, preferences, on_open_source_picker: open_source_picker, dev_recording_access: dev_recording_access() }
             }

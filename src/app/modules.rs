@@ -34,6 +34,9 @@ mod dev_recording_settings;
 mod feedback_settings;
 #[path = "components/invisible_notes.rs"]
 mod invisible_notes;
+#[path="components/recording_utility.rs"]
+mod recording_utility;
+use recording_utility::{RecordingUtilityHeader,RecordingUtilityOverlayHeader};
 #[path = "components/window_chrome.rs"]
 mod window_chrome;
 #[path = "components/project_name_editor.rs"]
@@ -154,6 +157,9 @@ mod settings_screen;
 mod source_picker;
 #[path = "screens/teleprompter.rs"]
 mod teleprompter;
+#[path = "screens/live_transcript.rs"]
+mod live_transcript;
+use live_transcript::{LiveTranscriptScreen,LiveTranscriptOverlay,LiveTranscriptUtility};
 #[path = "screens/area_selection.rs"]
 mod area_selection;
 

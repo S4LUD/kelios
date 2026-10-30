@@ -2,6 +2,8 @@ use super::*;
 
 pub(super) fn editor_edit_label(operation: &EditOperation) -> String {
     match operation {
+        EditOperation::SetTimelinePause { .. } => "Changed timeline pause".into(),
+        EditOperation::RemoveTimelinePause { .. } => "Removed timeline pause".into(),
         EditOperation::LinkClips { .. } => "Linked clips".into(),
         EditOperation::UnlinkClips { .. } => "Unlinked clips".into(),
         EditOperation::DeleteSelection { .. } => "Deleted selected clips".into(),

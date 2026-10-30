@@ -5,8 +5,10 @@ import { readFileSync } from 'node:fs';
 const source = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 const preview = readEditorPreviewSources();
 const playback = readEditorPlaybackSources();
-const frameStart = preview.indexOf('let media_timeline = (!inserted_transition)');
+const frameStart = preview.indexOf('let (media_timeline,timeline,holding,finished)=');
 assert(frameStart >= 0, 'Inspect the current production clock-adoption path');
+assert(preview.includes('if map.spans.is_empty()'), 'Projects without pauses must retain media-clock ownership');
+assert(preview.includes('let media=(!inserted_transition).then(sync_editor_playhead_position).flatten()'));
 const frame = preview.slice(frameStart, preview.indexOf('let camera_layout = session'));
 assert.match(frame, /else\s*\{[\s\S]*sync_editor_preview_audio\(timeline, true, false\)/,
   'Audio scheduling must run every playback frame, not depend on video timeupdate or master selection');

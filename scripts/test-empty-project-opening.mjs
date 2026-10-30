@@ -7,12 +7,17 @@ import {createServer} from 'node:http';
 import {createRequire} from 'node:module';
 import {resolve, extname, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {spawnSync} from 'node:child_process';
+import {exerciseLiveTranscriptUI} from './test-live-transcript-ui.mjs';
 const require = createRequire(import.meta.url);
 const {chromium} = require(process.env.KELIOS_PLAYWRIGHT_MODULE || 'playwright');
 const guidesOnly=process.argv.includes('--guides-only');
+const liveOnly=process.argv.includes('--live-transcript-only');
 const captionsOnly=process.argv.includes('--caption-scrub-only');
 const mediaOnly=process.argv.includes('--media-library-only');
 const transitionsOnly=process.argv.includes('--transition-selection-only');
+const pausesOnly=process.argv.includes('--timeline-pauses-only');
+const canvasCaptionsOnly=process.argv.includes('--caption-canvas-only');
 const root = resolve(process.argv[2] || fileURLToPath(new URL('../target/dx/kelios-ui/debug/web/public', import.meta.url)));
 const loader = readFileSync(resolve(root, 'wasm/kelios-ui.js'), 'utf8');
 assert.equal((loader.match(/^__wbg_init\(\{module_or_path:/gm) || []).length, 1,
@@ -37,13 +42,17 @@ try {
   await page.route('https://fonts.googleapis.com/**', route => route.abort());
   await page.routeWebSocket('**/_dioxus*', () => {});
   await page.addInitScript(() => {
-    const project = {schema_version:32, project_id:'Untitled project',
+    const project = {schema_version:33, project_id:'Untitled project',
       timebase:{ticks_per_second:1_000_000}, duration_ticks:0,
       timeline_speed_milli:1000, frame_rate:{numerator:30, denominator:1}, assets:[],
       tracks:[{id:'track-screen', kind:'screen', name:'Video', muted:false, clips:[]}]};
     const session = {output_path:'C:/kelios-test/project', project, asset_paths:[],
       source_aspect_ratio:null, edit_revision:{session_id:'test', revision:'0'}, recovery_notice:null};
     window.openingTest = {created:0, opened:0, sessionReads:0, failOpen:false, edits:[],history:[],redo:[],storyRuntime:false,gpuRuntime:false,packRequests:[],voiceJob:null,voiceRequests:[],voiceCanceled:0,voiceApplied:0};
+    window.openingTest.live={id:null,phase:'idle',created_ms:Date.now(),elapsed_ms:0,segments:[],total:0,partial_mic:'',partial_system:'',error:null,warning:null,visible:false,revision:0,mic_level:0,system_level:0,saved:true};
+    window.openingTest.liveExports=[];
+    if(location.hash==='#live-transcript')Object.assign(window.openingTest.live,{id:'meeting',phase:'listening',visible:true,
+      segments:[{id:0,source:'system',start_ms:500,end_ms:2000,text:'Floating meeting transcript.'}]});
     window.openingTest.seedClips = (scrubCaptions=false) => {
       const canvas=document.createElement('canvas');canvas.width=96;canvas.height=64;
       const ctx=canvas.getContext('2d');ctx.fillStyle='red';ctx.fillRect(0,0,96,64);const red=canvas.toDataURL();
@@ -68,6 +77,12 @@ try {
       Object.assign(clip,{timeline_start_ticks:2_000_000,source_start_ticks:500_000,
         source_duration_ticks:1_500_000,duration_ticks:1_000_000,speed_milli:1500});
     };
+    window.openingTest.captionCanvas=(aspect,fit,padding,reels='standard')=>{
+      session.source_aspect_ratio=1.5;
+      project.output_canvas={aspect,background_rgb:0,padding_percent:padding,reels,
+        ambient:{mode:'color',blur_percent:40,dim_percent:25},framing:{fit,x_percent:0,y_percent:100}};
+      project.transcripts[0].segments[0].words[0].text='Canvas captions stay visible and wrap safely across portrait, square and padded video layouts.';
+    };
     window.openingTest.seedMediaLibrary=()=>{
       const canvas=document.createElement('canvas');canvas.width=320;canvas.height=480;
       const ctx=canvas.getContext('2d');ctx.fillStyle='#35756a';ctx.fillRect(0,0,320,480);
@@ -83,11 +98,39 @@ try {
     window.openingTest.seedTransitionCut=()=>{
       project.duration_ticks=4_000_000;project.tracks[0].clips[1].timeline_start_ticks=2_000_000;
     };
+    window.openingTest.seedPauseAudio=(video)=>{
+      project.assets[0].kind='video';session.asset_paths[0].path=video;
+      window.openingTest.trackSnapshot=()=>JSON.stringify(project.tracks);
+      window.openingTest.shortenPauseFixture=()=>{project.tracks[0].clips=project.tracks[0].clips.slice(0,1);project.duration_ticks=2_000_000;};
+      const rate=48000,frames=rate*2,data=new Uint8Array(44+frames*2),view=new DataView(data.buffer);
+      const label=(at,text)=>{for(let i=0;i<text.length;i++)data[at+i]=text.charCodeAt(i);};
+      label(0,'RIFF');view.setUint32(4,data.length-8,true);label(8,'WAVE');label(12,'fmt ');
+      view.setUint32(16,16,true);view.setUint16(20,1,true);view.setUint16(22,1,true);view.setUint32(24,rate,true);
+      view.setUint32(28,rate*2,true);view.setUint16(32,2,true);view.setUint16(34,16,true);label(36,'data');view.setUint32(40,frames*2,true);
+      for(let i=0;i<frames;i++)view.setInt16(44+i*2,Math.round(Math.sin(i*2*Math.PI*440/rate)*4000),true);
+      let binary='';for(const byte of data)binary+=String.fromCharCode(byte);
+      session.asset_paths.push({asset_id:'voice',path:'data:audio/wav;base64,'+btoa(binary)});
+    };
     const invoke = async (command, args) => {
       const plain=value=>value instanceof Map?Object.fromEntries([...value].map(([key,v])=>[key,plain(v)])):
         Array.isArray(value)?value.map(plain):value&&typeof value==='object'?Object.fromEntries(Object.entries(value).map(([key,v])=>[key,plain(v)])):value;
       args=plain(args);
       const state = window.openingTest;
+      if(command==='get_preferences')return {ok:true,data:{}};
+      if(command==='save_preferences')return {ok:true,data:args.preferences};
+      if(command==='get_notes_state')return {document:{text:'Notes UI reference.',fontSize:20,opacity:85},visible:false,revision:1};
+      if(command==='save_notes')return {ok:true,data:{document:args.document,visible:false,revision:2}};
+      if(command==='get_teleprompter_state')return {document:{script:'Teleprompter UI reference.',fontSize:42,speed:40,lineHeight:1.5,opacity:82,alignment:'left',mirrored:false},visible:false,playing:false,revision:1,resetRevision:0};
+      if(command==='save_teleprompter')return {ok:true,data:{document:args.document,visible:false,playing:false,revision:2,resetRevision:0}};
+      if(command==='get_live_transcript')return {ok:true,data:{...state.live,total:state.live.segments.length,segments:state.live.segments.slice(args.id===state.live.id?(args.after||0):0)}};
+      if(command==='start_live_transcript'){Object.assign(state.live,{id:'meeting',phase:'preparing'});return {ok:true,data:'meeting'};}
+      if(command==='control_live_transcript'){state.live.phase=args.action==='pause'?'paused':args.action==='resume'?'listening':'stopping';return {ok:true,data:null};}
+      if(command==='show_live_transcript'){state.live.visible=args.visible;return {ok:true,data:null};}
+      if(command==='export_live_transcript'){state.liveExports.push(args);return {ok:true,data:{path:state.liveExportPath||null}};}
+      if(command==='list_live_transcripts')return {ok:true,data:[{id:'older-meeting',created_ms:Date.now()-3600000,segments:1}]};
+      if(command==='open_live_transcript'){Object.assign(state.live,{id:args.id,phase:'stopped',partial_mic:'',partial_system:'',segments:[{id:0,source:'system',start_ms:0,end_ms:1000,text:'Earlier saved meeting — recovered.'}]});return {ok:true,data:null};}
+      if(command==='list_audio_devices')return {ok:true,data:{inputs:[{id:'mic',name:'Test microphone'}],outputs:[{id:'speakers',name:'Test speakers'}]}};
+      if(command==='start_native_editor_preview')return {ok:false,error:'Browser fixture uses the WebView preview.'};
       if(command==='get_editor_offline_pack_status'){state.packRequests.push(args);return {ok:true,data:{installed:args.packId==='voxcpm2-story'?state.storyRuntime:args.packId==='voxcpm2-gpu'?state.gpuRuntime:true,supported:true,download_bytes_hint:270000000,job:null}};}
       if(command==='get_editor_voice_devices')return {ok:true,data:[{index:0,name:'NVIDIA GeForce GTX 1660 Ti',total_mb:6144,free_mb:3000}]};
       if(command==='get_editor_narration_activity'){
@@ -130,9 +173,19 @@ try {
         return {ok:true,data:{project,can_undo:state.history.length>0,can_redo:state.redo.length>0}};
       }
       if (command === 'apply_editor_edit') {
+        if(args.operation.type==='set_timeline_pause'&&state.pauseSaveError)return {ok:false,error:'Pause save failed. Try again.'};
         state.edits.push(args.operation);
         state.history.push(structuredClone(project));state.redo=[];
         if(args.operation.type==='link_clips')project.linked_clips=[args.operation.ids];
+        else if(args.operation.type==='set_timeline_pause'){
+          project.timeline_pauses??=[];const pause=structuredClone(args.operation.pause);
+          pause.at_ticks=Math.round(Math.round(pause.at_ticks*30/1e6)*1e6/30);
+          pause.duration_ticks=Math.round(Math.max(1,Math.round(pause.duration_ticks*30/1e6))*1e6/30);
+          const existing=project.timeline_pauses.findIndex(item=>item.id===pause.id);
+          if(existing<0)project.timeline_pauses.push(pause);else project.timeline_pauses[existing]=pause;
+          project.timeline_pauses.sort((a,b)=>a.at_ticks-b.at_ticks);
+        }
+        else if(args.operation.type==='remove_timeline_pause')project.timeline_pauses=project.timeline_pauses.filter(pause=>pause.id!==args.operation.id);
         else if(args.operation.type==='set_transitions'){
           project.tracks[0].clips.find(clip=>clip.id===args.operation.scope.from_clip_id).transition_out=args.operation.transition;
         }
@@ -162,6 +215,10 @@ try {
       event:{listen:async () => () => {}}, window:{getCurrentWindow:() => ({label:'main'})}};
   });
   await page.goto(`http://127.0.0.1:${server.address().port}`, {waitUntil:'domcontentloaded'});
+  if(liveOnly){
+    const output=fileURLToPath(new URL('../target/ui-qa/',import.meta.url));mkdirSync(output,{recursive:true});
+    await exerciseLiveTranscriptUI(page,output,errors);
+  }else{
   await page.getByRole('button', {name:'Projects', exact:true}).click().catch(async error=>{
     console.error('Startup errors:',errors,'Body:',(await page.locator('body').innerText()).slice(0,1000));throw error;
   });
@@ -180,7 +237,7 @@ try {
   assert.equal(await page.evaluate(() => window.openingTest.created), 1);
   const output = fileURLToPath(new URL('../target/ui-qa/', import.meta.url));
   mkdirSync(output, {recursive:true});
-  if(!guidesOnly&&!captionsOnly&&!mediaOnly&&!transitionsOnly) {
+  if(!guidesOnly&&!captionsOnly&&!mediaOnly&&!transitionsOnly&&!pausesOnly&&!canvasCaptionsOnly) {
   const reads = await page.evaluate(() => window.openingTest.sessionReads);
   // Let real background session polling republish unchanged empty projects.
   await page.waitForFunction(previous => window.openingTest.sessionReads >= previous + 3, reads);
@@ -204,8 +261,127 @@ try {
   await page.evaluate(flag => window.openingTest.seedClips(flag),captionsOnly);
   if(mediaOnly)await page.evaluate(()=>window.openingTest.seedMediaLibrary());
   if(transitionsOnly)await page.evaluate(()=>window.openingTest.seedTransitionCut());
+  if(pausesOnly){
+    const movie=spawnSync(resolve('src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe'),['-v','error','-f','lavfi','-i','testsrc2=size=96x64:rate=30:duration=2','-an','-c:v','libx264','-pix_fmt','yuv420p','-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1'],{maxBuffer:2*1024*1024});
+    assert.equal(movie.status,0,movie.stderr?.toString());
+    await page.evaluate(video=>window.openingTest.seedPauseAudio(video),'data:video/mp4;base64,'+movie.stdout.toString('base64'));
+  }
   await page.locator('#timeline-clip-red-clip').waitFor();
-  if(transitionsOnly) {
+  if(canvasCaptionsOnly) {
+    const measure=async()=>page.locator('#editor-preview-caption').evaluate(caption=>{
+      const canvas=caption.parentElement.getBoundingClientRect(),box=caption.getBoundingClientRect();
+      return {width:canvas.width,height:canvas.height,font:parseFloat(getComputedStyle(caption).fontSize),
+        left:box.left-canvas.left,right:canvas.right-box.right,bottom:canvas.bottom-box.bottom,captionHeight:box.height,
+        parent:caption.parentElement.id,visible:getComputedStyle(caption).display!=='none'};
+    });
+    for(const [aspect,fit,padding,reels] of [['source','fit',0],['portrait','fit',20],['portrait','fill',0],['square','fill',20],['portrait','fill',0,'camera_bottom']]) {
+      await page.evaluate(args=>window.openingTest.captionCanvas(...args),[aspect,fit,padding,reels]);
+      await page.waitForFunction(aspect=>document.getElementById('editor-preview-canvas')?.dataset.canvasAspect===(aspect==='portrait'?'0.5625':aspect==='square'?'1':'1.5'),aspect);
+      await page.waitForFunction(()=>document.getElementById('editor-preview-caption')?.textContent?.startsWith('Canvas captions'));
+      await page.waitForFunction(()=>{const c=document.getElementById('editor-preview-canvas'),s=document.getElementById('editor-preview-caption');
+        const r=c.getBoundingClientRect();return Math.abs(parseFloat(getComputedStyle(s).fontSize)-Math.min(r.width,r.height)*.05)<.05;});
+      const box=await measure();
+      assert.equal(box.parent,'editor-preview-canvas');assert(box.visible);
+      assert(box.left>=box.width*.069&&box.right>=box.width*.069,JSON.stringify(box));
+      assert(Math.abs(box.bottom-box.height*.05)<1,JSON.stringify(box));
+      assert(box.captionHeight<box.height*.3,JSON.stringify(box));
+    }
+    await page.getByRole('button',{name:'Open fullscreen preview',exact:true}).click();
+    await page.waitForFunction(()=>{const c=document.getElementById('editor-preview-canvas'),s=document.getElementById('editor-preview-caption');const r=c.getBoundingClientRect();
+      return Math.abs(parseFloat(getComputedStyle(s).fontSize)-Math.min(r.width,r.height)*.05)<.05;});
+    await page.setViewportSize({width:1000,height:700});
+    await page.waitForFunction(()=>{const c=document.getElementById('editor-preview-canvas'),s=document.getElementById('editor-preview-caption');const r=c.getBoundingClientRect();
+      return Math.abs(parseFloat(getComputedStyle(s).fontSize)-Math.min(r.width,r.height)*.05)<.05;});
+    await page.screenshot({path:resolve(output,'caption-canvas-responsive.png')});
+    assert.deepEqual(errors,[]);
+    console.log('PASS: captions follow the canvas across portrait Fit/Fill, padding, square, Reels, fullscreen and window resizing. Actual WASM; native persistence mocked.');
+  } else if(pausesOnly) {
+    await page.waitForFunction(()=>{
+      const video=document.querySelector('video[data-editor-video-active="true"]');
+      return video?.src.startsWith('data:video/mp4')&&video.readyState>=2&&[...document.querySelectorAll('.editor-preview-audio')].some(audio=>audio.readyState>=2);
+    });
+    const original=await page.evaluate(()=>window.openingTest.trackSnapshot());
+    await page.getByRole('button',{name:'Add timeline pause',exact:true}).click();
+    const dialog=page.locator('#timeline-pause-dialog');await dialog.waitFor({state:'visible'});
+    await dialog.getByRole('textbox',{name:'Pause position',exact:true}).fill('1');
+    await dialog.getByRole('textbox',{name:'Pause duration',exact:true}).fill('0.6');
+    await page.evaluate(()=>{window.openingTest.pauseSaveError=true;});
+    await dialog.getByRole('button',{name:'Save pause',exact:true}).click();
+    await dialog.getByRole('alert').getByText('Pause save failed. Try again.',{exact:true}).waitFor();
+    assert.equal(await dialog.getByRole('textbox',{name:'Pause duration',exact:true}).inputValue(),'0.6','Failed saves retain the draft');
+    await page.evaluate(()=>{window.openingTest.pauseSaveError=false;});
+    await dialog.getByRole('button',{name:'Save pause',exact:true}).click();await dialog.waitFor({state:'hidden'});
+    await page.locator('.timeline-pause-marker').waitFor();
+    assert.equal(await page.locator('.timeline-pause-marker').count(),1);
+    const pauseRow=await page.locator('.timeline-pause-row').boundingBox();
+    const firstTrack=await page.locator('.timeline-track-row').first().boundingBox();
+    assert(Math.abs(firstTrack.y-pauseRow.y-pauseRow.height)<1,'Pause side cells must not leave a blank normal-track-height strip or interrupt the playhead');
+    assert.equal(await page.locator('.timeline-pause-row').evaluate(row=>getComputedStyle(row).borderBottomWidth),'0px');
+    await page.getByRole('button',{name:'Compact tracks',exact:true}).click();
+    await page.waitForFunction(()=>{
+      const pause=document.querySelector('.timeline-pause-row').getBoundingClientRect();
+      const track=document.querySelector('.timeline-track-row').getBoundingClientRect();
+      return document.querySelector('.editor-timeline.compact')&&Math.abs(track.top-pause.bottom)<1;
+    }).catch(async error=>{console.error(await page.locator('.timeline-grid').evaluate(grid=>[...grid.children].slice(0,10).map(el=>({tag:el.tagName,class:el.className,top:el.getBoundingClientRect().top,height:el.getBoundingClientRect().height,min:getComputedStyle(el).minHeight}))));
+      console.error('Compact:',await page.locator('.editor-timeline').getAttribute('class'));throw error;});
+    await page.getByRole('button',{name:'Compact tracks',exact:true}).click();
+    await page.getByRole('button',{name:'Play preview',exact:true}).click();
+    await page.waitForFunction(()=>document.getElementById('editor-video-preview')?.hasAttribute('data-timeline-hold'));
+    await page.waitForFunction(()=>Number(document.getElementById('editor-video-preview')?.dataset.pauseOutputTime)>1.2);
+    const held=await page.locator('#editor-video-preview').getAttribute('data-effect-time');
+    assert(Math.abs(Number(held)-1)<.001);
+    assert(await page.locator('.editor-preview-audio').count()>0,JSON.stringify({errors,media:await page.locator('audio,video').evaluateAll(elements=>elements.map(el=>({tag:el.tagName,class:el.className,paused:el.paused,at:el.currentTime}))),body:(await page.locator('body').innerText()).slice(-900)}));
+    assert(await page.locator('.editor-preview-audio').evaluateAll(elements=>elements.every(audio=>audio.paused&&audio.muted)),'All audio is paused and muted during the hold');
+    await page.getByRole('button',{name:'Pause preview',exact:true}).click();
+    const stopped=await page.locator('#editor-video-preview').getAttribute('data-pause-output-time');
+    await page.waitForTimeout(180);
+    assert.equal(await page.locator('#editor-video-preview').getAttribute('data-pause-output-time'),stopped,'Manual pause preserves the remaining hold time');
+    await page.getByRole('button',{name:'Play preview',exact:true}).click();
+    await page.waitForFunction(()=>!document.getElementById('editor-video-preview')?.hasAttribute('data-timeline-hold'));
+    await page.waitForFunction(()=>[...document.querySelectorAll('.editor-preview-audio')].some(audio=>!audio.paused&&!audio.muted));
+    await page.getByRole('button',{name:'Pause preview',exact:true}).click();
+    await page.locator('.timeline-pause-marker').click();await dialog.waitFor({state:'visible'});
+    await dialog.getByRole('textbox',{name:'Pause position',exact:true}).fill('3');
+    await dialog.getByRole('textbox',{name:'Pause duration',exact:true}).fill('0.3');
+    await dialog.getByRole('button',{name:'Save pause',exact:true}).click();await dialog.waitFor({state:'hidden'});
+    assert.match(await page.locator('.timeline-pause-marker').getAttribute('aria-label'),/00:03.000/);
+    await page.getByRole('button',{name:'Undo last edit',exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector('.timeline-pause-marker')?.getAttribute('aria-label')?.includes('00:01.000'));
+    await page.locator('.timeline-pause-marker').click();await dialog.waitFor({state:'visible'});
+    await dialog.getByRole('button',{name:'Remove pause',exact:true}).click();await page.locator('.timeline-pause-marker').waitFor({state:'detached'});
+    assert.equal(await page.evaluate(()=>window.openingTest.trackSnapshot()),original,'Pause edits must not rewrite media timing');
+    assert.equal(await page.locator('#timeline-clip-red-clip').count(),1);assert.equal(await page.locator('#timeline-clip-blue-clip').count(),1);
+    await page.evaluate(()=>window.openingTest.shortenPauseFixture());
+    await page.locator('#timeline-clip-blue-clip').waitFor({state:'detached'});
+    const addHold=async(position,duration)=>{
+      await page.getByRole('button',{name:'Add timeline pause',exact:true}).click();await dialog.waitFor({state:'visible'});
+      await dialog.getByRole('textbox',{name:'Pause position',exact:true}).fill(position);
+      await dialog.getByRole('textbox',{name:'Pause duration',exact:true}).fill(duration);
+      await dialog.getByRole('button',{name:'Save pause',exact:true}).click();await dialog.waitFor({state:'hidden'});
+    };
+    await addHold('0','0.2');await addHold('2','0.2');
+    const ruler=await page.locator('#editor-timeline-ruler').boundingBox();
+    await page.mouse.click(ruler.x+ruler.width*.95,ruler.y+ruler.height*.5);
+    await page.getByRole('button',{name:'Play preview',exact:true}).click();
+    await page.waitForFunction(()=>Number(document.getElementById('editor-video-preview')?.dataset.pauseOutputTime)>2.39&&!document.getElementById('editor-video-preview')?.hasAttribute('data-timeline-hold'));
+    await page.getByRole('button',{name:'Play preview',exact:true}).click();
+    await page.waitForFunction(()=>Number(document.getElementById('editor-video-preview')?.dataset.pauseOutputTime)<.2&&document.getElementById('editor-video-preview')?.hasAttribute('data-timeline-hold'));
+    await page.getByRole('button',{name:'Pause preview',exact:true}).click();
+    await page.waitForFunction(()=>{
+      const video=document.querySelector('video[data-editor-video-active="true"]');
+      // Fragmented H.264's first presentation timestamp includes two reorder
+      // frames. The opening image must be decoded and the old canvas released.
+      return video?.currentTime<.08&&!document.querySelector('#editor-preview-freeze-frame.visible');
+    }).catch(async error=>{
+      console.error(await page.evaluate(()=>({root:document.getElementById('editor-video-preview')?.dataset,
+        media:[...document.querySelectorAll('video')].map(video=>({time:video.currentTime,seeking:video.seeking,ready:video.readyState,ended:video.ended,class:video.className,data:video.dataset})),
+        freeze:document.getElementById('editor-preview-freeze-frame')?.outerHTML})));
+      await page.screenshot({path:resolve(output,'timeline-pause-replay-error.png')});throw error;
+    });
+    await page.screenshot({path:resolve(output,'timeline-pause-controls.png')});
+    assert.deepEqual(errors,[]);
+    console.log('PASS: pause creation, failed-save drafts, real video/audio hold and resume, timing edits, Undo/removal, unchanged clips, end hold and replay through an opening hold. Actual WASM and media playback; native persistence mocked.');
+  } else if(transitionsOnly) {
     await page.locator('#timeline-clip-red-clip').click({modifiers:['Control']});
     await page.locator('#timeline-clip-voice-clip').click({modifiers:['Control']});
     await page.waitForFunction(()=>document.querySelectorAll('.timeline-clip.selected').length===2);
@@ -526,6 +702,7 @@ try {
   assert.equal(await page.evaluate(()=>window.openingTest.voiceCanceled),1);
   assert.deepEqual(errors,[]);
   console.log('PASS: 6 GB GPU selection, background editing/linking, dialog hide/reopen, navigation and ready-job reattachment, one additive application, explicit CPU retry and cancel. Native lifecycle mocked.');
+  }
   }
   }
 } finally {

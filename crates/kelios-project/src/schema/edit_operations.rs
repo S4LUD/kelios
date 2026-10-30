@@ -13,6 +13,8 @@ pub enum SelectionTransform {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EditOperation {
+    SetTimelinePause { pause: TimelinePause },
+    RemoveTimelinePause { id: String },
     LinkClips { ids: Vec<String> },
     UnlinkClips { ids: Vec<String> },
     DeleteSelection { ids: Vec<String> },

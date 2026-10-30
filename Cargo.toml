@@ -24,6 +24,7 @@ kelios-project = { path = "crates/kelios-project" }
 members = [
     "src-tauri",
     "crates/kelios-audio",
+    "crates/kelios-transcript-worker",
     "crates/kelios-cam",
     "crates/kelios-focus",
     "crates/kelios-capture",

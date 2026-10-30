@@ -128,6 +128,7 @@ impl TimelineScrub {
             return;
         }
         self.cancel();
+        request_pause_seek();
         let resume = *self.playing.peek();
         if resume {
             toggle_editor_preview(self.playing, self.playhead);
@@ -258,6 +259,7 @@ impl TimelineScrub {
                     let _ = camera.set_attribute("data-playback-enabled", "true");
                 }
                 if let Some(media) = editor_preview_media()
+                    && !editor_timeline_holding()
                     && target >= editor_media_number(&media, "data-timeline-start")
                     && target < editor_media_number(&media, "data-timeline-end")
                 {

@@ -34,7 +34,7 @@ fn caption_duration_label(value: u64, ticks: f64) -> String {
     let seconds=format!("{:.2}",value as f64 / ticks.max(1.0));
     format!("{}s",seconds.trim_end_matches('0').trim_end_matches('.'))
 }
-fn parse_caption_time(value: &str, ticks: f64) -> Option<u64> {
+pub(super) fn parse_caption_time(value: &str, ticks: f64) -> Option<u64> {
     let parts = value.trim().split(':').collect::<Vec<_>>();
     if parts.is_empty() || parts.len() > 3 {
         return None;

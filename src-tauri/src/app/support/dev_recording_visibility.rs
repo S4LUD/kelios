@@ -25,6 +25,7 @@ const DEV_CAPTURE_WINDOWS: &[(&str, &str, bool)] = &[
     ("annotation-overlay", "Drawing tools", true),
     ("teleprompter", "Teleprompter", true),
     ("invisible-notes", "Invisible notes", true),
+    ("live-transcript", "Live transcript", true),
     ("project-picker", "Project picker", false),
     ("countdown-overlay", "Countdown", false),
     ("area-selection-overlay", "Area picker", true),

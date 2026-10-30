@@ -29,7 +29,7 @@ const seekGuard=read('src/app/features/editor/playback/seek_guard.rs');
 assert(seekGuard.includes('media.seeking() || media.ready_state() < 2'), 'Pending decoders cannot own transport');
 assert(seekGuard.includes('editor_preview_live_timeline()'), 'Readiness follows the latest live seek, not a captured old target');
 const clock=read('src/app/features/editor/preview/playback_clock.rs');
-assert(clock.includes('advance_playback_clock(media_timeline, clock_timeline, elapsed)'),
+assert(clock.includes('advance_playback_clock(media,clock_timeline,elapsed)'),
   'Settling media clocks must neither rewind nor freeze a transition');
 const seekSync=read('src/app/features/editor/preview/seek_sync.rs');
 assert(seekSync.includes('requested && !seeking && (!playing || pending)'),

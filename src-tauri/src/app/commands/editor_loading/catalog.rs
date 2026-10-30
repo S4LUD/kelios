@@ -109,7 +109,7 @@ pub(super) fn list_editor_recordings_blocking(
                 path: project_root.to_string_lossy().into_owned(),
                 name: project.project_id.clone(),
                 thumbnail_path,
-                duration_s: Some(project.duration_seconds()),
+                duration_s: Some(project.output_duration_seconds()),
                 track_count: project.tracks.len(),
                 size_bytes,
                 modified_ms,
@@ -156,7 +156,7 @@ pub(super) fn list_editor_recordings_blocking(
                 .map(|thumbnail| thumbnail.to_string_lossy().into_owned()),
             duration_s: cached_project
                 .as_ref()
-                .map(ProjectManifest::duration_seconds),
+                .map(ProjectManifest::output_duration_seconds),
             track_count: cached_project
                 .as_ref()
                 .map(|project| project.tracks.len())

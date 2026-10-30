@@ -16,6 +16,7 @@ assert.match(playback,/preview_replay_requested\(project_duration,\s*timeline_se
 const preview=readEditorPreviewSources();
 assert.match(preview,/if editor_replay_pending\(\)\s*\{\s*last_frame_ms\s*=/,'Do not advance clocks over the old ended source');
 const slots=read('src/app/features/editor/editor_video_slot.rs');
-assert.match(slots,/onended: move \|_\| \{\s*if editor_replay_pending\(\)\{return;\}/);
+assert.match(slots,/onended: move \|_\| \{\s*if editor_has_timeline_pauses\(\)\{return;\}\s*if editor_replay_pending\(\)\{return;\}/,
+  'Pause projects end on the output clock; other projects retain the replay guard');
 assert.match(slots,/onseeked:[\s\S]*?&& !editor_replay_pending\(\)/);
 console.log('PASS: replay holds presentation, gates clocks and stale callbacks, waits for decoded readiness, and honors project/seek cancellation. Desktop paint remains manual QA.');

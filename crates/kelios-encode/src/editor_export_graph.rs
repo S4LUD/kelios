@@ -15,6 +15,8 @@ mod pointer;
 mod transitions;
 #[path = "export_graph/canvas.rs"]
 mod canvas;
+#[path = "export_graph/pauses.rs"]
+mod pauses;
 
 use self::motion::*;
 use self::pointer::*;
@@ -426,9 +428,11 @@ pub(super) fn build_export_graph(
         )?;
     }
     append_region_blurs(project,(width,height),timebase,&mut graph,&mut video_label);
+    canvas::append_canvas_output(canvas::CanvasOutputContext {project,assets,source_size:(width,height),fps,
+        generated:generated_assets,cancel},ambient_label,&mut inputs,&mut graph,&mut video_label)?;
     if super::editor_caption_export::prepare_caption_script(
         project,
-        (width, height),
+        (canvas_width, canvas_height),
         generated_assets,
     )? {
         graph.push(format!(
@@ -436,9 +440,8 @@ pub(super) fn build_export_graph(
         ));
         video_label = String::from("captioned");
     }
-    canvas::append_canvas_output(canvas::CanvasOutputContext {project,assets,source_size:(width,height),fps,
-        generated:generated_assets,cancel},ambient_label,&mut inputs,&mut graph,&mut video_label)?;
-    let audio_label = append_export_audio(project, assets, &mut inputs, &mut indices, &mut graph)?;
+    let mut audio_label = append_export_audio(project, assets, &mut inputs, &mut indices, &mut graph)?;
+    pauses::append_pauses(project,&mut graph,&mut video_label,&mut audio_label);
     Ok((
         inputs,
         graph.join(";"),

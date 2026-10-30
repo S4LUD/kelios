@@ -135,7 +135,7 @@ pub(crate) fn submit_editor_track_speed_edit(
                         let _ = camera.set_attribute("data-playback-enabled", "true");
                     }
                     seek_editor_media_to_timeline(target, true);
-                    if let Some(media) = editor_preview_media() {
+                    if let Some(media) = editor_preview_media().filter(|_|!editor_timeline_holding()) {
                         let _ = media.play();
                     }
                 }

@@ -23,7 +23,10 @@ pub use video_effect_scopes::{
     ResolvedVideoFilterScope, TransitionEditScope, VideoCut, VideoFilterScope,
 };
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 32;
+pub const CURRENT_SCHEMA_VERSION: u32 = 33;
+mod pauses;
+pub use pauses::{TimelinePause,PauseSpan,PauseMap,PauseSample};
+#[cfg(test)] mod pause_tests;
 pub const MIN_CURSOR_SIZE_PERCENT: u16 = 50;
 pub const MAX_CURSOR_SIZE_PERCENT: u16 = 200;
 pub const fn default_cursor_size_percent() -> u16 {
@@ -61,6 +64,8 @@ pub use timeline_schema::{FrameRate, ProjectTrack, Timebase, TimelineClip, Track
 mod transcripts_schema;
 pub use transcripts_schema::{CaptionStyle, TranscriptSegment, TranscriptTrack, TranscriptWord};
 mod caption_highlight;
+mod caption_layout;
+pub use caption_layout::{CaptionLayout, caption_layout};
 pub use caption_highlight::{CaptionHighlight, CaptionSync, SyncedCaptionWord, CaptionSyncState};
 #[cfg(test)] mod caption_highlight_tests;
 

@@ -15,6 +15,7 @@ fn install_dev_page_reloader(app: tauri::AppHandle) {
                 "recording-preview",
                 "annotation-overlay",
                 "teleprompter",
+                "live-transcript",
             ] {
                 if let Some(window) = app.get_webview_window(label) {
                     let _ = window.eval(include_str!("dev_page_reload.js"));

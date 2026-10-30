@@ -53,6 +53,8 @@ pub(crate) fn refresh_editor_preview_audio_mix(timeline_seconds: f64, playing: b
 }
 
 fn apply_editor_audio_mix(audio: &web_sys::HtmlMediaElement, timeline: f64, playing: bool) {
+    let holding=editor_timeline_holding();
+    let playing=playing&&!holding;
     let number = |name| editor_media_number(audio, name);
     let volume = preview_audio_gain(
         number("data-volume"),
@@ -63,8 +65,8 @@ fn apply_editor_audio_mix(audio: &web_sys::HtmlMediaElement, timeline: f64, play
         number("data-fade-out"),
     );
     let muted = audio.get_attribute("data-muted").as_deref() == Some("true");
-    editor_audio_playback::set_editor_audio_gain(audio, if muted { 0.0 } else { volume }, playing);
-    audio.set_muted(muted);
+    editor_audio_playback::set_editor_audio_gain(audio, if muted||holding { 0.0 } else { volume }, playing);
+    audio.set_muted(muted||holding);
 }
 
 fn preview_audio_gain(
@@ -88,6 +90,7 @@ fn preview_audio_gain(
 }
 
 pub(crate) fn sync_editor_preview_audio(timeline_seconds: f64, playing: bool, force_seek: bool) {
+    let playing=playing&&!editor_timeline_holding();
     let Some(document) = web_sys::window().and_then(|window| window.document()) else {
         return;
     };
@@ -132,7 +135,7 @@ pub(crate) fn sync_editor_preview_audio(timeline_seconds: f64, playing: bool, fo
             audio.set_current_time(desired_time.max(0.0));
         }
         audio.set_playback_rate(rate);
-        audio.set_muted(audio.get_attribute("data-muted").as_deref() == Some("true"));
+        audio.set_muted(editor_timeline_holding()||audio.get_attribute("data-muted").as_deref() == Some("true"));
         if playing {
             if audio.paused() && !audio.ended() {
                 let _ = audio.play();

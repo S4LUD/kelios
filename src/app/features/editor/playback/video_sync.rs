@@ -17,6 +17,7 @@ pub(crate) fn sync_editor_audio_tail(timeline: f64) {
 }
 
 pub(crate) fn sync_editor_preview_video(timeline_seconds: f64) {
+    if editor_timeline_holding(){pause_media();return;}
     sync_editor_audio_tail(timeline_seconds);
     position_editor_camera_overlay();
     sync_editor_preview_camera(timeline_seconds);
@@ -99,6 +100,7 @@ pub(crate) fn sync_editor_preview_camera(timeline_seconds: f64) {
     let timeline_start = editor_media_number(&camera, "data-timeline-start");
     let timeline_end = editor_media_number(&camera, "data-timeline-end");
     if camera.get_attribute("data-playback-enabled").as_deref() != Some("true")
+        || editor_timeline_holding()
         || timeline_seconds < timeline_start
         || timeline_seconds >= timeline_end
     {
@@ -124,7 +126,7 @@ pub(crate) fn sync_editor_preview_camera(timeline_seconds: f64) {
 
 pub(crate) fn seek_editor_media_to_timeline(timeline_seconds: f64, playing: bool) {
     begin_editor_seek(timeline_seconds);
-    let playing = playing && !editor_replay_pending();
+    let playing = playing && !editor_replay_pending() && !editor_timeline_holding();
     sync_editor_audio_tail(timeline_seconds);
     // A user seek invalidates any pending pre-cut presentation callback.
     for media in [editor_preview_media(),editor_preview_next_media()].into_iter().flatten() {

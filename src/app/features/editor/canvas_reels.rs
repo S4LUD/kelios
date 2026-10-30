@@ -48,7 +48,7 @@ pub(super) fn ReelsCamera(
                 if let Some(camera)=editor_preview_camera() {
                     let timeline=playhead_seconds().clamp(start,end);
                     camera.set_current_time(source_start+(timeline-start)*source_duration/(end-start).max(0.000_001));
-                    if playing()&&!editor_replay_pending(){let _=camera.play();}
+                    if playing()&&!editor_replay_pending()&&!editor_timeline_holding(){let _=camera.play();}
                     position_editor_camera_overlay();
                 }
             }

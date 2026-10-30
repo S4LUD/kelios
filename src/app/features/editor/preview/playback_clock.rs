@@ -78,6 +78,7 @@ pub(super) fn use_preview_clock(
     });
     let mut playback_clock = playing;
     let mut playback_playhead = playhead_seconds;
+    let pause_map=use_memo(move ||session.read().as_ref().map(|active|active.project.pause_map()).unwrap_or_default());
     // Covers history, AI application and other project replacement paths,
     // not only edits dispatched through the ordinary mutation queue.
     use_effect(move || {
@@ -102,6 +103,8 @@ pub(super) fn use_preview_clock(
             let mut last_main_membership = None::<Option<String>>;
             let mut clock_timeline = playback_playhead();
             let mut observed_playhead = clock_timeline;
+            let mut pause_clock=PausePreviewClock::default();
+            let mut previous_hold=None::<String>;
             loop {
                 let viewport_width = web_sys::window()
                     .and_then(|w| w.inner_width().ok())
@@ -164,7 +167,6 @@ pub(super) fn use_preview_clock(
                     if requested != observed_playhead {
                         clock_timeline = requested;
                     }
-                    observed_playhead = requested;
                     let inserted_transition = session.peek().as_ref().is_some_and(|active| {
                         let ticks=(clock_timeline*f64::from(active.project.timebase.ticks_per_second)) as u64;
                         active.project.tracks.iter().filter(|track|track.kind==TrackKind::Screen).flat_map(|track|&track.clips).any(|clip| {
@@ -172,21 +174,41 @@ pub(super) fn use_preview_clock(
                             clip.transition_out.is_some_and(|effect|effect.inserted&&ticks>=end&&ticks<end.saturating_add(effect.duration_ticks))
                         })
                     });
-                    let media_timeline = (!inserted_transition).then(sync_editor_playhead_position).flatten();
-                    let timeline = advance_playback_clock(media_timeline, clock_timeline, elapsed)
-                        .min(playback_duration);
-                    if media_timeline.is_none() {
+                    let map=pause_map.peek().clone();
+                    let (media_timeline,timeline,holding,finished)=if map.spans.is_empty() {
+                        pause_clock=PausePreviewClock::default();
+                        if editor_timeline_holding(){publish_pause_clock(&map,requested,requested,None);}
+                        let media=(!inserted_transition).then(sync_editor_playhead_position).flatten();
+                        let time=advance_playback_clock(media,clock_timeline,elapsed).min(playback_duration);
+                        (media,time,None,time>=playback_duration)
+                    }else{
+                        let (time,output,holding)=pause_clock.advance(&map,requested,pause_seek_serial(),elapsed);
+                        publish_pause_clock(&map,output,time,holding);
+                        (None,time,holding,output>=map.output_duration_ticks as f64/f64::from(map.ticks_per_second))
+                    };
+                    let hold_id=holding.map(|index|map.spans[index].id.clone());
+                    let entering=hold_id.is_some()&&hold_id!=previous_hold;
+                    let leaving=hold_id.is_none()&&previous_hold.is_some();
+                    previous_hold=hold_id;
+                    if media_timeline.is_none() && *playback_playhead.peek()!=timeline {
                         playback_playhead.set(timeline);
                     }
                     clock_timeline = timeline;
-                    if timeline >= playback_duration {
+                    observed_playhead=if map.spans.is_empty(){requested}else{timeline};
+                    if finished {
                         playback_playhead.set(playback_duration);
                         playback_clock.set(false);
                         sync_editor_preview_audio(playback_duration, false, false);
                         if let Some(media) = editor_preview_media() {
                             let _ = media.pause();
                         }
+                    } else if holding.is_some() {
+                        pause_media();
+                        if entering {seek_editor_media_to_timeline(timeline,false);}
+                        release_pause_frame(timeline);
+                        sync_editor_preview_audio(timeline,false,entering);
                     } else {
+                        if leaving {seek_editor_media_to_timeline(timeline,true);}
                         // The master audio clock suppresses video timeupdate handling.
                         // Schedule every audio lane from the live clock regardless of
                         // which media element currently supplies that clock.
@@ -205,8 +227,8 @@ pub(super) fn use_preview_clock(
                         playback_camera_layout.set(camera_layout);
                         playback_playhead.set(timeline);
                     }
-                    if let Some(next_timeline) =
-                        advance_editor_visual_boundary(timeline, playback_video_slot)
+                    if let Some(next_timeline) = (!editor_timeline_holding()).then(||
+                        advance_editor_visual_boundary(timeline, playback_video_slot)).flatten()
                     {
                         playback_playhead.set(next_timeline);
                     } else {
@@ -283,6 +305,19 @@ pub(super) fn use_preview_clock(
                         }
                     }
                 } else {
+                    let map=pause_map.peek().clone();
+                    if !map.spans.is_empty() {
+                        let (time,output,hold)=pause_clock.advance(&map,*playback_playhead.peek(),pause_seek_serial(),0.0);
+                        publish_pause_clock(&map,output,time,hold);
+                        if hold.is_some(){
+                            pause_media();
+                            if *playback_playhead.peek()!=time {playback_playhead.set(time);seek_editor_media_to_timeline(time,false);}
+                            release_pause_frame(time);
+                        }
+                    }else {
+                        pause_clock=PausePreviewClock::default();
+                        if editor_timeline_holding(){publish_pause_clock(&map,0.0,*playback_playhead.peek(),None);}
+                    }
                     clock_timeline = playback_playhead();
                     observed_playhead = clock_timeline;
                     last_frame_ms = js_sys::Date::now();

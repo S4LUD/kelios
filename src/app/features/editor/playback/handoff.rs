@@ -198,7 +198,7 @@ pub(crate) fn advance_editor_visual_boundary(
             }
             let _ = media.pause();
             next.set_playback_rate(rate);
-            if next.paused() {
+            if next.paused()&&!editor_timeline_holding() {
                 let _ = next.play();
             }
             active_video_slot.set(!active_video_slot());

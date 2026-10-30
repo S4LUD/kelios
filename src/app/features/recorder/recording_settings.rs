@@ -60,6 +60,7 @@ pub(super) fn RecordingSettings(
             }
             div { class: "recorder-destination-actions",
                 InvisibleNotesUtility { workspace }
+                LiveTranscriptUtility { workspace }
                 button {
                     aria_label: "Open teleprompter",
                     title: "Open teleprompter",

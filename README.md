@@ -55,6 +55,10 @@ Tauri starts the Dioxus development server automatically. FFmpeg must be on
 `PATH`, or set `KELIOS_FFMPEG` to its executable. Production builds package it
 as a sidecar.
 
+The Tauri hooks also build the small live-transcription helper; speech models
+stay in the optional captions pack. Before direct native Cargo checks, prepare
+the helper with `node scripts/prepare-transcript-worker.mjs --dev`.
+
 ```powershell
 cargo test --workspace --all-targets
 cargo check --workspace --all-targets

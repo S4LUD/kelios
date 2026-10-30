@@ -176,6 +176,14 @@ impl ProjectManifest {
         operation: EditOperation,
     ) -> Result<(), ProjectEditError> {
         match operation {
+            EditOperation::SetTimelinePause {pause}=>self.set_timeline_pause(pause)?,
+            EditOperation::RemoveTimelinePause {id}=>{
+                let owned_tail=self.timeline_content_end_ticks().is_some_and(|end|end<self.duration_ticks)
+                    &&self.timeline_pauses.iter().any(|pause|pause.at_ticks==self.duration_ticks);
+                let index=self.timeline_pauses.iter().position(|pause|pause.id==id).ok_or(ProjectEditError::EditOutsideBounds)?;
+                self.timeline_pauses.remove(index);
+                if owned_tail {self.refresh_edited_duration()?;}
+            }
             EditOperation::LinkClips { ids } => self.edit_clip_links(ids, true)?,
             EditOperation::UnlinkClips { ids } => self.edit_clip_links(ids, false)?,
             EditOperation::DeleteSelection { ids } => self.delete_selection(&ids)?,

@@ -90,6 +90,8 @@ pub(super) async fn preview_social_versions(
                     _ => kelios_project::OutputAspect::Portrait,
                 };
                 let mut sample = kelios_project::social_version(&project, aspect, &dimensions)?;
+                // This is a single visual thumbnail, not the rendered version.
+                sample.timeline_pauses.clear();
                 let first = sample
                     .tracks
                     .iter()

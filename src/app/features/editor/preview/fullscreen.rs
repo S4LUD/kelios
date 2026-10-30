@@ -32,8 +32,8 @@ pub(super) fn PreviewFullscreenControls(
         span { class: "editor-preview-fullscreen-time", "data-editor-playback-clock": "true", "data-clock-milliseconds": "false",
             {format!(
                 "{} / {}",
-                fmt_timeline_time(timeline_seconds, false),
-                fmt_timeline_time(project_duration, false),
+                fmt_timeline_time(pause_readout_times(timeline_seconds,project_duration).0, false),
+                fmt_timeline_time(pause_readout_times(timeline_seconds,project_duration).1, false),
             )}
         }
         input {

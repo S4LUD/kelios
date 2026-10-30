@@ -83,7 +83,7 @@ const render=()=>{
   if(!canvas?.isConnected||!config.cuts.length){visible(false);release();return;}
   const root=document.getElementById('editor-video-preview'),content=document.getElementById('editor-preview-content');
   if(document.hidden||root?.closest?.('[inert]')){visible(false);if(pair)for(const media of pair.media)media.pause?.();return;}
-  const time=Number(root?.dataset.effectTime||0),playing=root?.dataset.effectPlaying==='true';
+  const time=Number(root?.dataset.effectTime||0),playing=root?.dataset.effectPlaying==='true'&&!root?.dataset.timelineHold;
   // Keep the finished incoming frame on top until the primary video slot has
   // painted its handoff. Never expose the outgoing frame between the two.
   const activeId=document.querySelector?.('[data-editor-video-active="true"]')?.dataset.clipId;

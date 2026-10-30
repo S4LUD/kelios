@@ -12,6 +12,8 @@ mod scrub;
 mod speed_picker;
 #[path = "timeline/toolbar.rs"]
 mod toolbar;
+#[path = "timeline/pauses.rs"]
+mod pauses;
 
 use layout::{TrackDensityPreference, trap_expanded_timeline_focus};
 use ruler::{RulerModel, RulerSignals, render_timeline_ruler};
@@ -58,6 +60,8 @@ pub(super) fn TimelineView(
     let playing = playing;
     let playhead_seconds = playhead_seconds;
     let scrubbing = use_signal(|| false);
+    let pause_edit=use_signal(||None::<String>);
+    use_context_provider(||pauses::PauseActions {edit:pause_edit});
     let scrub=use_timeline_scrub(session,playing,playhead_seconds,scrubbing);
     let dragging_clip = use_signal(|| None::<TimelineClipDrag>);
     use_context_provider(||timeline_selection::RipplePreview(dragging_clip));
@@ -430,6 +434,7 @@ pub(super) fn TimelineView(
                     div { class: "timeline-ruler-label" }
                     {render_timeline_ruler(ruler_signals,ruler_model)}
                     div { class: "timeline-ruler-add-spacer" }
+                    pauses::TimelinePauses {project:project.clone(),session,busy,error,can_undo,can_redo,playing,playhead_seconds,edit:pause_edit}
                     TimelineTracks {
                         magnetic_snapping,
                         project: project.clone(),

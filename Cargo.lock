@@ -4388,6 +4388,7 @@ dependencies = [
  "kelios-encode",
  "kelios-engine",
  "kelios-project",
+ "kelios-transcript-worker",
  "objc2",
  "objc2-app-kit",
  "reqwest 0.13.5",
@@ -4526,6 +4527,16 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "kelios-transcript-worker"
+version = "0.1.1"
+dependencies = [
+ "libloading 0.8.9",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

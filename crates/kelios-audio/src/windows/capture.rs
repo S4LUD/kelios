@@ -9,6 +9,8 @@ pub(super) struct CaptureContext {
     pub(super) stop: Arc<AtomicBool>,
     pub(super) paused: Arc<AtomicBool>,
     pub(super) level: Option<SharedLevel>,
+    pub(super) strict_device: bool,
+    pub(super) error: Option<Arc<Mutex<Option<String>>>>,
 }
 
 /// Spawns loopback and/or mic capture threads feeding `mixer`.
@@ -40,6 +42,7 @@ pub fn spawn_audio_capture(
                         stop,
                         paused,
                         level: Some(system_level),
+                        strict_device: false, error: None,
                     });
                 })
                 .expect("failed to spawn system audio thread"),
@@ -61,6 +64,34 @@ pub fn spawn_audio_capture(
     joins
 }
 
+pub struct LiveAudioCapture {
+    pub joins:Vec<JoinHandle<()>>,
+    pub microphone_error:Arc<Mutex<Option<String>>>,
+    pub system_error:Arc<Mutex<Option<String>>>,
+}
+
+/// Independent utility capture preserves explicitly selected device identity.
+/// Disconnects are reported while reconnecting; they never select a different
+/// microphone as a fallback. Ordinary recording keeps its existing policy.
+pub fn spawn_live_audio_capture(
+    sources:AudioSources,mixer:Arc<Mutex<Mixer>>,stop:Arc<AtomicBool>,paused:Arc<AtomicBool>,
+    mic_level:SharedLevel,system_level:SharedLevel,
+)->anyhow::Result<LiveAudioCapture> {
+    let microphone_error=Arc::new(Mutex::new(None));let system_error=Arc::new(Mutex::new(None));let mut joins=Vec::new();
+    for (enabled,endpoint,loopback,device_id,level,error) in [
+        (sources.system,Direction::Render,true,sources.system_device,system_level,system_error.clone()),
+        (sources.mic,Direction::Capture,false,sources.mic_device,mic_level,microphone_error.clone()),
+    ] {
+        if !enabled{continue;}
+        let context=CaptureContext{endpoint,loopback,device_id,mixer:mixer.clone(),stop:stop.clone(),paused:paused.clone(),level:Some(level),strict_device:true,error:Some(error)};
+        match std::thread::Builder::new().name(if loopback{"kelios-transcript-system"}else{"kelios-transcript-mic"}.into())
+            .spawn(move||capture_with_retry(context)) {
+            Ok(join)=>joins.push(join),Err(error)=>{stop.store(true,Ordering::Release);for join in joins {let _=join.join();}return Err(error.into());}
+        }
+    }
+    Ok(LiveAudioCapture{joins,microphone_error,system_error})
+}
+
 /// Capture is always raw; the selected processing mode is applied after Stop.
 pub fn spawn_microphone_capture(
     device: Option<String>,
@@ -77,6 +108,7 @@ pub fn spawn_microphone_capture(
             capture_with_retry(CaptureContext {
                 endpoint: Direction::Capture, loopback: false,
                 device_id: device, mixer, stop, paused, level: Some(mic_level),
+                strict_device: false, error: None,
             });
         }).context("failed to spawn microphone capture thread")?;
     Ok(MicrophoneCapture { joins: vec![join], health: VoiceProcessingHealth::default() })
@@ -100,6 +132,11 @@ pub(super) fn capture_with_retry(context: CaptureContext) {
         }
         if let Some(level) = &context.level {
             level.store(0.0f32.to_bits(), Ordering::Relaxed);
+        }
+        if !context.stop.load(Ordering::Relaxed) {
+            if let Some(error)=&context.error {*error.lock().unwrap()=Some(if context.loopback {
+                "Meeting audio is unavailable. Reconnecting…"
+            }else{"Microphone is unavailable. Reconnecting…"}.into());}
         }
         for _ in 0..10 {
             if context.stop.load(Ordering::Relaxed) {
@@ -134,6 +171,7 @@ fn capture_loop(context: &CaptureContext) -> anyhow::Result<()> {
                 info!("audio: using selected endpoint");
                 d
             }
+            Err(_) if context.strict_device => anyhow::bail!("The selected audio device is disconnected"),
             Err(_) => {
                 warn!("selected audio endpoint gone, using default");
                 enumerator
@@ -198,6 +236,7 @@ fn capture_loop(context: &CaptureContext) -> anyhow::Result<()> {
         .set_get_eventhandle()
         .context("no audio capture event")?;
     client.start_stream().context("audio stream start failed")?;
+    if let Some(error)=&context.error {*error.lock().unwrap()=None;}
 
     let mut bytes: VecDeque<u8> = VecDeque::with_capacity(1 << 20);
     let mut failures = 0u32;

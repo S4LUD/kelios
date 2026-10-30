@@ -64,5 +64,6 @@ fn quit_application(app: &tauri::AppHandle) {
         export.cancel.store(true, Ordering::Release);
     }
     stop_preview_inner(&state);
+    live_transcript::shutdown();
     app.exit(0);
 }

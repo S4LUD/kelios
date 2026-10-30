@@ -3,6 +3,7 @@ use super::*;
 impl ProjectManifest {
     pub fn validate(&self) -> Result<(), ProjectValidationError> {
         self.validate_narration_guides()?;
+        self.validate_timeline_pauses()?;
         if self.caption_highlight.color_rgb>0xffffff || self.caption_word_sync.len()>10_000
             || self.caption_word_sync.values().map(|sync|sync.words.len()).sum::<usize>()>100_000
             || self.caption_word_sync.values().map(|sync|sync.text.len()).sum::<usize>()>8*1024*1024
@@ -403,6 +404,7 @@ pub enum ProjectValidationError {
     InvalidAudioAdjustment(String),
     InvalidTransition(String),
     InvalidClipLinks,
+    InvalidTimelinePause,
     InvalidTranscript,
 }
 
@@ -463,6 +465,7 @@ impl std::fmt::Display for ProjectValidationError {
             }
             Self::InvalidTranscript => formatter.write_str("transcript timing or text is invalid"),
             Self::InvalidClipLinks => formatter.write_str("clip links must contain distinct existing clips or captions"),
+            Self::InvalidTimelinePause => formatter.write_str("timeline pauses need unique positions, valid durations and distinct IDs"),
         }
     }
 }

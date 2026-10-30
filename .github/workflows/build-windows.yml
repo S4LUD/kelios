@@ -57,6 +57,8 @@ jobs:
       - name: Verify locked workspace
         shell: pwsh
         run: |
+          node scripts/prepare-transcript-worker.mjs --dev
+          if ($LASTEXITCODE -ne 0) { throw 'Transcript worker preparation failed' }
           cargo test --workspace --locked
           if ($LASTEXITCODE -ne 0) { throw 'Workspace tests failed' }
           node scripts/test-release-offline.mjs

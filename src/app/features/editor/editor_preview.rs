@@ -154,6 +154,7 @@ pub(super) fn EditorPreview(
         needs_web_preview,
     );
     let playhead_seconds = playhead_seconds;
+    let pause_json=use_memo(move ||session.read().as_ref().map(|active|serde_json::to_string(&active.project.pause_map()).unwrap_or_default()).unwrap_or_default());
     let preview_fullscreen = use_signal(|| false);
     use_drop(editor_audio_playback::clear_editor_audio_routes);
     let mut element_drag = use_signal(|| None::<PreviewElementDrag>);
@@ -379,6 +380,8 @@ pub(super) fn EditorPreview(
         section {
             id: "editor-video-preview",
             "data-project-duration": "{project_duration}",
+            "data-pause-map": pause_json(),
+            "data-has-timeline-pauses": (!project.timeline_pauses.is_empty()).to_string(),
             "data-project-owner":"{preview_owner}",
             "data-replay-video-id":"{replay_video_id}",
             "data-replay-image-id":"{replay_image_id}",
@@ -486,7 +489,7 @@ pub(super) fn EditorPreview(
                                             camera_source_start + (timeline - camera_timeline_start)
                                                 * camera_source_duration / (camera_timeline_end - camera_timeline_start).max(0.000_001),
                                         );
-                                        if playing()&&!editor_replay_pending() {
+                                        if playing()&&!editor_replay_pending()&&!editor_timeline_holding() {
                                             let _ = camera.play();
                                         }
                                         position_editor_camera_overlay();
@@ -529,15 +532,6 @@ pub(super) fn EditorPreview(
                             }
                         }
                     }
-                    div {
-                        id: "editor-preview-caption",
-                        class: match project.caption_style {
-                            kelios_project::CaptionStyle::Box => "editor-preview-caption style-box",
-                            kelios_project::CaptionStyle::Outline => "editor-preview-caption style-outline",
-                            kelios_project::CaptionStyle::Minimal => "editor-preview-caption style-minimal",
-                        },
-                        aria_hidden: "true"
-                    }
                 }
                 canvas {
                     id: "editor-preview-freeze-frame",
@@ -549,6 +543,15 @@ pub(super) fn EditorPreview(
                 }
                     }
                     }
+                div {
+                    id: "editor-preview-caption",
+                    class: match project.caption_style {
+                        kelios_project::CaptionStyle::Box => "editor-preview-caption style-box",
+                        kelios_project::CaptionStyle::Outline => "editor-preview-caption style-outline",
+                        kelios_project::CaptionStyle::Minimal => "editor-preview-caption style-minimal",
+                    },
+                    aria_hidden: "true"
+                }
                 if !project.has_timeline_content() {
                     div {class:"editor-preview-empty-prompt",role:"status",
                         p {"Your timeline is empty"}

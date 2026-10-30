@@ -6,6 +6,8 @@ pub struct ProjectManifest {
     pub project_id: String,
     pub timebase: Timebase,
     pub duration_ticks: u64,
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub timeline_pauses: Vec<TimelinePause>,
     /// Last whole-track speed, independent of later per-clip speed edits.
     /// Missing in older manifests; infer their uniform main-track speed.
     #[serde(default,skip_serializing_if="Option::is_none")]
@@ -109,6 +111,7 @@ impl ProjectManifest {
             project_id: project_id.into(),
             timebase: Timebase::default(),
             duration_ticks: seconds_to_ticks(duration_seconds),
+            timeline_pauses: Vec::new(),
             timeline_speed_milli: Some(1000),
             frame_rate: FrameRate {
                 numerator: fps,

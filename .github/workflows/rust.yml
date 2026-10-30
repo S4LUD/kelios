@@ -40,6 +40,9 @@ jobs:
             ${{ runner.os }}-cargo-
 
       - name: Build
+        run: node scripts/prepare-transcript-worker.mjs --dev
+
+      - name: Build native application
         run: cargo build --locked --verbose
 
       - name: Cache verified local speech packs
