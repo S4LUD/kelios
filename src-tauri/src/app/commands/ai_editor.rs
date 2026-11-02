@@ -738,11 +738,17 @@ mod ai_editor_tests {
         let (_fixture,mut engine)=Fixture::engine(kelios_ai_contract::ReadPermission::default());
         let original=engine.base.clone();
         let cancel=AtomicBool::new(false);
-        for action in ["voiceover","generate_captions","sync_caption_words","export_video","import_media","undo","rename_project"] {
+        let actions = ["voiceover","generate_captions","export_video","import_media","undo","rename_project"];
+        for action in actions {
             let result=engine.dispatch(call("open_editor_workflow",serde_json::json!({"action":action})),&cancel).unwrap();
             assert_eq!(result["started"],false);assert_eq!(result["requires_user_click"],true);
         }
-        assert_eq!(engine.workflows.len(),8);
+        assert_eq!(engine.workflows.len(),actions.len());
+        // Word sync runs through the native approval/recognition handler, not
+        // the deferred user-click workflow queue. Direct dispatch must reject it.
+        let error=engine.dispatch(call("open_editor_workflow",serde_json::json!({"action":"sync_caption_words"})),&cancel).unwrap_err();
+        assert_eq!(error,"Word sync requires native approval and measured recognition evidence.");
+        assert_eq!(engine.workflows.len(),actions.len());
         assert!(engine.calls.is_empty());assert_eq!(engine.candidate,original);
         assert_eq!(serde_json::from_slice::<ProjectManifest>(&std::fs::read(&engine.store.manifest).unwrap()).unwrap(),original);
         assert!(engine.dispatch(call("open_editor_workflow",serde_json::json!({"action":"export_audio","clip":"clip-screen"})),&cancel).is_err());

@@ -808,20 +808,38 @@ mod tests {
         add_usage(&mut usage, &json!({}));
         assert_eq!(usage.actual_cost, None);
         assert_eq!(usage.prompt_tokens, None);
+        let config = super::super::profiles::ApiConfig::default();
         let q = super::super::Qualification {
             image_input:None,
             routing_policy: super::super::RoutingPolicy::Strict,
             reasoning: None,
             model: "vendor/model".into(),
             providers: vec![],
-            context_length: 131072,
-            prompt_budget: 32000,
-            completion_budget: 4096,
+            context_length: config.context_tokens,
+            prompt_budget: config.context_tokens.saturating_sub(config.output_tokens).saturating_sub(1024).min(64000),
+            completion_budget: config.output_tokens,
             prompt_price: "0".into(),
             completion_price: "0".into(),
         };
         let active: HashSet<_> = BASE.iter().map(|v| v.to_string()).collect();
         assert!(request("vendor/model", &[], &active, &q).is_ok());
+        // Check the complete policy and tool schemas through the actual request
+        // budget, rather than enforcing a separate arbitrary policy byte cap.
+        for approval in [super::super::editing_instructions::ApprovalMode::ReviewFirst,
+                         super::super::editing_instructions::ApprovalMode::AutoApply] {
+            for evidence in [false, true] {
+                for transcript in [false, true] {
+                    let messages = [
+                        json!({"role":"system","content":super::super::editing_instructions::system_message(approval,evidence,transcript)}),
+                        json!({"role":"user","content":"Fit the first image to the second caption."}),
+                    ];
+                    assert!(request("vendor/model", &messages, &active, &q).is_ok(),
+                        "policy and tool schemas must fit the default request budget");
+                    let restricted = super::super::Qualification { prompt_budget: 1024, ..q.clone() };
+                    assert!(matches!(request("vendor/model", &messages, &active, &restricted), Err(AiError::Budget)));
+                }
+            }
+        }
         assert!(
             request(
                 "vendor/model",
