@@ -41,7 +41,6 @@ const sections=[
  'src/app/features/editor/editor_tools/elements_panel.rs',
  'src/app/features/editor/canvas_framing.rs',
  'src/app/features/editor/canvas_background.rs',
- 'src/app/features/editor/creator_tools.rs',
  'src/app/screens/settings_screen.rs',
  'src/app/screens/teleprompter.rs',
 ];

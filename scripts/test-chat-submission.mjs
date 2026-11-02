@@ -13,7 +13,11 @@ const failure=send.slice(send.indexOf('Err(e) => {',send.indexOf('match response
 assert(!failure.includes('append_chat_message'), 'failed attempts must not enter successful conversation history');
 assert(!source.includes('Add media context')&&!source.includes('Include captions'), 'project read tools must not require manual context UI');
 assert(!send.includes('analysisGrant')&&!send.includes('transcriptGrant'), 'Send must not require manual media/caption grants');
-assert.match(source,/failed_response.set\(Some\(\(text,\s*Thoughts\s*\{text:thinking,tools:/, 'received thought/tool activity must survive later failure');
+const retained=failure.match(/failed_response\.set\(Some\(\(text,\s*Thoughts\s*\{([\s\S]*?)\}\)\)\)/)?.[1];
+assert(retained,'received response must survive later failure');
+for(const field of [/\btext:\s*thinking\b/,/\btools:\s*streaming_tools\.peek\(\)\.clone\(\)/,
+ /\brounds:\s*streaming_rounds\.peek\(\)\.clone\(\)/,/\bopen_rounds:\s*expanded_rounds\.peek\(\)\.clone\(\)/,
+ /\bfailure:\s*Some\(e\.clone\(\)\)/]) assert.match(retained,field,'retain reasoning, tools, response rounds, expanded state and failure details regardless of field order');
 assert(!source.includes('aria_label:"Retry failed message"'), 'do not add retry buttons inside user bubbles');
 assert(!source.includes('if phase()!='), 'do not render redundant thinking/failed phase labels');
 assert(source.includes('distinct_thinking('), 'deduplicate reasoning already included in response text');
