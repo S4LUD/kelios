@@ -24,9 +24,12 @@ pub(super) fn prepare_caption_script(
         // libass BorderStyle 4 draws one event-wide rectangle using BackColour.
         // BorderStyle 3 uses OutlineColour and a zero outline makes the box
         // disappear. Shadow here controls padding, not a drop shadow.
-        CaptionStyle::Box => (4, 0, (font_size * 0.34).round().max(1.0) as u32, "&H47000000"),
-        CaptionStyle::Outline => (1, 3, 0, "&HFF000000"),
-        CaptionStyle::Minimal => (1, 0, 2, "&HFF000000"),
+        CaptionStyle::Box => (4, 0.0, font_size * 0.34, "&H47000000"),
+        // Match the preview's .11em centered stroke: ASS outline expands
+        // outwards, so use half that width. Fixed pixels overwhelm small text
+        // and become too thin on large output canvases.
+        CaptionStyle::Outline => (1, font_size * 0.055, 0.0, "&HFF000000"),
+        CaptionStyle::Minimal => (1, 0.0, 2.0, "&HFF000000"),
     };
     let mut script = format!(
         "[Script Info]\nScriptType: v4.00+\nPlayResX: {width}\nPlayResY: {height}\nWrapStyle: 0\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,{font_size},&H00FFFFFF,&H00FFFFFF,&H00000000,{back_color},-1,0,0,0,100,100,0,0,{border_style},{outline},{shadow},2,{margin_h},{margin_h},{margin_v},1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"

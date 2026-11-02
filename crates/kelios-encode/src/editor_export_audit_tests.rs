@@ -1419,10 +1419,17 @@ fn ten_minute_timeline_keeps_end_caption_and_audio_after_global_speed_change() {
         "End-of-video sound disappeared"
     );
     let pixels = frame(&output, 299.0);
+    let before_caption = frame(&output, 298.0);
+    assert_eq!(pixels.len(), 160 * 90 * 3);
+    assert_eq!(before_caption.len(), pixels.len());
+    // At 160x90 the responsive font is only 4.5px. Antialiased white glyphs
+    // need not contain a nearly pure-white pixel; measure the added text
+    // against the same background before the caption instead.
     assert!(
         pixels
             .chunks_exact(3)
-            .any(|pixel| pixel.iter().all(|value| *value > 220)),
+            .zip(before_caption.chunks_exact(3))
+            .any(|(pixel, before)| pixel.iter().zip(before).all(|(value, old)| *value > old.saturating_add(32))),
         "End caption disappeared"
     );
 }
