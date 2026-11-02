@@ -631,10 +631,12 @@ pub(super) fn AiEditorChat(
                     }}
                     if let Some(reason)=&thinking.failure{div{class:"editor-ai-history-failure",p{"I couldn’t complete this request."}p{class:"editor-ai-error-reason","{reason}"}}}
                     if plan.as_ref().is_some_and(|plan|thinking.response_id.as_deref()==Some(plan.request_id.as_str())) {{response_actions.clone()}}
-                }else{p {"{content}"}mentions::MentionChips{items:thinking.mentions.clone()}CopyChatMessage {text:content.clone()}}}}
+                }else{div {class:"editor-ai-user-bubble",p {"{content}"}mentions::MentionChips{items:thinking.mentions.clone()}}CopyChatMessage {text:content.clone()}}}}
                 if !pending_message.read().is_empty() {article {class:"editor-ai-message user",aria_label:"Your submitted message",
-                    p {"{pending_message}"}
-                    mentions::MentionChips{items:pending_mentions()}
+                    div {class:"editor-ai-user-bubble",
+                        p {"{pending_message}"}
+                        mentions::MentionChips{items:pending_mentions()}
+                    }
                     CopyChatMessage {text:pending_message()}
                 }}
                 if (running() && visual_approval().is_none()) || !streaming_text.read().is_empty() || !streaming_thinking.read().is_empty() || !streaming_tools.read().is_empty() || !streaming_rounds.read().is_empty() {

@@ -104,7 +104,8 @@ button.editor-ai-model-action:not(:disabled):hover { color:var(--text); backgrou
 .editor-ai-messages { display:flex; flex:1 0 auto; flex-direction:column; gap:16px; min-height:120px; }
 .editor-ai-message { max-width:95%; padding:10px 12px; border-radius:12px; white-space:pre-wrap; }
 .editor-ai-message small { display:block; margin-bottom:5px; color:var(--text-faint); font-size:11px; }
-.editor-ai-message.user { align-self:flex-end; width:fit-content; min-width:0; max-width:85%; padding:8px 12px; background:var(--control-surface); color:var(--text); border:0; border-radius:16px; line-height:1.5; overflow-wrap:anywhere; }
+.editor-ai-message.user { align-self:flex-end; display:flex; flex-direction:column; align-items:flex-end; width:fit-content; min-width:0; max-width:85%; padding:0; background:transparent; color:var(--text); border:0; border-radius:0; line-height:1.5; overflow-wrap:anywhere; }
+.editor-ai-user-bubble { min-width:0; max-width:100%; box-sizing:border-box; padding:8px 12px; border-radius:16px; background:var(--control-surface); }
 .editor-ai-message.assistant { align-self:flex-start; padding-inline:0; color:var(--text); }
 .editor-ai-message.assistant { width:100%; max-width:100%; min-width:0; }
 .editor-ai-message-actions { display:flex; justify-content:flex-start; width:fit-content; margin:2px 0 0; }
