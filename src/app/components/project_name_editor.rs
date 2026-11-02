@@ -1,11 +1,31 @@
 use super::*;
 
+/// Root-owned messages shared by the editor and its sibling window header.
+/// No editor-owned signal or callback may escape through ProjectNameState.
+#[derive(Clone,PartialEq)]
+pub(super) struct RenameRequest {pub owner:String,pub name:String}
+
+#[derive(Clone,Copy)]
+pub(super) struct ProjectNameBridge {
+    pub edit:Signal<bool>,
+    pub pending:Signal<Option<RenameRequest>>,
+    pub submit:EventHandler<RenameRequest>,
+}
+
+pub(super) fn use_project_name_bridge()->ProjectNameBridge {
+    let edit=use_signal(||false);
+    let mut pending=use_signal(||None::<RenameRequest>);
+    let submit=use_callback(move |request:RenameRequest|pending.set(Some(request)));
+    use_context_provider(move ||ProjectNameBridge {edit,pending,submit})
+}
+
 #[derive(Clone,PartialEq)]
 pub(super) struct ProjectNameState {
     pub owner:String,
     pub name:String,
     pub busy:bool,
-    pub rename:EventHandler<String>,
+    pub rename:EventHandler<RenameRequest>,
+    pub edit_request:Option<Signal<bool>>,
 }
 
 #[component]
@@ -13,6 +33,8 @@ pub(super) fn ProjectNameEditor(state:ProjectNameState)->Element {
     let mut draft=use_signal(||state.name.clone());
     let mut editing=use_signal(||false);
     let mut restore_focus=use_signal(||false);
+    let requested=state.edit_request;
+    use_effect(move ||{if let Some(mut requested)=requested {if requested(){requested.set(false);editing.set(true);}}});
     let identity=(state.owner.clone(),state.name.clone());
     use_effect(use_reactive!(|(identity,)|{
         draft.set(identity.1.clone());editing.set(false);
@@ -21,7 +43,7 @@ pub(super) fn ProjectNameEditor(state:ProjectNameState)->Element {
     let save=use_callback({let state=state.clone();move |():()|{
         if state.busy{return;}
         if !changed {editing.set(false);restore_focus.set(true);return;}
-        if !draft.read().trim().is_empty(){state.rename.call(draft.read().trim().to_owned());}
+        if !draft.read().trim().is_empty(){state.rename.call(RenameRequest {owner:state.owner.clone(),name:draft.read().trim().to_owned()});}
     }});
     let begin=use_callback({let state=state.clone();move |():()|{
         if !state.busy {draft.set(state.name.clone());editing.set(true);}
@@ -103,12 +125,68 @@ mod tests {
     struct Fixture {probe:Rc<RefCell<Option<DraftProbe>>>,state:RefCell<Option<Signal<ProjectNameState>>>,saved:RefCell<Vec<String>>}
     fn fixture()->Element {
         let data=consume_context::<Rc<Fixture>>();let output=data.clone();
-        let rename=use_callback(move |name:String|output.saved.borrow_mut().push(name));
-        let state=use_signal(||ProjectNameState {owner:"owner".into(),name:"original".into(),busy:false,rename});
+        let rename=use_callback(move |request:RenameRequest|output.saved.borrow_mut().push(request.name));
+        let state=use_signal(||ProjectNameState {owner:"owner".into(),name:"original".into(),busy:false,rename,edit_request:None});
         *data.state.borrow_mut()=Some(state);use_context_provider(||data.probe.clone());
         rsx!{ProjectNameEditor {state:state()}}
     }
     fn render(dom:&mut VirtualDom){dom.process_events();dom.render_immediate(&mut Mutations::default());}
+    #[derive(Default)]
+    struct LifetimeFixture {
+        bridge:std::cell::Cell<Option<ProjectNameBridge>>,
+        visible:std::cell::Cell<Option<Signal<bool>>>,
+        second:std::cell::Cell<Option<Signal<bool>>>,
+        header:std::cell::Cell<Option<Signal<Option<ProjectNameState>>>>,
+        probe:Rc<RefCell<Option<DraftProbe>>>,
+    }
+    fn sibling_header_fixture()->Element {
+        let data=consume_context::<Rc<LifetimeFixture>>();
+        let bridge=use_project_name_bridge();
+        let header=use_signal(||None::<ProjectNameState>);
+        let visible=use_signal(||true);let second=use_signal(||false);
+        data.bridge.set(Some(bridge));data.header.set(Some(header));data.visible.set(Some(visible));data.second.set(Some(second));
+        use_context_provider(||data.probe.clone());
+        rsx! {
+            if let Some(state)=header() {ProjectNameEditor {key:"{state.owner}",state}}
+            if visible() {SiblingEditorPublisher {key:"{second}",header,name:(if second(){"second"}else{"first"}).to_owned()}}
+        }
+    }
+    #[component]
+    fn SiblingEditorPublisher(header:Signal<Option<ProjectNameState>>,name:String)->Element {
+        let session=use_signal(move ||Some(EditorSessionInfo {output_path:name.clone(),project:ProjectManifest::new(&name,1.0,30),
+            asset_paths:vec![],source_aspect_ratio:None,recovery_notice:None,
+            edit_revision:Some(EditorRevisionInfo {session_id:name,revision:"0".into()})}));
+        let busy=use_signal(||false);let error=use_signal(String::new);
+        let can_undo=use_signal(||false);let can_redo=use_signal(||false);let playing=use_signal(||false);let time=use_signal(||0.0);
+        project_name::use_project_name_header(header,session,busy,error,can_undo,can_redo,playing,time);
+        rsx!{}
+    }
+    #[test]
+    fn sibling_header_rename_handles_survive_editor_unmount_and_reject_old_project_requests() {
+        let data=Rc::new(LifetimeFixture::default());let mut dom=VirtualDom::new(sibling_header_fixture);
+        dom.provide_root_context(data.clone());dom.rebuild_in_place();for _ in 0..4 {render(&mut dom);}
+        let mut bridge=data.bridge.get().unwrap();let header=data.header.get().unwrap();
+        let old=dom.in_runtime(||header.peek().as_ref().unwrap().clone());
+        dom.in_runtime(||bridge.edit.set(true));for _ in 0..3 {render(&mut dom);}
+        let probe=data.probe.borrow().unwrap();dom.in_runtime(||{assert!((probe.editing)());assert!(!(bridge.edit)());});
+        let mut visible=data.visible.get().unwrap();
+        dom.in_runtime(||visible.set(false));for _ in 0..3 {render(&mut dom);}
+        dom.in_runtime(||{
+            assert!(header.peek().is_none());assert!(!(bridge.edit)());
+            // Header props retained by a pending event cannot reference the
+            // destroyed editor's callback or signal.
+            old.rename.call(RenameRequest {owner:old.owner.clone(),name:"Stale rename".into()});
+            assert!(bridge.pending.peek().is_some());
+        });
+        let mut second=data.second.get().unwrap();dom.in_runtime(||{second.set(true);visible.set(true);});
+        for _ in 0..5 {render(&mut dom);}
+        dom.in_runtime(||{let state=header.peek();let state=state.as_ref().unwrap();
+            assert_ne!(state.owner,old.owner);assert_eq!(state.name,"second");assert!(!state.busy);assert!(bridge.pending.peek().is_none());
+        });
+        let probe=data.probe.borrow().unwrap();dom.in_runtime(||assert!(!(probe.editing)()));
+        dom.in_runtime(||bridge.edit.set(true));for _ in 0..3 {render(&mut dom);}
+        let probe=data.probe.borrow().unwrap();dom.in_runtime(||assert!((probe.editing)()));
+    }
     #[test]
     fn compact_name_button_opens_an_editor_and_cancel_restores_the_saved_name() {
         let data=Rc::new(Fixture::default());let mut dom=VirtualDom::new(fixture);

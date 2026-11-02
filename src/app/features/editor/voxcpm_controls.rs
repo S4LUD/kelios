@@ -10,6 +10,7 @@ pub(super) struct VoxState {
     transcript:Signal<String>,consent:Signal<bool>,choosing:Signal<bool>,installed:Signal<Option<bool>>,
     installation:Signal<InstallStatus>,install_epoch:Signal<u64>,
     device:Signal<String>,gpu_index:Signal<String>,low_vram:Signal<bool>,gpu_ready:Signal<bool>,
+    gpus:Signal<Vec<voice_device_controls::Gpu>>,
 }
 #[derive(Clone,Deserialize,PartialEq,Default)]
 struct InstallStatus {state:String,completed:u64,total:u64,elapsed_seconds:u64,error:Option<String>,#[serde(default)]pack_id:String,#[serde(default)]file_index:u64,#[serde(default)]file_count:u64,#[serde(default)]bytes_per_second:u64}
@@ -83,6 +84,15 @@ impl VoxState {
     pub fn installing(self)->bool {(self.installation)().active()}
     pub fn needs_story_runtime(self)->bool {!(self.gpu_ready)() && matches!((self.device)().as_str(),"cpu"|"auto")}
     pub fn use_cpu(mut self){self.device.set("cpu".into());}
+    pub fn apply_assistant_draft(mut self,mode:Option<&str>,guidance:Option<&str>){
+        self.mode.set(match mode.unwrap_or("narration"){"voice_design"=>"design","controllable_cloning"=>"clone","ultimate_cloning"=>"ultimate",_=>"narration"}.into());
+        self.description.set(guidance.unwrap_or_default().into());
+        // A draft never inherits consent or reference audio from an old job.
+        if let Some(reference)=self.reference.peek().clone() {
+            spawn(async move {let _=caption_call::<serde_json::Value>("clear_editor_voice_reference",serde_json::json!({"referenceId":reference.id})).await;});
+        }
+        self.consent.set(false);self.reference.set(None);self.transcript.set(String::new());
+    }
     pub fn uses_gpu(self)->bool {(self.device)()!="cpu"}
     pub fn restore(mut self,options:VoxCpmOptions,name:Option<String>){
         self.mode.set(serde_json::to_value(options.mode).unwrap().as_str().unwrap().into());
@@ -110,7 +120,24 @@ pub(super) fn use_vox_state(open:Signal<bool>,engine:Signal<String>,retain:Signa
     let mut state=VoxState{open,mode:use_signal(||"narration".into()),description:use_signal(String::new),reference:use_signal(||None),
         transcript:use_signal(String::new),consent:use_signal(||false),choosing:use_signal(||false),installed:use_signal(||None),
         installation:use_signal(InstallStatus::default),install_epoch:use_signal(||0),
-        device:use_signal(||saved_device),gpu_index:use_signal(||saved.gpu_index.to_string()),low_vram:use_signal(||saved.low_vram),gpu_ready:use_signal(||false)};
+        device:use_signal(||saved_device),gpu_index:use_signal(||saved.gpu_index.to_string()),low_vram:use_signal(||saved.low_vram),gpu_ready:use_signal(||false),
+        gpus:use_signal(voice_device_controls::load_cached_gpus)};
+    use_effect(move||{
+        let _=open();
+        spawn(async move{
+            if let Ok(list)=caption_call::<Vec<voice_device_controls::Gpu>>("get_editor_voice_devices",serde_json::json!({})).await {
+                if state.gpus.try_read().is_ok() {
+                    voice_device_controls::store_cached_gpus(&list);
+                    state.gpus.set(list);
+                }
+            }
+            if let Ok(pack)=caption_call::<super::offline_pack_controls::PackState>("get_editor_offline_pack_status",serde_json::json!({"packId":"voxcpm2-gpu"})).await {
+                if state.gpu_ready.try_read().is_ok() {
+                    state.gpu_ready.set(pack.installed && pack.supported);
+                }
+            }
+        });
+    });
     use_effect(move||{
         let execution=kelios_project::VoiceExecution{device:match (state.device)().as_str(){"cpu"=>kelios_project::VoiceDevice::Cpu,"gpu"=>kelios_project::VoiceDevice::Gpu,"hybrid"=>kelios_project::VoiceDevice::Hybrid,_=>kelios_project::VoiceDevice::Auto},gpu_index:(state.gpu_index)().parse().unwrap_or(0),low_vram:(state.low_vram)()};
         if let Some(storage)=web_sys::window().and_then(|w|w.local_storage().ok().flatten()){let _=storage.set_item("kelios.voice.execution.v1",&serde_json::to_string(&execution).unwrap());}

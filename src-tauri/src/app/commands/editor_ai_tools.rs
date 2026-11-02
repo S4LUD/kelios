@@ -17,6 +17,15 @@ fn editor_ai_steps(
     project: &ProjectManifest,
     permission: &kelios_ai_contract::ReadPermission,
 ) -> Result<Vec<EditorBatchStep>, String> {
+    editor_ai_steps_with_context(calls,project,permission,&Default::default())
+}
+
+fn editor_ai_steps_with_context(
+    calls:Vec<EditorAiToolCall>,
+    project:&ProjectManifest,
+    permission:&kelios_ai_contract::ReadPermission,
+    creator:&editor_ai_creator::CreatorContext,
+) -> Result<Vec<EditorBatchStep>,String> {
     if calls.is_empty()
         || calls.len() > 32
         || serde_json::to_vec(
@@ -35,15 +44,35 @@ fn editor_ai_steps(
         .into_iter()
         .map(|call| {
             let validated = kelios_ai_contract::validate_call(&call.name, call.arguments)?;
+            if let kelios_ai_contract::ValidatedCall::OpenWorkflow(args)=&validated {
+                if args.action=="sync_caption_words" {
+                    let key=serde_json::to_string(args).map_err(|_|"Invalid word-sync request")?;
+                    let (track,words)=creator.caption_syncs.get(&key).ok_or("Word sync requires native approval and measured recognition evidence.")?;
+                    return Ok(EditorBatchStep::CaptionWordSync {track:track.clone(),words:words.clone()});
+                }
+            }
+            if let kelios_ai_contract::ValidatedCall::StyleApply(args)=&validated {
+                let preset=creator.applied_presets.get(&args.id.0).or_else(||creator.presets.get(&args.id.0)).ok_or("Read the saved style presets before applying one.")?.clone();
+                preset.validate()?;
+                return Ok(EditorBatchStep::StylePreset {preset});
+            }
+            if let kelios_ai_contract::ValidatedCall::CleanupRemove(args)=&validated {
+                let candidates=creator.candidates.values().cloned().collect::<Vec<_>>();
+                let selected=args.candidates.iter().map(|id|id.0.clone()).collect::<Vec<_>>();
+                let operations=kelios_project::cleanup_edits(&candidates,&selected)?;
+                let ranges=operations.into_iter().map(|operation|match operation {
+                    EditOperation::DeleteRange {start_ticks,end_ticks}=>Ok((start_ticks,end_ticks)),
+                    _=>Err("Unsupported cleanup operation.")
+                }).collect::<Result<Vec<_>,_>>()?;
+                return Ok(EditorBatchStep::RemoveBaseRanges {ranges});
+            }
             if let kelios_ai_contract::ValidatedCall::RemoveWords(args) = &validated {
-                let Some((id, start, end)) = &permission.transcript else {
-                    return Err("transcript removal requires native context permission".into());
+                let transcript=project.transcripts.iter().find(|t|t.id==args.transcript.0).ok_or("transcript unavailable")?;
+                let (start,end)=if permission.project_transcripts {(0,project.duration_ticks)}else {
+                    let Some((id,start,end))=&permission.transcript else {return Err("transcript removal requires native context permission".into());};
+                    if id!=&transcript.id {return Err("transcript permission mismatch".into());}
+                    (*start,*end)
                 };
-                let transcript = project
-                    .transcripts
-                    .iter()
-                    .find(|t| &t.id == id && t.id == args.transcript.0)
-                    .ok_or("transcript permission mismatch")?;
                 if transcript.source_track_id.is_none() {
                     return Err("manual captions are not linked media; use remove_caption".into());
                 }
@@ -52,13 +81,16 @@ fn editor_ai_steps(
                         .segments
                         .iter()
                         .flat_map(|s| &s.words)
-                        .any(|w| w.id == word.0 && w.start_ticks >= *start && w.end_ticks <= *end)
+                        .any(|w| w.id == word.0 && w.start_ticks >= start && w.end_ticks <= end)
                     {
                         return Err("word removal exceeds consent".into());
                     }
                 }
             }
             Ok(match kelios_ai_contract::instruction(validated)? {
+                kelios_ai_contract::Instruction::CaptionMediaAlignment(settings)=>EditorBatchStep::CaptionMediaAlignment {settings},
+                kelios_ai_contract::Instruction::Creator(_)=>return Err("This action requires its native assistant context and permission handler.".into()),
+                kelios_ai_contract::Instruction::DesignedElement(settings)=>EditorBatchStep::DesignedElement {settings},
                 kelios_ai_contract::Instruction::Edit(operation) => {
                     EditorBatchStep::Edit { operation }
                 }
@@ -100,7 +132,7 @@ fn editor_ai_permission(
     revision: &EditorRevision,
 ) -> kelios_ai_contract::ReadPermission {
     let permission = state.23.lock().unwrap();
-    kelios_ai_contract::ReadPermission {
+    kelios_ai_contract::ReadPermission { project_transcripts:false,
         transcript: permission
             .as_ref()
             .filter(|p| &p.revision == revision)
@@ -188,7 +220,14 @@ fn get_editor_ai_capabilities(window: tauri::WebviewWindow) -> OpResult<serde_js
         return OpResult::err("trusted editor window required");
     }
     OpResult::ok(
-        serde_json::json!({"version":kelios_ai_contract::CAPABILITY_VERSION,"tools":kelios_ai_contract::capabilities(),"blocked":kelios_ai_contract::BLOCKED,"transcript_permission_required":true}),
+        serde_json::json!({
+            "version":kelios_ai_contract::CAPABILITY_VERSION,
+            "tools":kelios_ai_contract::capabilities(),
+            "blocked":kelios_ai_contract::BLOCKED,
+            "transcript_permission_required":false,
+            "context_access":"current_project",
+            "permission_mode":"assistant_approval"
+        }),
     )
 }
 
@@ -260,6 +299,7 @@ async fn prepare_editor_ai_tools(
     }
     let worker = app.clone();
     let validation_revision = expected_revision.clone();
+    let validation_request_id=request_id.clone();
     let steps = tauri::async_runtime::spawn_blocking(move || {
         let state: State<AppState> = worker.state();
         let _mutation = state.20.lock().unwrap();
@@ -272,11 +312,16 @@ async fn prepare_editor_ai_tools(
             return Err("no project open".into());
         };
         validation_revision.require_current(&current.edit_revision)?;
-        editor_ai_steps(
-            calls,
-            &current.project,
-            &editor_ai_permission(&state, &current.edit_revision),
-        )
+        let mut permission=editor_ai_permission(&state,&current.edit_revision);
+        if state.25.lock().unwrap().get(&validation_request_id).is_some_and(|request|request.started&&request.revision==current.edit_revision&&!request.cancel.load(Ordering::Acquire)) {
+            permission.project_transcripts=true;
+        }
+        let creator=state.25.lock().unwrap().get(&validation_request_id).map(|request|request.creator.clone());
+        if let Some(creator)=creator {
+            editor_ai_steps_with_context(calls,&current.project,&permission,&creator.lock().unwrap())
+        }else{
+            editor_ai_steps(calls,&current.project,&permission)
+        }
     })
     .await;
     match steps {
@@ -317,14 +362,14 @@ mod editor_ai_tool_tests {
         )];
         let denied = kelios_ai_contract::ReadPermission::default();
         assert!(editor_ai_steps(calls.clone(), &project, &denied).is_err());
-        let permission = kelios_ai_contract::ReadPermission {
+        let permission = kelios_ai_contract::ReadPermission { project_transcripts:false,
             transcript: Some((id.clone(), 0, 1_000_000)),
         };
         // A manual caption must not be mistaken for permission to cut linked recording media.
         assert!(editor_ai_steps(calls.clone(), &project, &permission).is_err());
         project.transcripts[0].source_track_id = Some("track-screen".into());
         assert!(editor_ai_steps(calls.clone(), &project, &permission).is_ok());
-        let narrow = kelios_ai_contract::ReadPermission {
+        let narrow = kelios_ai_contract::ReadPermission { project_transcripts:false,
             transcript: Some((id, 1, 1_000_000)),
         };
         assert!(editor_ai_steps(calls, &project, &narrow).is_err());

@@ -42,6 +42,7 @@ pub fn App() -> Element {
     let workspace_transition = use_signal(|| WorkspaceTransition::Idle);
     let initial_editor_session = use_signal(|| None::<EditorSessionInfo>);
     let project_header=use_signal(||None::<project_name_editor::ProjectNameState>);
+    project_name_editor::use_project_name_bridge();
     let mut status = use_signal(StatusInfo::default);
     let mut done = use_signal(|| None::<RecordingDone>);
     let mut error = use_signal(String::new);

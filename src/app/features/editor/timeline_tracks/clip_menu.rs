@@ -13,12 +13,6 @@ pub(super) struct ClipSpeedMenu {
     pub(super) y: f64,
 }
 
-pub(super) fn clip_speed_menu_position(x: f64, y: f64, width: f64, height: f64) -> (f64, f64) {
-    let left = x.clamp(12.0, (width - 272.0).max(12.0));
-    let top = if y >= 232.0 { y - 220.0 } else { y + 6.0 };
-    (left, top.clamp(12.0, (height - 232.0).max(12.0)))
-}
-
 pub(super) fn render_clip_menu(
     project: &ProjectManifest,
     signals: ClipInteractionSignals,
@@ -32,6 +26,7 @@ pub(super) fn render_clip_menu(
         can_undo,
         can_redo,
         mut clip_speed_menu,
+        mut fit_captions,
         ..
     } = signals;
     let enhance=try_consume_context::<editor_video_adjustments::ClipEnhanceActions>();
@@ -41,15 +36,17 @@ pub(super) fn render_clip_menu(
     if let Some(menu) = visible.as_ref().filter(|menu| session.read().as_ref().is_some_and(|owner|
         owner.output_path == menu.owner_path && owner.native_session_id() == menu.owner_session)) {
         if let Some(current_speed) = project.tracks.iter().flat_map(|track| &track.clips).find(|clip| clip.id == menu.clip_id).map(|clip| clip.speed_milli) {
+            Fragment {key:"{menu.clip_id}:{menu.x}:{menu.y}:{menu.show_speed}",
             if menu.show_speed && !closing && !multiple {
                 button {class:"clip-speed-menu-dismiss",r#type:"button",tabindex:"-1",aria_label:"Close clip speed",
                     onclick:move |event|{event.stop_propagation();clip_speed_menu.set(None);}
                 }
             }
             div {id:"editor-video-clip-menu",class:if multiple {"dropdown-menu element-context-menu clip-speed-menu"}else if menu.audio || menu.show_speed {"clip-speed-menu"}else{"dropdown-menu element-context-menu clip-speed-menu"}, role:if menu.show_speed && !multiple {"group"}else{"menu"}, aria_label: if multiple {"Selection actions"}else if menu.audio {"Audio clip actions"}else if menu.show_speed {"Clip speed"}else{"Video clip actions"}, tabindex: "-1", autofocus: true,
+                onmounted:{let(x,y)=(menu.x,menu.y);move |_|place_context_menu("editor-video-clip-menu",x,y)},
                 "data-bubble-closing":closing.to_string(),
                 inert:closing.then_some(""),
-                style: format!("left: {:.1}px; top: {:.1}px;", menu.x, menu.y),
+                style: format!("left: {:.1}px; top: {:.1}px;visibility:hidden;", menu.x, menu.y),
                 onpointerdown: move |event| event.stop_propagation(),
                 onclick: move |event| event.stop_propagation(),
                 onkeydown: move |event| {
@@ -137,6 +134,11 @@ pub(super) fn render_clip_menu(
                             if let Some(actions)=enhance {actions.open.call(id.clone());}
                         }},SlidersHorizontal {size:15}"Enhance"
                     }
+                    if project.tracks.iter().flat_map(|t|&t.clips).find(|c|c.id==menu.clip_id).is_some_and(|c|project.assets.iter().any(|a|a.id==c.asset_id&&a.kind==AssetKind::Image))&&!project.transcripts.iter().all(|t|t.segments.is_empty()) {
+                        button{class:"dropdown-option",role:"menuitem",disabled:busy()||editor_commands::editor_edits_pending(),
+                            onclick:{let id=menu.clip_id.clone();move |_|{clip_speed_menu.set(None);fit_captions.set(Some(id.clone()));}},
+                            lucide_dioxus::Captions{size:15}"Fit to captions…"}
+                    }
                     if menu.can_speed {
                         button {class:"dropdown-option",role:"menuitem",aria_haspopup:"true",disabled:busy(),
                             onclick:move |_| {if let Some(mut menu)=clip_speed_menu(){menu.show_speed=true;clip_speed_menu.set(Some(menu));}},
@@ -151,6 +153,7 @@ pub(super) fn render_clip_menu(
                         }},Trash {size:15}"Delete"
                     }
                 }
+            }
             }
         }
     }

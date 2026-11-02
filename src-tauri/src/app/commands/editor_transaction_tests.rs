@@ -780,7 +780,7 @@ mod editor_transaction_tests {
             &[EditorBatchStep::Edit {
                 operation: EditOperation::SetClipSpeed {
                     clip_id: "clip-screen".into(),
-                    speed_milli: 2000
+                    speed_milli: 1750
                 }
             }],
             "id",

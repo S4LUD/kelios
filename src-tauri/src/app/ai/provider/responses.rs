@@ -1,5 +1,12 @@
 use super::*;
 
+pub(crate) fn bounded_reply(text:&str)->String {
+    if text.len()<=16384{return text.into();}
+    let suffix="\n\n[Response shortened for display.]";
+    let mut end=16384-suffix.len();while !text.is_char_boundary(end){end-=1;}
+    format!("{}{suffix}",&text[..end])
+}
+
 pub(crate) fn bounded_thinking<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
     let mut output = String::new();
     for part in parts {

@@ -16,13 +16,78 @@ pub(super) struct MaskStabilizer {
     motion: super::motion::MaskMotion,
     motion_sequence: u64,
     edges: super::edges::EdgeRefiner,
+    /// Consecutive updates a settled pixel has been asked to flip class
+    /// without any camera-pixel change nearby (model noise, not motion).
+    pending_flip: Vec<u8>,
+    /// Pixels where a background-to-foreground flip has visual support:
+    /// the camera image changed there, or settled foreground is close enough
+    /// that this is plausibly an edge following real motion.
+    supported: Vec<bool>,
+    scratch: Vec<bool>,
+    near_foreground: Vec<bool>,
+}
+
+/// Mean per-channel change (0..1) that counts as real image change rather
+/// than sensor noise at the 2x2 box-averaged model resolution.
+const PIXEL_CHANGE: f32 = 0.07;
+/// Radius, in model pixels, around changed camera pixels where the mask is
+/// allowed to follow the new class immediately (covers aligned edge slop).
+const CHANGE_REACH: usize = 3;
+/// A head/shoulder edge can move this far between inference updates, even
+/// when hair-on-dark-room contrast leaves the camera pixels almost unchanged.
+const EDGE_REACH: usize = 12;
+
+/// Separable square dilation of `flags` by `radius`, using `scratch`.
+fn dilate(flags: &mut [bool], scratch: &mut Vec<bool>, radius: usize) {
+    scratch.clear();
+    scratch.resize(flags.len(), false);
+    for y in 0..MODEL_HEIGHT {
+        let row = &flags[y * MODEL_WIDTH..(y + 1) * MODEL_WIDTH];
+        let target = &mut scratch[y * MODEL_WIDTH..(y + 1) * MODEL_WIDTH];
+        for x in 0..MODEL_WIDTH {
+            let lo = x.saturating_sub(radius);
+            let hi = (x + radius).min(MODEL_WIDTH - 1);
+            target[x] = row[lo..=hi].iter().any(|&v| v);
+        }
+    }
+    for y in 0..MODEL_HEIGHT {
+        let lo = y.saturating_sub(radius);
+        let hi = (y + radius).min(MODEL_HEIGHT - 1);
+        for x in 0..MODEL_WIDTH {
+            flags[y * MODEL_WIDTH + x] = (lo..=hi).any(|yy| scratch[yy * MODEL_WIDTH + x]);
+        }
+    }
 }
 
 impl MaskStabilizer {
     pub(super) fn clear(&mut self) {
         self.alpha.clear();
         self.previous_rgb.clear();
+        self.pending_flip.clear();
         self.motion.clear();
+    }
+
+    /// Builds `supported`: where the camera image changed, or near settled
+    /// foreground. A background-to-foreground flip anywhere else has no
+    /// visual evidence and must be confirmed by a second update.
+    fn mark_supported(&mut self, rgb: &[f32], count: usize) {
+        self.supported.clear();
+        self.supported.resize(count, false);
+        for (i, flag) in self.supported.iter_mut().enumerate() {
+            let delta = (0..3)
+                .map(|c| (rgb[c * count + i] - self.previous_rgb[c * count + i]).abs())
+                .sum::<f32>()
+                / 3.0;
+            *flag = delta > PIXEL_CHANGE;
+        }
+        dilate(&mut self.supported, &mut self.scratch, CHANGE_REACH);
+        self.near_foreground.clear();
+        self.near_foreground
+            .extend(self.alpha.iter().map(|&value| value >= 0.9));
+        dilate(&mut self.near_foreground, &mut self.scratch, EDGE_REACH);
+        for (flag, &near) in self.supported.iter_mut().zip(&self.near_foreground) {
+            *flag |= near;
+        }
     }
 
     pub(super) fn update(
@@ -81,15 +146,28 @@ impl MaskStabilizer {
             }
         }
         let dt = elapsed.as_secs_f32();
-        let edge_weight = (-dt / 0.04).exp();
+        let edge_weight = (-dt / 0.15).exp();
+        self.mark_supported(rgb, count);
+        self.pending_flip.resize(count, 0);
         for i in 0..count {
             let old = self.alpha[i];
             let new = self.edges.output[i];
-            let confident_background = new <= 0.1;
-            let confident_foreground = new >= 0.9;
+            // A settled background pixel asked to become foreground where the
+            // camera image did not change is a one-update model blip (e.g. a
+            // dark chair merging with a dark shirt). Require a second
+            // consecutive update to agree. Clearing foreground stays immediate
+            // so a vacated area never ghosts.
+            let flip = old <= 0.1 && new >= 0.6;
+            if flip && !self.supported[i] && self.pending_flip[i] == 0 {
+                self.pending_flip[i] = 1;
+                continue;
+            }
+            self.pending_flip[i] = 0;
+            let confident_background = new <= 0.02;
+            let confident_foreground = new >= 0.98;
             if confident_background
                 || confident_foreground
-                || ((old <= 0.1 || old >= 0.9) && (new - old).abs() >= 0.25)
+                || (old >= 0.9 && old - new >= 0.25)
             {
                 // Classification, not time or RGB contrast, owns the cutout.
                 // No 80 ms hold, foreground fade-out or person fade-in.
@@ -97,7 +175,8 @@ impl MaskStabilizer {
                 continue;
             }
             // History has already been aligned to the current pose. Smooth
-            // uncertainty without treating sensor/exposure noise as motion.
+            // uncertainty across the full face/hair transition band without
+            // treating sensor/exposure noise as motion.
             self.alpha[i] = old * edge_weight + new * (1.0 - edge_weight);
         }
         self.previous_rgb.copy_from_slice(rgb);
@@ -168,6 +247,32 @@ pub(super) fn preprocess_into(frame: &CamFrame, input: &mut [f32]) -> bool {
         || input.len() != 3 * MODEL_WIDTH * MODEL_HEIGHT
     {
         return false;
+    }
+    if sw >= MODEL_WIDTH * 2 && sh >= MODEL_HEIGHT * 2 {
+        // 2x2 area box-sampling suppresses spatial aliasing and sensor noise
+        // along hair and face contours before segmentation inference.
+        for y in 0..MODEL_HEIGHT {
+            let y0 = (y * sh / MODEL_HEIGHT).min(sh - 1);
+            let y1 = ((y * 2 + 1) * sh / (MODEL_HEIGHT * 2)).min(sh - 1);
+            for x in 0..MODEL_WIDTH {
+                let x0 = (x * sw / MODEL_WIDTH).min(sw - 1);
+                let x1 = ((x * 2 + 1) * sw / (MODEL_WIDTH * 2)).min(sw - 1);
+                let p00 = (y0 * sw + x0) * 4;
+                let p01 = (y0 * sw + x1) * 4;
+                let p10 = (y1 * sw + x0) * 4;
+                let p11 = (y1 * sw + x1) * 4;
+                let target = y * MODEL_WIDTH + x;
+                for (plane, channel) in [(0, 2), (1, 1), (2, 0)] {
+                    let sum = u16::from(frame.data[p00 + channel])
+                        + u16::from(frame.data[p01 + channel])
+                        + u16::from(frame.data[p10 + channel])
+                        + u16::from(frame.data[p11 + channel]);
+                    input[plane * MODEL_WIDTH * MODEL_HEIGHT + target] =
+                        f32::from(sum) * (1.0 / (4.0 * 255.0));
+                }
+            }
+        }
+        return true;
     }
     for y in 0..MODEL_HEIGHT {
         let sy = (y * sh / MODEL_HEIGHT).min(sh - 1);

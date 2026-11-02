@@ -22,9 +22,11 @@ struct SocialPreview {
 }
 fn show_batch_action(selected_count:usize,has_queue:bool)->bool {selected_count>0 || has_queue}
 #[component]
-pub(super) fn BatchExport(paths: Vec<String>, disabled: bool) -> Element {
+pub(super) fn BatchExport(paths: Vec<String>, disabled: bool, #[props(default)] launch:Option<Signal<bool>>,#[props(default)] hide_trigger:bool) -> Element {
     let mut open = use_signal(|| false);
     let mut quality = use_signal(|| "high".to_owned());
+    let drafts=try_consume_context::<ai_workflows::WorkflowDrafts>();
+    use_effect(move ||{if let Some(mut launch)=launch {if launch(){launch.set(false);if let Some(mut drafts)=drafts {if let Some(value)=(drafts.batch_quality)(){drafts.batch_quality.set(None);quality.set(value);}}open.set(true);}}});
     let mut source = use_signal(|| true);
     let mut wide = use_signal(|| false);
     let mut square = use_signal(|| false);
@@ -81,7 +83,7 @@ pub(super) fn BatchExport(paths: Vec<String>, disabled: bool) -> Element {
     let needs_crop = wide() || square() || portrait();
     let count = paths.len();
     rsx! {
-        if show_batch_action(count,status().is_some()) {
+        if !hide_trigger && show_batch_action(count,status().is_some()) {
             button {class:"project-batch-export",r#type:"button",title:if running || count==0{"View export queue"}else{"Batch export selected projects"},disabled,
                 onclick:move |_|{error.set(String::new());open.set(true);},
                 ArrowUpRight {size:16,stroke_width:2}

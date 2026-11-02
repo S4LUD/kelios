@@ -191,6 +191,9 @@ pub(super) async fn apply_editor_proposal(
         *state.10.lock().unwrap() = Some(session.clone());
         if let Some(scope) = prepared.ai_scope.lock().unwrap().as_mut() {
             scope.applied_revision = Some(session.edit_revision.clone());
+            if let Some(quality)=&scope.style_export_quality {
+                *BRAND_EXPORT_PREFERENCE.lock().unwrap()=Some((session.edit_revision.session_id.clone(),quality.clone()));
+            }
         }
         Ok::<_, String>(EditorProposalApplied {
             receipt,

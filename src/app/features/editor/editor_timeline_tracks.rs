@@ -7,17 +7,20 @@ mod clip_drag;
 mod clip_menu;
 #[path = "timeline_tracks/clip_view.rs"]
 mod clip_view;
+#[path = "timeline_tracks/fit_captions.rs"]
+mod fit_captions;
 #[path = "timeline_tracks/transition_interval.rs"]
 mod transition_interval;
 #[path = "timeline_tracks/waveform.rs"]
 mod waveform;
 
 use clip_drag::move_clip_pointer;
-use clip_menu::{ClipSpeedMenu, clip_speed_menu_position, render_clip_menu};
+use clip_menu::{ClipSpeedMenu, render_clip_menu};
 use clip_view::render_timeline_clip;
 
 #[derive(Clone, Copy)]
 struct ClipInteractionSignals {
+    fit_captions:Signal<Option<String>>,
     magnetic_snapping: Signal<bool>,
     on_select: EventHandler<String>,
     busy: Signal<bool>,
@@ -67,6 +70,7 @@ pub(super) fn TimelineTracks(
     let time_map=TimelineTimeMap::new(&project);
     let transition_actions = try_consume_context::<editor_transitions::TransitionActions>();
     let clip_speed_menu = use_signal(|| None::<ClipSpeedMenu>);
+    let mut fit_captions=use_signal(||None::<String>);
     let mut transition_samples = use_signal(|| None::<document::Eval>);
     use_effect(move || {
         if transition_samples.peek().is_none() {
@@ -91,6 +95,7 @@ pub(super) fn TimelineTracks(
             if clip_speed_menu.peek().as_ref() != Some(&menu) {
                 return;
             }
+            place_context_menu("editor-video-clip-menu",menu.x,menu.y);
             let selector = if menu.show_speed {
                 "#editor-video-clip-menu input"
             } else {
@@ -107,6 +112,7 @@ pub(super) fn TimelineTracks(
     });
     let drag_project = std::rc::Rc::new(project.clone());
     let signals = ClipInteractionSignals {
+        fit_captions,
         magnetic_snapping,
         on_select,
         busy,
@@ -191,7 +197,12 @@ pub(super) fn TimelineTracks(
                     } else { "timeline-lane" },
                     "data-layer-track": matches!(track.kind,TrackKind::Stickers|TrackKind::Audio).then(|| track.id.clone()),
                     "data-layer-kind": if track.kind==TrackKind::Audio {Some("audio")}else if track.kind==TrackKind::Stickers {Some("element")}else{None},
-                    onclick: move |_| on_select.call(String::new()),
+                    onclick: move |event| {
+                        event.stop_propagation();
+                        if !timeline_selection::consume_click() {
+                            on_select.call(String::new());
+                        }
+                    },
                     span {
                         class: "timeline-playhead-segment",
                         aria_hidden: "true"
@@ -260,6 +271,7 @@ pub(super) fn TimelineTracks(
             {story_guide_timeline::render_guides(&project,track,&time_map,drag_snapshot.as_ref(),&drag_positions,playing,playhead_seconds,trim_edge)}
         }
         {render_clip_menu(&project,signals,visible_menu,menu_closing)}
+        if let Some(clip)=fit_captions(){fit_captions::FitCaptionDialog{key:"{clip}",clip,session,busy,error,can_undo,can_redo,on_close:move |_|fit_captions.set(None)}}
     }
 }
 
@@ -267,8 +279,9 @@ pub(super) fn TimelineTracks(
 mod clip_speed_menu_tests {
     use super::*;
     #[test]
-    fn context_menu_stays_in_viewport_and_prefers_above_the_click() {
-        assert_eq!(clip_speed_menu_position(1800.0, 900.0, 1920.0, 1080.0), (1648.0, 680.0));
-        assert_eq!(clip_speed_menu_position(20.0, 30.0, 500.0, 640.0), (20.0, 36.0));
+    fn context_menu_uses_actual_size_and_only_flips_when_needed() {
+        assert_eq!(context_menu_position(350.0,270.0,1531.0,436.0,190.0,112.0),(350.0,276.0));
+        assert_eq!(context_menu_position(1800.0,900.0,1920.0,1080.0,190.0,112.0),(1718.0,906.0));
+        assert_eq!(context_menu_position(1800.0,900.0,1920.0,1080.0,260.0,220.0),(1648.0,674.0));
     }
 }

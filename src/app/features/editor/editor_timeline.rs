@@ -44,6 +44,7 @@ mod density_tests {
 #[component]
 pub(super) fn TimelineView(
     mut timeline_expanded: Signal<bool>,
+    dragging_clip: Signal<Option<TimelineClipDrag>>,
     project: ProjectManifest,
     asset_paths: Vec<EditorAssetPath>,
     selected_clip: String,
@@ -63,7 +64,6 @@ pub(super) fn TimelineView(
     let pause_edit=use_signal(||None::<String>);
     use_context_provider(||pauses::PauseActions {edit:pause_edit});
     let scrub=use_timeline_scrub(session,playing,playhead_seconds,scrubbing);
-    let dragging_clip = use_signal(|| None::<TimelineClipDrag>);
     use_context_provider(||timeline_selection::RipplePreview(dragging_clip));
     let mut selection = use_context::<timeline_selection::TimelineSelection>();
     let magnetic_snapping = selection.snapping;
@@ -229,29 +229,24 @@ pub(super) fn TimelineView(
     let split_clip_id = split_target.map(|clip| clip.id.clone()).unwrap_or_default();
     let selection_count = selection.ids.read().len();
     let can_split = can_split && selection_count <= 1;
+    // Mirrors `SetTrackSpeed`, which retimes the Video and Image clips of a
+    // Screen track. Created projects often hold only stills on the main track,
+    // so counting just Video assets left the speed control permanently disabled.
+    let is_speed_visual = |clip: &kelios_project::TimelineClip| {
+        project.assets.iter().any(|asset| {
+            asset.id == clip.asset_id && matches!(asset.kind, AssetKind::Video | AssetKind::Image)
+        })
+    };
     let video_track = project
         .tracks
         .iter()
-        .find(|track| track.kind == TrackKind::Screen)
-        .filter(|track| {
-            track.clips.iter().any(|clip| {
-                project
-                    .assets
-                    .iter()
-                    .any(|asset| asset.id == clip.asset_id && asset.kind == AssetKind::Video)
-            })
-        });
+        .find(|track| track.kind == TrackKind::Screen && track.clips.iter().any(is_speed_visual));
     let video_track_id = video_track.map(|track| track.id.clone());
     let track_speed = video_track.and_then(|track| {
         let mut speeds = track
             .clips
             .iter()
-            .filter(|clip| {
-                project
-                    .assets
-                    .iter()
-                    .any(|asset| asset.id == clip.asset_id && asset.kind == AssetKind::Video)
-            })
+            .filter(|clip| is_speed_visual(clip))
             .map(|clip| clip.speed_milli);
         let first = speeds.next()?;
         (speeds.all(|speed| speed == first) && project.whole_track_speed_is_uniform(first)).then_some(first)
@@ -410,7 +405,11 @@ pub(super) fn TimelineView(
                 sync_editor_timeline_scroll_metrics(timeline_scroll_left,timeline_viewport_width,timeline_scroll_width);
                 position_editor_camera_overlay();
             },
-            onclick: move |_| on_select.call(String::new()),
+            onclick: move |_| {
+                if !timeline_selection::consume_click() {
+                    on_select.call(String::new());
+                }
+            },
             onkeydown:move |event| {
                 if event.key()==Key::Escape {
                     event.stop_propagation();timeline_selection::cancel();
@@ -420,14 +419,36 @@ pub(super) fn TimelineView(
             {render_timeline_toolbar(&project,toolbar_signals,toolbar_model)}
             div {
                 id: "editor-timeline-scroll",
-                class: "timeline-scroll",
+                class: if timeline_selection::marquee_active() {
+                    "timeline-scroll marquee-selecting"
+                } else {
+                    "timeline-scroll"
+                },
                 inert:timeline_minimized().then_some(""),
                 aria_hidden:timeline_minimized(),
-                onscroll: move |_| sync_editor_timeline_scroll_metrics(
-                    timeline_scroll_left,
-                    timeline_viewport_width,
-                    timeline_scroll_width,
-                ),
+                onscroll: move |_| {
+                    sync_editor_timeline_scroll_metrics(
+                        timeline_scroll_left,
+                        timeline_viewport_width,
+                        timeline_scroll_width,
+                    );
+                    timeline_selection::refresh_marquee_on_scroll();
+                },
+                onpointerdown: move |event| {
+                    timeline_selection::begin_marquee(&event);
+                },
+                onpointermove: move |event| {
+                    timeline_selection::move_marquee(&event);
+                },
+                onpointerup: move |event| {
+                    timeline_selection::finish_marquee(&event, true);
+                },
+                onpointercancel: move |event| {
+                    timeline_selection::finish_marquee(&event, false);
+                },
+                onlostpointercapture: move |event| {
+                    timeline_selection::finish_marquee(&event, false);
+                },
                 div {
                     class: "timeline-grid",
                     style: "width: {timeline_width_percent:.0}%;",
@@ -463,6 +484,13 @@ pub(super) fn TimelineView(
                         trim_edge:trim_readout.map(|(_,edge,_)|edge),
                         project: project.clone(), selected_clip: selected_clip.clone(), on_select,
                         session, busy, error, can_undo, can_redo, playing, playhead_seconds,
+                    }
+                }
+                if let Some((left, top, width, height)) = timeline_selection::marquee_rect() {
+                    div {
+                        class: "timeline-marquee-selection",
+                        style: format!("left: {left:.1}px; top: {top:.1}px; width: {width:.1}px; height: {height:.1}px;"),
+                        aria_hidden: "true",
                     }
                 }
             }

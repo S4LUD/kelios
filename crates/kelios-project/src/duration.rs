@@ -8,6 +8,7 @@ impl EditOperation {
         matches!(
             self,
             Self::TrimStart { .. }
+                | Self::FitMediaToCaptions { .. }
                 | Self::SetTransition { .. }
                 | Self::SetTransitions { .. }
                 | Self::TransformSelection { .. }

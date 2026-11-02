@@ -15,6 +15,7 @@ mod export_branding;
 mod camera_picture;
 pub use camera_picture::{CameraFilter, CameraPicture};
 pub use export_branding::{EXPORT_WATERMARK_SVG, export_watermark_layout};
+pub mod filter_presets;
 mod video_effect_scopes;
 mod caption_word_alignment;
 mod links;

@@ -7,7 +7,7 @@ fn claude_user_content(content: &Value) -> Result<Value, AiError> {
         return Ok(json!([{"type":"text","text":text}]));
     }
     let parts = content.as_array().ok_or(AiError::Malformed)?;
-    if parts.len() > 9 {
+    if parts.len() > 17 {
         return Err(AiError::TooLarge);
     }
     let mut blocks = Vec::new();
@@ -17,12 +17,11 @@ fn claude_user_content(content: &Value) -> Result<Value, AiError> {
                 json!({"type":"text","text":part["text"].as_str().ok_or(AiError::Malformed)?}),
             ),
             Some("image_url") => {
-                let data = part["image_url"]["url"]
-                    .as_str()
-                    .and_then(|url| url.strip_prefix("data:image/jpeg;base64,"))
-                    .filter(|data| !data.is_empty() && data.len() <= 1_400_000)
-                    .ok_or(AiError::Malformed)?;
-                blocks.push(json!({"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":data}}));
+                let url=part["image_url"]["url"].as_str().ok_or(AiError::Malformed)?;
+                let (mime,data)=if let Some(data)=url.strip_prefix("data:image/jpeg;base64,"){("image/jpeg",data)}
+                    else if let Some(data)=url.strip_prefix("data:image/png;base64,"){("image/png",data)}else{return Err(AiError::Malformed);};
+                if data.is_empty()||data.len()>1_400_000 {return Err(AiError::Malformed);}
+                blocks.push(json!({"type":"image","source":{"type":"base64","media_type":mime,"data":data}}));
             }
             _ => return Err(AiError::Malformed),
         }
@@ -43,7 +42,13 @@ pub fn request(protocol: Protocol, body: &Value) -> Result<Value, AiError> {
     }
     let object = body.as_object_mut().ok_or(AiError::Malformed)?;
     object.remove("provider");
-    object.remove("reasoning");
+    let effort = object.remove("reasoning").and_then(|reasoning|
+        reasoning["effort"].as_str().filter(|effort| matches!(*effort, "none" | "low" | "medium" | "high")).map(str::to_owned));
+    if protocol != Protocol::Anthropic {
+        if let Some(effort) = &effort {
+            object.insert("reasoning_effort".into(), json!(effort));
+        }
+    }
     if protocol == Protocol::OpenAi {
         if let Some(tokens) = object.remove("max_tokens") {
             object.insert("max_completion_tokens".into(), tokens);
@@ -118,6 +123,14 @@ pub fn request(protocol: Protocol, body: &Value) -> Result<Value, AiError> {
         }
     }
     let mut result = json!({"model":body["model"],"messages":messages,"max_tokens":body["max_tokens"],"stream":body["stream"].as_bool().unwrap_or(false)});
+    if let Some(effort) = effort {
+        if effort=="none" {
+            result["thinking"]=json!({"type":"disabled"});
+        }else {
+            result["thinking"]=json!({"type":"adaptive"});
+            result["output_config"] = json!({"effort":effort});
+        }
+    }
     if !system.is_empty() {
         result["system"] = json!(
             system
@@ -222,6 +235,16 @@ mod tests {
         assert_eq!(strict["provider"]["zdr"], true);
     }
     #[test]
+    fn eight_labelled_images_preserve_order_and_png_or_jpeg_format() {
+        let mut parts=Vec::new();
+        for index in 0..8 {parts.push(json!({"type":"text","text":format!("frame {index}")}));parts.push(json!({"type":"image_url","image_url":{"url":if index%2==0 {"data:image/png;base64,iVBORw0KGgo="}else{"data:image/jpeg;base64,/9j/2Q=="}}}));}
+        let body=json!({"messages":[{"role":"user","content":parts}],"max_tokens":4096});
+        let adapted=request(Protocol::Anthropic,&body).unwrap();
+        let content=adapted["messages"][0]["content"].as_array().unwrap();assert_eq!(content.len(),16);
+        for index in 0..8 {assert_eq!(content[index*2]["text"],format!("frame {index}"));assert_eq!(content[index*2+1]["source"]["media_type"],if index%2==0 {"image/png"}else{"image/jpeg"});}
+        let mut remote=body;remote["messages"][0]["content"][1]["image_url"]["url"]=json!("https://example.invalid/image.png");assert!(request(Protocol::Anthropic,&remote).is_err());
+    }
+    #[test]
     fn direct_openai_omits_router_fields_and_uses_completion_budget() {
         let body = request(
             Protocol::OpenAi,
@@ -255,6 +278,19 @@ mod tests {
         assert!(adapted.get("reasoning").is_none());
         assert_eq!(adapted["messages"][0]["reasoning_content"], "opaque");
         assert_eq!(adapted["max_tokens"], 4096);
+    }
+    #[test]
+    fn reasoning_medium_effort_uses_native_provider_fields() {
+        let body=json!({"model":"test","messages":[{"role":"user","content":"Inspect clips"}],"max_tokens":4096,"reasoning":{"effort":"medium"}});
+        let openai=request(Protocol::OpenAi,&body).unwrap();
+        assert_eq!(openai["reasoning_effort"],"medium");
+        assert_eq!(openai["max_completion_tokens"],4096);
+        assert!(openai.get("reasoning").is_none());
+        let claude=request(Protocol::Anthropic,&body).unwrap();
+        assert_eq!(claude["output_config"]["effort"],"medium");
+        assert!(claude.get("reasoning_effort").is_none());
+        let router=request(Protocol::OpenRouter,&body).unwrap();
+        assert_eq!(router["reasoning"]["effort"],"medium");
     }
     #[test]
     fn adapter_never_accepts_a_different_model_or_server_tool() {

@@ -53,7 +53,7 @@ async fn open_project_picker_window(app: tauri::AppHandle) -> OpResult<()> {
         Err(error) => return OpResult::err(format!("could not create project library: {error}")),
     };
     remove_native_window_border(&picker);
-    set_window_capture_excluded(&picker, true);
+    set_window_capture_excluded(&picker, false);
     center_project_picker(&main, &picker);
     OpResult::ok(())
 }
@@ -141,7 +141,7 @@ fn show_project_picker_window(
         center_project_picker(&main, &picker);
         let _ = main.set_enabled(false);
     }
-    set_window_capture_excluded(&picker, true);
+    set_window_capture_excluded(&picker, false);
     if let Err(error) = picker.show().and_then(|()| picker.set_focus()) {
         close_project_picker_window(&app);
         return OpResult::err(format!("could not show project library: {error}"));

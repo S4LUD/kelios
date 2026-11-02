@@ -55,9 +55,9 @@ pub(super) fn editor_analysis_mapping(
         .iter()
         .find(|a| a.id == clip.asset_id)
         .ok_or("analysis asset unavailable")?;
-    if source_end > asset.duration_ticks
+    if (asset.kind != AssetKind::Image && source_end > asset.duration_ticks)
         || !match range.modality.as_str() {
-            "frames" => asset.kind == AssetKind::Video,
+            "frames" => matches!(asset.kind, AssetKind::Video | AssetKind::Image),
             "audio" | "transcribe" | "transcript" => {
                 matches!(asset.kind, AssetKind::Audio | AssetKind::Video)
             }

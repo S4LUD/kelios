@@ -1,5 +1,5 @@
 use super::*;
-use super::editor_timeline_support::TimelineTimeMap;
+use super::editor_timeline_support::{TimelineTimeMap,timeline_cut_classes};
 #[path = "captions/drag_commit.rs"]
 mod drag_commit;
 fn caption_selection_id(segment: &str) -> String {
@@ -97,7 +97,7 @@ pub(super) fn CaptionTimeline(
         for transcript in project.transcripts.iter().filter(|t| !t.segments.is_empty()) {
             div {class:"timeline-track-row",key:"caption-track-{transcript.id}",
                 div {class:"timeline-track-label",title:"Captions",aria_label:"Captions",Captions {size:18,stroke_width:2}}
-                div {class:"timeline-lane",id:"caption-lane-{transcript.id}",onclick:move |_|on_select.call(String::new()),
+                div {class:"timeline-lane",id:"caption-lane-{transcript.id}",onclick:move |event|{event.stop_propagation();if !timeline_selection::consume_click(){on_select.call(String::new());}},
                     span {class:"timeline-playhead-segment",aria_hidden:"true"}
                     if let Some(edge)=trim_edge {
                         span {class:"timeline-trim-guide",style:format!("left:{:.8}%;",time_map.percent(edge).clamp(0.0,100.0)),aria_hidden:"true"}
@@ -108,12 +108,15 @@ pub(super) fn CaptionTimeline(
                     if let Some(snap)=dragging().filter(|d|transcript.segments.iter().any(|s|s.id==d.id)).and_then(|d|d.snap) {
                         span {class:"timeline-snap-guide",style:format!("left:{:.8}%;",time_map.percent(snap)),aria_hidden:"true"}
                     }
-                    for segment in &transcript.segments {
+                    for (caption_index,segment) in transcript.segments.iter().enumerate() {
                         {
                             let id=caption_selection_id(&segment.id);
                             let segment_id=segment.id.clone();
                             let start=segment.start_ticks;
                             let end=segment.end_ticks;
+                            let cut_classes=timeline_cut_classes(
+                                transcript.segments.iter().any(|other|other.id!=segment.id&&other.end_ticks==start),
+                                transcript.segments.iter().any(|other|other.id!=segment.id&&other.start_ticks==end));
                             let lane_id=format!("caption-lane-{}",transcript.id);
                             let lower=transcript.segments.iter().filter(|s|s.end_ticks<=start && s.id!=segment.id).map(|s|s.end_ticks).max().unwrap_or(0);
                             let upper=transcript.segments.iter().filter(|s|s.start_ticks>=end && s.id!=segment.id).map(|s|s.start_ticks).min().unwrap_or(project.duration_ticks);
@@ -171,10 +174,11 @@ pub(super) fn CaptionTimeline(
                             rsx! {
                                 button {
                                     id:"{id}",key:"{segment.id}",
-                                    class:if dragging.read().as_ref().is_some_and(|d|d.id==segment.id && d.active && !d.valid) {"timeline-clip timeline-caption-clip invalid"}else if selected {"timeline-clip timeline-caption-clip selected"}else if !project.captions_enabled {"timeline-clip timeline-caption-clip muted"}else{"timeline-clip timeline-caption-clip"},
+                                    "data-timeline-ordinal":caption_index+1,
+                                    class:format!("{}{cut_classes}",if dragging.read().as_ref().is_some_and(|d|d.id==segment.id && d.active && !d.valid) {"timeline-clip timeline-caption-clip invalid"}else if selected {"timeline-clip timeline-caption-clip selected"}else if !project.captions_enabled {"timeline-clip timeline-caption-clip muted"}else{"timeline-clip timeline-caption-clip"}),
                                     style:{let (start,len)=time_map.span(preview.0,preview.1-preview.0);format!("left:{:.8}%;width:{:.8}%;",start as f64*100.0/time_map.display_duration() as f64,len as f64*100.0/time_map.display_duration() as f64)},
                                     min_width: if time_map.span(preview.0,preview.1-preview.0).1==0 {"2px"}else{"0"},
-                                    title:format!("{} · {:.2}–{:.2}s · Double-click to edit",segment.text(),start as f64/ticks,end as f64/ticks),
+                                    title:format!("Caption {} · {} · {:.2}–{:.2}s · Double-click to edit",caption_index+1,segment.text(),start as f64/ticks,end as f64/ticks),
                                     aria_label:format!("Caption: {} · Duration {}",segment.text(),duration_label),aria_pressed:selected,disabled:busy(),
                                     onclick:move |event| {
                                         if event.modifiers().ctrl() {timeline_selection::consume_click();event.stop_propagation();return;}

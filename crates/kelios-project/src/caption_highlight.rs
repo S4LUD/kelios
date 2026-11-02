@@ -50,6 +50,16 @@ impl ProjectManifest {
     /// Measured source intervals mapped through the current clip clock. Caption
     /// display bounds clip highlights, but never stretch the measured audio.
     pub fn caption_word_intervals(&self,segment:&TranscriptSegment)->Vec<(usize,usize,u64,u64)> {
+        self.caption_speech_word_intervals(segment).into_iter().filter_map(|(a,b,start,end)|{
+            let start=start.max(segment.start_ticks);let end=end.min(segment.end_ticks);
+            (start<end).then_some((a,b,start,end))
+        }).collect()
+    }
+
+    /// Measured speech in the current audio clock, before caption display
+    /// clipping. Editing tools must not mistake estimated display bounds for
+    /// measured word onsets or lose words outside that display window.
+    pub fn caption_speech_word_intervals(&self,segment:&TranscriptSegment)->Vec<(usize,usize,u64,u64)> {
         if self.caption_sync_state(segment)!=CaptionSyncState::Aligned {return Vec::new();}
         let sync=&self.caption_word_sync[&segment.id];
         let Some((track,clip))=self.tracks.iter().find_map(|track|track.clips.iter().find(|clip|clip.id==sync.audio_clip_id).map(|clip|(track,clip))) else{return Vec::new();};
@@ -59,8 +69,8 @@ impl ProjectManifest {
             let a=word.source_start_ticks.max(clip.source_start_ticks);
             let b=word.source_end_ticks.min(source_end);
             if a>=b{return None;}
-            let a=clip.timeline_start_ticks.saturating_add(clip.timeline_offset_at(a-clip.source_start_ticks)).max(segment.start_ticks);
-            let b=clip.timeline_start_ticks.saturating_add(clip.timeline_offset_at(b-clip.source_start_ticks)).min(segment.end_ticks);
+            let a=clip.timeline_start_ticks.saturating_add(clip.timeline_offset_at(a-clip.source_start_ticks));
+            let b=clip.timeline_start_ticks.saturating_add(clip.timeline_offset_at(b-clip.source_start_ticks));
             (a<b).then_some((word.text_start,word.text_end,a,b))
         }).collect()
     }
@@ -84,15 +94,15 @@ impl ProjectManifest {
         let mut next=std::collections::BTreeMap::new();let mut count=0;
         for (segment,words) in transcript.segments.iter().zip(matched) {
             let text=segment.text();
-            let first=words[0].1.start_ticks;let last=words.last().unwrap().1.end_ticks;
+            let first=words[0].1;let last=words.last().unwrap().2;
             let clip=track.clips.iter().find(|clip|clip.timeline_start_ticks<=first && clip.timeline_start_ticks.saturating_add(clip.duration_ticks)>=last)
                 .ok_or("A caption crosses audio clips. Split that caption at the audio boundary before syncing." )?;
             let asset=self.assets.iter().find(|asset|asset.id==clip.asset_id).ok_or("Audio source is missing.")?;
             let mut mapped=Vec::new();
-            for (token,word) in words {
+            for (token,start_ticks,end_ticks) in words {
                 mapped.push(SyncedCaptionWord{text_start:token.start,text_end:token.end,
-                    source_start_ticks:clip.source_start_ticks.saturating_add(clip.source_offset_at(word.start_ticks-clip.timeline_start_ticks)),
-                    source_end_ticks:clip.source_start_ticks.saturating_add(clip.source_offset_at(word.end_ticks-clip.timeline_start_ticks))});
+                    source_start_ticks:clip.source_start_ticks.saturating_add(clip.source_offset_at(start_ticks-clip.timeline_start_ticks)),
+                    source_end_ticks:clip.source_start_ticks.saturating_add(clip.source_offset_at(end_ticks-clip.timeline_start_ticks))});
             }
             let sync=CaptionSync{outdated:false,text,audio_clip_id:clip.id.clone(),asset_id:asset.id.clone(),asset_path:asset.relative_path.clone(),words:mapped};
             if !sync.valid(){return Err("Could not resolve word boundaries. Existing timing was kept.".into());}

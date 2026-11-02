@@ -13,6 +13,13 @@ pub enum SelectionTransform {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EditOperation {
+    FitMediaToCaptions {
+        clip_id:String,
+        transcript_id:String,
+        first_segment_id:String,
+        #[serde(default)] last_segment_id:Option<String>,
+        adjust_neighbors:bool,
+    },
     SetTimelinePause { pause: TimelinePause },
     RemoveTimelinePause { id: String },
     LinkClips { ids: Vec<String> },

@@ -104,6 +104,11 @@ pub(super) fn run_batch_queue(
             "failed"
         }
         .into();
+        if let Err(ref err) = result {
+            if !cancel.load(Ordering::Acquire) && !job_cancel.load(Ordering::Acquire) {
+                crate::record_release_error(err);
+            }
+        }
         list[index].error = result.as_ref().err().cloned();
         *outcome.lock().unwrap() = Some(result);
     }

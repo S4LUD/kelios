@@ -74,7 +74,9 @@ button.clip-speed-menu-dismiss:hover { background:transparent; transform:none; f
 .timeline-zoom-control button.timeline-tool-button { border-radius: 0; }
 button.timeline-zoom-value { width: 50px; min-width: 50px; height: 36px; min-height: 36px; padding: 0 5px; color: var(--text); background: transparent; border: 0; border-radius: 0; box-shadow: none; font-family: var(--mono); font-size: var(--type-metadata); font-variant-numeric: tabular-nums; }
 button.timeline-zoom-value:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); filter: none; transform: none; }
-.timeline-scroll { flex: 1 1 0; min-height: 0; overflow-x: auto; overflow-y: auto; overscroll-behavior: contain; opacity:1; visibility:visible; transition:opacity var(--editor-panel-duration) var(--editor-panel-ease), visibility 0s linear 0s; }
+.timeline-scroll { position: relative; flex: 1 1 0; min-height: 0; overflow-x: auto; overflow-y: auto; overscroll-behavior: contain; opacity:1; visibility:visible; transition:opacity var(--editor-panel-duration) var(--editor-panel-ease), visibility 0s linear 0s; }
+.timeline-scroll.marquee-selecting { cursor: crosshair; user-select: none; -webkit-user-select: none; }
+.timeline-marquee-selection { position: absolute; z-index: 58; box-sizing: border-box; border: 1px solid rgba(168, 229, 244, 0.9); border-radius: 6px; background: rgba(82, 121, 232, 0.22); box-shadow: 0 0 0 1px rgba(10, 14, 24, 0.32), inset 0 0 0 1px rgba(255, 255, 255, 0.14); pointer-events: none; }
 
 .timeline-grid {
     --timeline-ruler-surface: #252630;
@@ -225,6 +227,8 @@ button.timeline-add-button:hover .timeline-add-icon { background: rgba(255, 255,
 .timeline-clip.muted.dragging { opacity: 0.62; }
 .timeline-clip.selected:is(.muted,.dragging) { opacity:1; }
 .timeline-clip.selected.muted > :is(.timeline-clip-frames,.timeline-waveform,.timeline-clip-name,.timeline-element-label,.timeline-caption-label) { opacity:.48; }
+/* All clip lanes share the main-media gutter: 2px on each touching edge.
+   Only paint/hit regions are clipped; timeline positions and widths stay exact. */
 .timeline-clip.cut-before { --clip-selection-start:2px; clip-path: inset(0 0 0 2px round 7px); }
 .timeline-clip.cut-after { --clip-selection-end:2px; clip-path: inset(0 2px 0 0 round 7px); }
 .timeline-clip.cut-before.cut-after { clip-path: inset(0 2px round 7px); }

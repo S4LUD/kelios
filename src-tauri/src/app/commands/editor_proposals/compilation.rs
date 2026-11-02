@@ -74,6 +74,62 @@ pub(super) fn compile_editor_steps(
             return Err("edit preparation canceled".into());
         }
         match step {
+            EditorBatchStep::CaptionMediaAlignment {settings} => {
+                candidate=kelios_ai_contract::align_media_to_caption(&candidate,settings)?;
+            }
+            EditorBatchStep::CaptionWordSync {track,words} => {
+                candidate.sync_caption_words(track,words)?;
+            }
+            EditorBatchStep::StylePreset {preset} => {
+                candidate=preset.preview(&candidate)?;
+            }
+            EditorBatchStep::DesignedElement {settings:a} => {
+                editor_alias(&a.alias.0)?;
+                if aliases.contains_key(&a.alias.0){return Err("duplicate symbolic reference".into());}
+                let mut target=a.clip.as_ref().map(|id|id.0.clone());
+                if let Some(id)=&mut target {editor_resolve_ref(id,&aliases)?;}
+                let old=target.as_ref().map(|id|candidate.tracks.iter().filter(|t|t.kind==TrackKind::Stickers).flat_map(|t|&t.clips).find(|c|&c.id==id).cloned().ok_or("editable text/shape clip unavailable")).transpose()?;
+                let mut design=old.as_ref().and_then(|c|candidate.element_designs.get(&c.asset_id)).cloned()
+                    .unwrap_or(kelios_project::ElementDesign {kind:a.kind.clone().unwrap_or_else(||"text".into()),text:None,font_family:"Arial".into(),text_size_percent:100,text_style:Default::default(),bounds:None});
+                if old.is_none()&&a.kind.is_none(){return Err("new element design requires kind".into());}
+                if old.is_some()&&!candidate.element_designs.contains_key(&old.as_ref().unwrap().asset_id)&&a.text.is_none(){return Err("legacy element has no editable design; supply its text explicitly".into());}
+                if let Some(v)=&a.kind {design.kind=v.clone();}
+                if let Some(v)=&a.text {design.text=Some(v.clone());}
+                if let Some(v)=&a.font_family {design.font_family=v.clone();}
+                if let Some(v)=a.text_size_percent {design.text_size_percent=v;}
+                let style=&mut design.text_style;
+                if let Some(v)=a.font_size {style.font_size=v;}
+                if let Some(v)=&a.weight {style.weight=v.parse().map_err(|_|"invalid font weight")?;}
+                if let Some(v)=a.italic {style.italic=v;}
+                if let Some(v)=&a.alignment {style.alignment=v.clone();}
+                if let Some(v)=&a.vertical_alignment {style.vertical_alignment=v.clone();}
+                if let Some(v)=a.line_height_percent {style.line_height_percent=v;}
+                if let Some(v)=a.letter_spacing {style.letter_spacing=v;}
+                if let Some(v)=a.color_rgb {style.color_rgb=v;}
+                if let Some(v)=&a.effect {style.effect=v.clone();}
+                if !style.is_valid(){return Err("invalid typography settings".into());}
+                let fonts=kelios_encode::system_font_families();
+                design.font_family=fonts.into_iter().find(|font|font.eq_ignore_ascii_case(&design.font_family)).ok_or("font is not installed; choose a system font")?;
+                let text=design.text.as_deref().unwrap_or("");
+                let svg=if design.kind=="text" {styled_text_element_svg(text,&design.font_family,&design.text_style)?}
+                    else {shape_text_svg_sized(&design.kind,text,&design.font_family,design.text_size_percent)?};
+                let bytes=render_text(&svg)?;
+                let relative_path=format!("{assets_folder}/ai-{id}-{index}.png");
+                editor_safe_relative(&relative_path)?;
+                let asset_id=format!("asset-ai-{id}-{index}");
+                candidate.assets.push(ProjectAsset {id:asset_id.clone(),kind:AssetKind::Image,display_name:Some(if design.kind=="text"{"Text".into()}else{design.kind.clone()}),generated:true,is_element:true,relative_path:relative_path.clone(),duration_ticks:old.as_ref().map_or(5*u64::from(candidate.timebase.ticks_per_second),|c|c.duration_ticks),waveform:None});
+                candidate.element_designs.insert(asset_id.clone(),design);
+                let clip_id=if let Some(old)=old {
+                    let clip=candidate.tracks.iter_mut().flat_map(|t|&mut t.clips).find(|c|c.id==old.id).ok_or("element disappeared")?;
+                    clip.asset_id=asset_id;clip.source_start_ticks=0;clip.id.clone()
+                } else {
+                    let before:std::collections::HashSet<_>=candidate.tracks.iter().flat_map(|t|&t.clips).map(|c|c.id.clone()).collect();
+                    candidate.apply_edit(EditOperation::AddAssetToTimeline {asset_id,timeline_start_ticks:a.at.value()?,as_element:true}).map_err(|e|e.to_string())?;
+                    candidate.tracks.iter().flat_map(|t|&t.clips).find(|c|!before.contains(&c.id)).ok_or("element was not placed")?.id.clone()
+                };
+                aliases.insert(a.alias.0.clone(),clip_id);
+                assets.push(EditorStagedAsset {relative_path,bytes});
+            }
             EditorBatchStep::RemoveBaseRanges { .. } => {}
             EditorBatchStep::Split {
                 clip,
@@ -127,6 +183,7 @@ pub(super) fn compile_editor_steps(
                 let relative_path = format!("{assets_folder}/ai-{id}-{index}.png");
                 editor_safe_relative(&relative_path)?;
                 let asset_id = format!("asset-ai-{id}-{index}");
+                candidate.element_designs.insert(asset_id.clone(),kelios_project::ElementDesign {kind:"text".into(),text:Some(text.clone()),font_family:"Arial".into(),text_size_percent:100,text_style:Default::default(),bounds:None});
                 let mut replacement = replace_clip.clone();
                 if let Some(reference) = &mut replacement {
                     editor_resolve_ref(reference, &aliases)?;
@@ -221,6 +278,7 @@ pub(super) fn compile_editor_steps(
                     duration_ticks: 5 * u64::from(candidate.timebase.ticks_per_second),
                     waveform: None,
                 });
+                if shape_kind!="blur" {candidate.element_designs.insert(asset_id.clone(),kelios_project::ElementDesign {kind:shape_kind.clone(),text:None,font_family:"Arial".into(),text_size_percent:100,text_style:Default::default(),bounds:None});}
                 let before: std::collections::HashSet<_> = candidate
                     .tracks
                     .iter()
@@ -240,7 +298,13 @@ pub(super) fn compile_editor_steps(
                     .flat_map(|t| &t.clips)
                     .find(|c| !before.contains(&c.id))
                     .ok_or("shape did not produce a clip")?;
-                aliases.insert(alias.clone(), placed.id.clone());
+                let placed_id=placed.id.clone();
+                if shape_kind=="blur" {
+                    candidate.apply_edit(EditOperation::PatchElementVisual {clip_id:placed_id.clone(),patch:kelios_project::ElementVisualPatch {
+                        scale_milli:Some(300),region_blur:Some(kelios_project::RegionBlur {height_milli:200,strength_percent:60}),..Default::default()
+                    }}).map_err(|e|e.to_string())?;
+                }
+                aliases.insert(alias.clone(), placed_id);
                 assets.push(EditorStagedAsset {
                     relative_path,
                     bytes,
@@ -248,9 +312,6 @@ pub(super) fn compile_editor_steps(
             }
             EditorBatchStep::Edit { operation } => {
                 let mut operation = operation.clone();
-                if matches!(operation, EditOperation::SetClipSpeed { .. }) {
-                    return Err("single-clip speed is unavailable in proposals".into());
-                }
                 match &mut operation {
                     EditOperation::TrimStart { clip_id, .. }
                     | EditOperation::TrimEnd { clip_id, .. }
@@ -263,6 +324,8 @@ pub(super) fn compile_editor_steps(
                     | EditOperation::MoveAudioToTrack { clip_id, .. }
                     | EditOperation::TrimAudioToVideoEnd { clip_id }
                     | EditOperation::DeleteClip { clip_id }
+                    | EditOperation::SetClipSpeed { clip_id, .. }
+                    | EditOperation::SetTransition { clip_id, .. }
                     | EditOperation::SetCrop { clip_id, .. }
                     | EditOperation::SetVisual { clip_id, .. }
                     | EditOperation::PatchCameraLayout { clip_id, .. }
@@ -272,6 +335,15 @@ pub(super) fn compile_editor_steps(
                     | EditOperation::SetElementVisual { clip_id, .. }
                     | EditOperation::PatchElementVisual { clip_id, .. } => {
                         editor_resolve_ref(clip_id, &aliases)?
+                    }
+                    EditOperation::LinkClips {ids}|EditOperation::UnlinkClips {ids}|EditOperation::DeleteSelection {ids}|EditOperation::TransformSelection {ids,..} => {
+                        for id in ids {editor_resolve_ref(id,&aliases)?;}
+                    }
+                    EditOperation::SetScopedVideoAdjustment {scope,..}|EditOperation::SetScopedVideoAdjustments {scope,..}|EditOperation::ResetScopedVideoAdjustments {scope} => {
+                        if let kelios_project::VideoFilterScope::Clip {clip_id,..}=scope {editor_resolve_ref(clip_id,&aliases)?;}
+                    }
+                    EditOperation::SetTransitions {scope:kelios_project::TransitionEditScope::Cut {from_clip_id,to_clip_id,..},..}=>{
+                        editor_resolve_ref(from_clip_id,&aliases)?;editor_resolve_ref(to_clip_id,&aliases)?;
                     }
                     _ => {}
                 }

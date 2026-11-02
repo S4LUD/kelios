@@ -48,7 +48,7 @@ mod pipeline;
 
 pub use editor_analysis::{
     ANALYSIS_VERSION, AudioLevelWindow, LocalAudioEvidence, LocalFrameEvidence,
-    MAX_ANALYSIS_FRAMES, MAX_ANALYSIS_SECONDS, analyze_local_audio, extract_local_frames,
+    MAX_ANALYSIS_FRAMES, MAX_ANALYSIS_SECONDS, analyze_local_audio, extract_local_frames, extract_local_image, LocalImageEvidence,
 };
 pub use editor_export::{
     EditorExportControl, EditorExportQuality, EditorExportRequest, export_editor_project,

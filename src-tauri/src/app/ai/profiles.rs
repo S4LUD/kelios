@@ -11,6 +11,23 @@ pub enum Protocol {
     Anthropic,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all="snake_case")]
+pub enum Thinking {
+    #[default]
+    #[serde(rename="default")]
+    ProviderDefault,
+    Off,
+    Low,
+    Medium,
+    High,
+}
+impl Thinking {
+    pub fn effort(self)->Option<&'static str> {
+        match self {Self::ProviderDefault=>None,Self::Off=>Some("none"),Self::Low=>Some("low"),Self::Medium=>Some("medium"),Self::High=>Some("high")}
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApiConfig {
@@ -20,6 +37,8 @@ pub struct ApiConfig {
     /// User-configured budget for APIs without a model capability catalog.
     pub context_tokens: u64,
     pub output_tokens: u64,
+    #[serde(default)]
+    pub thinking: Thinking,
 }
 impl Default for ApiConfig {
     fn default() -> Self {
@@ -28,11 +47,18 @@ impl Default for ApiConfig {
             endpoint: "https://openrouter.ai/api/v1/chat/completions".into(),
             context_tokens: 32768,
             output_tokens: 4096,
+            thinking: Thinking::ProviderDefault,
         }
     }
 }
 impl ApiConfig {
     pub fn validate(&self) -> Result<(), AiError> {
+        const MAX_SAFE_INTEGER:u64=9_007_199_254_740_991;
+        if !(4096..=MAX_SAFE_INTEGER).contains(&self.context_tokens)
+            || !(128..=MAX_SAFE_INTEGER).contains(&self.output_tokens)
+            || self.output_tokens>=self.context_tokens {
+            return Err(AiError::TokenLimits);
+        }
         let url = reqwest::Url::parse(&self.endpoint).map_err(|_| AiError::Configuration)?;
         if self.endpoint.len() > 512
             || self.endpoint.trim() != self.endpoint
@@ -44,9 +70,6 @@ impl ApiConfig {
             || url.password().is_some()
             || url.query().is_some()
             || url.fragment().is_some()
-            || !(4096..=1_000_000).contains(&self.context_tokens)
-            || !(128..=16384).contains(&self.output_tokens)
-            || self.output_tokens >= self.context_tokens / 2
             || (self.protocol == Protocol::OpenRouter && self.endpoint != Self::default().endpoint)
         {
             return Err(AiError::Configuration);
@@ -112,6 +135,30 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn thinking_choice_round_trips_and_old_profiles_keep_provider_default() {
+        let old=serde_json::json!({"protocol":"compatible","endpoint":"https://api.xiaomimimo.com/v1/chat/completions","context_tokens":1000000,"output_tokens":128000});
+        let original:ApiConfig=serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(original.thinking,Thinking::ProviderDefault);
+        for thinking in [Thinking::ProviderDefault,Thinking::Off,Thinking::Low,Thinking::Medium,Thinking::High] {
+            let mut config=original.clone();config.thinking=thinking;
+            let saved=serde_json::to_vec(&config).unwrap();
+            assert_eq!(serde_json::from_slice::<ApiConfig>(&saved).unwrap(),config);
+        }
+        let mut invalid=old;invalid["thinking"]=serde_json::json!("silently-force-max");
+        assert!(serde_json::from_value::<ApiConfig>(invalid).is_err());
+    }
+    #[test]
+    fn token_limits_accept_provider_capabilities_and_report_budget_errors_separately() {
+        let mut config=ApiConfig {protocol:Protocol::Compatible,endpoint:"https://api.xiaomimimo.com/v1/chat/completions".into(),context_tokens:1_000_000,output_tokens:128_000,..Default::default()};
+        assert!(config.validate().is_ok());
+        let request=super::super::adapters::request(config.protocol,&serde_json::json!({"model":"mimo-v2.6-flash","messages":[],"max_tokens":config.output_tokens})).unwrap();
+        assert_eq!(request["max_tokens"],128000);
+        config.context_tokens=200000;assert!(config.validate().is_ok(),"Do not require output to be below half the context window");
+        config.output_tokens=config.context_tokens;assert_eq!(config.validate(),Err(AiError::TokenLimits));
+        assert!(!AiError::TokenLimits.message().contains("API key"));
+        config.output_tokens=128000;config.endpoint="http://invalid.test".into();assert_eq!(config.validate(),Err(AiError::Configuration));
+    }
     #[test]
     fn endpoints_are_explicit_https_without_embedded_secrets() {
         let mut config = ApiConfig::default();

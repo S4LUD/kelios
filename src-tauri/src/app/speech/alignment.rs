@@ -118,21 +118,29 @@ pub(super) fn aligned_words(
         }
     }
     let mut words = Vec::new();
+    let mut unresolved = 0usize;
     for (i, (text, start, finish)) in groups.iter().enumerate() {
         let next = groups.get(i + 1).map_or(duration, |g| g.1);
         let a = offset + (*start * f64::from(ticks)).round() as u64;
         let b = (offset + (finish.min(next) * f64::from(ticks)).round() as u64).min(end);
         if b <= a {
-            return Err(
-                "The speech engine could not resolve a word boundary. Existing captions were kept."
-                    .into(),
-            );
+            // The engine reported this word with no measurable length (for
+            // example two words on one frame). Never invent a boundary for it,
+            // but do not discard every other correctly measured word either.
+            unresolved += 1;
+            continue;
         }
         words.push(Word {
             text: text.clone(),
             start: a,
             end: b,
         });
+    }
+    if words.is_empty() && unresolved > 0 {
+        return Err(
+            "The speech engine could not resolve a word boundary. Existing captions were kept."
+                .into(),
+        );
     }
     Ok(words)
 }

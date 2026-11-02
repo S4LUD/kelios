@@ -42,6 +42,7 @@ pub(super) fn render_timeline_ruler(signals: RulerSignals, model: RulerModel) ->
         style: "--timeline-ruler-step: {ruler_step_percent:.8}%;",
         onpointerdown: move |event| {
             event.prevent_default();
+            event.stop_propagation();
             scrub.begin(event.data().pointer_id(), event.data().client_coordinates().x,
                 seek_map.clone(), (frame_rate_numerator, frame_rate_denominator));
         },

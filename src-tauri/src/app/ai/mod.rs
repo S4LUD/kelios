@@ -21,6 +21,7 @@ use std::{
 pub enum AiError {
     SecureStore,
     Configuration,
+    TokenLimits,
     Preferences,
     InvalidKey,
     Credits,
@@ -33,6 +34,9 @@ pub enum AiError {
     Canceled,
     Busy,
     Malformed,
+    IncompleteStream,
+    InvalidToolResponse,
+    EmptyResponse,
     ToolArguments,
     ToolUnavailable,
     ToolLimit,
@@ -41,10 +45,22 @@ pub enum AiError {
     Refused,
 }
 impl AiError {
+    /// Connection-test wording must not leak into an actual editing request.
+    pub fn request_message(self) -> &'static str {
+        match self {
+            Self::Timeout => "The AI provider request timed out before completing its response. No project edits were applied.",
+            Self::Connection => "The AI provider connection failed before its response completed. No project edits were applied.",
+            Self::Canceled => "The AI request was canceled. No project edits were applied.",
+            Self::ToolLimit => "The model kept using tools without finishing the request. No project edits were applied. Try again or choose another model.",
+            Self::Malformed => "The model returned an incomplete or invalid response, so the request could not finish. No project edits were applied.",
+            _ => self.message(),
+        }
+    }
     pub fn code(self) -> &'static str {
         match self {
             Self::SecureStore => "secure_store",
             Self::Configuration => "configuration",
+            Self::TokenLimits => "token_limits",
             Self::Preferences => "preferences",
             Self::InvalidKey => "invalid_key",
             Self::Credits => "credits",
@@ -57,6 +73,9 @@ impl AiError {
             Self::Canceled => "canceled",
             Self::Busy => "busy",
             Self::Malformed => "malformed",
+            Self::IncompleteStream => "incomplete_stream",
+            Self::InvalidToolResponse => "invalid_tool_response",
+            Self::EmptyResponse => "empty_response",
             Self::ToolArguments => "tool_arguments",
             Self::ToolUnavailable => "tool_unavailable",
             Self::ToolLimit => "tool_limit",
@@ -67,12 +86,16 @@ impl AiError {
     }
     pub fn message(self) -> &'static str {
         match self {
+            Self::IncompleteStream => "The provider closed the response stream before its completion event. No project edits were applied.",
+            Self::InvalidToolResponse => "The model returned an invalid tool-call structure. No project edits were applied.",
+            Self::EmptyResponse => "The model ended its response without an answer or tool call. No project edits were applied.",
             Self::SecureStore => {
                 "Windows Credential Manager is unavailable. No plaintext fallback was used."
             }
             Self::Configuration => {
-                "Enter a valid HTTPS inference endpoint, model ID and API key before testing. Check the configured token budgets."
+                "Enter a valid HTTPS inference endpoint, model ID and API key before testing."
             }
+            Self::TokenLimits => "Invalid token limits. Context must be at least 4,096 tokens, output at least 128 tokens and smaller than context. Use whole numbers within JavaScript's safe integer range.",
             Self::Preferences => {
                 "Could not read or save the model preference. A key already saved in Credential Manager is unchanged; retry saving the model."
             }
@@ -223,7 +246,7 @@ mod tests {
         assert!(cancel.load(Ordering::Acquire));
         assert!(runtime.running.is_none());
         assert!(runtime.qualified.is_none());
-        assert_eq!(runtime.status().state, "needs_test");
+        assert_eq!(runtime.status().state, "configured");
         let prefs = ConnectionPreferences {
             routing_policy: RoutingPolicy::Strict,
             model: "vendor/model".into(),
@@ -256,7 +279,7 @@ mod tests {
             )),
             ..Default::default()
         };
-        assert_eq!(runtime.status().state, "needs_test");
+        assert_eq!(runtime.status().state, "configured");
         assert!(runtime.status().qualification.is_none());
         runtime.has_key = false;
         assert_eq!(runtime.status().state, "not_configured");
@@ -305,7 +328,7 @@ impl AiRuntime {
                 "Connection probe passed. Editor changes always require your review and Apply.",
             )
         } else {
-            ("needs_test", "Test this connection before using AI.")
+            ("configured", "Model saved. Send a message to use it.")
         };
         ConnectionStatus {
             profiles: self.profiles.clone(),

@@ -16,11 +16,14 @@ pub(super) fn use_chat_connection(
         mut connection_epoch,
         mut history_project,
         mut instruction,
+        mut mentions,mut pending_mentions,
         applying,
         mut phase,
         mut error,
-        result,
-        applied_revision,
+        mut result,
+        mut review,
+        mut applied_revision,
+        running,
         mut approval_mode,
         mut confirmed_approval_mode,
         mut failed_response,
@@ -63,7 +66,12 @@ pub(super) fn use_chat_connection(
             });
         }
         if !active {
-            invalidate_request.call(());
+            let retained=result.peek().as_ref().filter(|p|!p.workflows.is_empty()&&!running()&&(p.proposal.is_none()||applied_revision.peek().is_some())).cloned();
+            if let Some(mut plan)=retained {
+                plan.proposal=None;plan.auto_apply=false;
+                plan.workflow_revision=applied_revision.peek().clone().or(plan.workflow_revision);
+                result.set(Some(plan));review.set(None);applied_revision.set(None);
+            } else {invalidate_request.call(());}
             switching_model.set(false);
         }
     }));
@@ -79,6 +87,7 @@ pub(super) fn use_chat_connection(
             messages.set(Vec::new());
             history_start.set(0);
             instruction.set(String::new());
+            mentions.set(Vec::new());pending_mentions.set(Vec::new());
             invalidate_request.call(());
         }
     });
@@ -104,6 +113,10 @@ pub(super) fn use_chat_connection(
 
 pub(super) fn use_chat_stream(state: ChatSignals) {
     let ChatSignals {
+        mut streaming_tools,
+        mut streaming_rounds,
+        mut active_tool,
+        mut visual_approval,
         session,
         mut comparison,
         running,
@@ -150,6 +163,16 @@ pub(super) fn use_chat_stream(state: ChatSignals) {
                 continue;
             }
             stream_sequence.set(sequence);
+            if update.visual_approval.as_ref().is_some_and(|v|v.id.len()>128||v.description.len()>1024){continue;}
+            if update.active_tool.as_ref().is_some_and(|name|name.len()>80||name.is_empty()||!name.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'_')){continue;}
+            if update.tool_activity.len()>32||update.tool_activity.iter().any(|tool|tool.name.len()>80||tool.name.is_empty()||tool.thinking_offset>16384
+                ||!tool.name.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'_')){continue;}
+            if !valid_response_rounds(&update.response_rounds){continue;}
+            let has_rounds=!update.response_rounds.is_empty();
+            streaming_rounds.set(update.response_rounds);
+            active_tool.set(update.active_tool);
+            streaming_tools.set(update.tool_activity);
+            visual_approval.set(update.visual_approval);
             phase.set(
                 if update.text.is_empty() && !update.thinking.is_empty() {
                     "Thinking…"
@@ -160,7 +183,7 @@ pub(super) fn use_chat_stream(state: ChatSignals) {
             );
             // An empty delta at a new tool/reasoning round is not a request
             // to erase prose the user has already received.
-            if !update.text.is_empty() && *streaming_text.peek() != update.text {
+            if (has_rounds||!update.text.is_empty()) && *streaming_text.peek() != update.text {
                 streaming_text.set(update.text);
             }
             if *streaming_thinking.peek() != update.thinking {

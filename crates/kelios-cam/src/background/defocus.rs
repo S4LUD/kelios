@@ -28,13 +28,30 @@ pub(super) fn background_blur(source: &[u8], width: u32, height: u32, alpha: &[u
         );
         fallback = pixels::box_blur(&fallback, w, h, radius);
     }
+    // Smoothly blend normalized foreground-free background samples into the
+    // fallback inside deep foreground regions instead of a hard threshold step
+    // that creates a visible contour halo around the face/hair.
+    const FULL_WEIGHT: u64 = 4 * 255;
     for (pixel, value) in fallback.chunks_exact_mut(4).zip(weighted) {
-        if value[3] >= 4 * 255 {
+        let cov = value[3] as u64;
+        if cov > 0 {
             for c in 0..3 {
-                pixel[c] = ((value[c] + value[3] / 2) / value[3]).min(255) as u8;
+                let bg = ((value[c] as u64 + cov / 2) / cov).min(255);
+                if cov >= FULL_WEIGHT {
+                    pixel[c] = bg as u8;
+                } else {
+                    let fb = pixel[c] as u64;
+                    pixel[c] = ((bg * cov + fb * (FULL_WEIGHT - cov) + FULL_WEIGHT / 2)
+                        / FULL_WEIGHT) as u8;
+                }
             }
         }
         pixel[3] = 255;
+    }
+    // A final radius-1 smoothing pass on the low-res buffer eliminates grid
+    // facet ramps before bilinear upscaling to full camera resolution.
+    if w >= 4 && h >= 4 {
+        fallback = pixels::box_blur(&fallback, w, h, 1);
     }
     optics::resize_region(&fallback, w, 0, 0, w, h, width, height)
 }

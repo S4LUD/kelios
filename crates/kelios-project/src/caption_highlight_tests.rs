@@ -37,6 +37,17 @@ fn fixture()->(ProjectManifest,String,String,Vec<TranscriptWord>) {
     p.apply_edit(EditOperation::Move{clip_id:clip,delta_ticks:1_000_000}).unwrap();
     assert_eq!(p.caption_word_intervals(&p.transcripts[0].segments[0])[0].2,2_750_000);
 }
+
+#[test] fn measured_speech_is_available_outside_an_estimated_caption_display_window() {
+    let (mut p,track,id,words)=fixture();p.sync_caption_words(&track,&words).unwrap();
+    p.apply_edit(EditOperation::SetCaptionTiming{segment_id:id,start_ticks:750_000,end_ticks:2_250_000}).unwrap();
+    let segment=&p.transcripts[0].segments[0];
+    let speech=p.caption_speech_word_intervals(segment);
+    let display=p.caption_word_intervals(segment);
+    assert_eq!((speech[0].2,speech[0].3),(500_000,1_000_000));
+    assert_eq!((speech[1].2,speech[1].3),(2_000_000,2_500_000));
+    assert_eq!((display[0].2,display[1].3),(750_000,2_250_000));
+}
 #[test] fn mismatches_and_unsupported_languages_do_not_publish_partial_results() {
     let (mut p,track,_,mut words)=fixture();let before=p.clone();
     words[1].text="different".into();assert!(p.sync_caption_words(&track,&words).is_err());assert_eq!(p,before);
@@ -110,6 +121,31 @@ fn fixture()->(ProjectManifest,String,String,Vec<TranscriptWord>) {
     assert_eq!(p.sync_caption_words(&track,&words).unwrap(),2);p.validate().unwrap();
     let before=p.clone();let mut wrong=words;wrong[1].text="elsewhere".into();
     let error=p.sync_caption_words(&track,&wrong).unwrap_err();assert!(error.contains("Caption 2"));assert!(error.contains("elsewhere"));assert_eq!(p,before);
+}
+
+#[test] fn filler_vocalizations_and_minor_asr_substitutions_do_not_break_caption_sync() {
+    let mut p=ProjectManifest::new("story",30.0,30);
+    p.assets.push(ProjectAsset{id:"speech".into(),kind:AssetKind::Audio,display_name:None,is_element:false,generated:true,relative_path:"speech.wav".into(),duration_ticks:30_000_000,waveform:None});
+    p.apply_edit(EditOperation::AddAssetToTimeline{asset_id:"speech".into(),timeline_start_ticks:0,as_element:false}).unwrap();
+    p.apply_edit(EditOperation::AddCaption{start_ticks:0,end_ticks:5_280_000,text:"The Treasure of Honesty".into()}).unwrap();
+    p.apply_edit(EditOperation::AddCaption{start_ticks:5_280_000,end_ticks:8_160_000,text:"Chapter 1: Nico's Secret".into()}).unwrap();
+    p.apply_edit(EditOperation::AddCaption{start_ticks:8_160_000,end_ticks:20_000_000,text:"Nico was a kind boy who loved playing with his friends.".into()}).unwrap();
+    let track=p.tracks[0].id.clone();
+    let raw=[
+        ("The",370_000,600_000),("treasure",600_000,1_200_000),("of",1_200_000,1_500_000),("honesty.",1_500_000,3_250_000),
+        ("Ah!",4_818_000,5_138_000),
+        ("Chapter",5_458_000,6_018_000),("1.",6_178_000,6_338_000),("Nico's",6_578_000,7_218_000),("Secret.",7_458_000,7_912_000),
+        ("Thuzi",8_300_000,8_800_000),("Insinghereza.",8_800_000,9_500_000),("Is",9_600_000,9_800_000),
+        ("a",10_000_000,10_200_000),("kind",10_200_000,10_600_000),("boy",10_600_000,11_000_000),
+        ("who",11_000_000,11_400_000),("loved",11_400_000,12_000_000),("playing",12_000_000,12_600_000),
+        ("with",12_600_000,13_000_000),("his",13_000_000,13_400_000),("friends.",13_400_000,14_200_000),
+    ];
+    let words=raw.into_iter().enumerate().map(|(i,(text,start_ticks,end_ticks))|TranscriptWord {
+        id:format!("w-{i}"),text:text.into(),start_ticks,end_ticks,
+    }).collect::<Vec<_>>();
+    assert_eq!(p.sync_caption_words(&track,&words).unwrap(),19);
+    p.validate().unwrap();
+    assert!(p.transcripts[0].segments.iter().all(|s|p.caption_sync_state(s)==CaptionSyncState::Aligned));
 }
 
 #[test]

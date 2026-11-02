@@ -59,9 +59,9 @@ mod tests {
     use dioxus::dioxus_core::{VirtualDom,Mutation,AttributeValue};
     fn fixture()->Element {
         let route=consume_context::<String>();
-        let rename=use_callback(|_:String|{});
+        let rename=use_callback(|_:project_name_editor::RenameRequest|{});
         let project=shows_project_name(&route).then(||project_name_editor::ProjectNameState {
-            owner:"fixture".into(),name:"My recording".into(),busy:false,rename,
+            owner:"fixture".into(),name:"My recording".into(),busy:false,rename,edit_request:None,
         });
         rsx!{WindowChrome {maximizable:route.starts_with("editor"),project}}
     }

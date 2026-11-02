@@ -97,7 +97,7 @@ pub(super) fn render_timeline_toolbar(
         onclick: move |event| event.stop_propagation(),
         div { class: "timeline-toolbar-group timeline-toolbar-start",
             if selection_count>1 {
-                span {class:"timeline-selection-count",role:"status",title:"Drag a selected clip to move the group, or drag an edge to resize. Ctrl-click to change the selection. Escape clears it.","{selection_count} selected"}
+                span {class:"timeline-selection-count",role:"status",title:"Drag across tracks or Ctrl-click to select clips. Drag a selected clip to move the group, or drag an edge to resize. Escape clears it.","{selection_count} selected"}
             }
             timeline_selection::LinkControls {}
             button {r#type:"button",class:"timeline-tool-button timeline-pause-add",aria_label:"Add timeline pause",title:"Add timeline pause",disabled:busy()||!project.has_timeline_content(),

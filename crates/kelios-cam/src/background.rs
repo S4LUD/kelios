@@ -21,6 +21,8 @@ mod inference;
 mod mask;
 #[path = "background/edges.rs"]
 mod edges;
+#[path = "background/contour.rs"]
+mod contour;
 #[path = "background/feather.rs"]
 mod feather;
 #[path = "background/picture.rs"]

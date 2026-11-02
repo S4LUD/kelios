@@ -5,7 +5,14 @@ use kelios_project::SelectionTransform;
 mod gestures;
 #[path = "selection/actions.rs"]
 mod actions;
+#[path = "selection/marquee.rs"]
+mod marquee;
 pub(super) use actions::{SelectionActions,menu_selection_ids,delete_selected};
+pub(super) use marquee::{
+    begin_marquee, finish_marquee, marquee_active, marquee_rect, move_marquee,
+    refresh_marquee_on_scroll,
+};
+use marquee::{MarqueeDrag, release_marquee_capture};
 
 pub(super) use gestures::{arm, move_pointer};
 #[derive(Clone, Copy)]
@@ -14,6 +21,8 @@ pub(super) struct RipplePreview(pub Signal<Option<TimelineClipDrag>>);
 use gestures::gesture_ids;
 #[cfg(test)]
 use gestures::magnetic_group_delta;
+#[cfg(test)]
+use marquee::{MarqueeBox, marquee_exceeds_threshold, resolve_marquee_selection};
 
 #[derive(Clone, PartialEq)]
 struct GroupDrag {
@@ -37,7 +46,9 @@ struct GroupDrag {
 #[derive(Clone, Copy)]
 pub(super) struct TimelineSelection {
     pub ids: Signal<Vec<String>>,
+    primary: Signal<String>,
     drag: Signal<Option<GroupDrag>>,
+    marquee: Signal<Option<MarqueeDrag>>,
     suppress_click: Signal<bool>,
     session: Signal<Option<EditorSessionInfo>>,
     busy: Signal<bool>,
@@ -65,6 +76,7 @@ pub(super) fn use_selection(
 ) -> TimelineSelection {
     let mut ids = use_signal(Vec::<String>::new);
     let mut drag = use_signal(|| None::<GroupDrag>);
+    let mut marquee = use_signal(|| None::<MarqueeDrag>);
     let suppress_click = use_signal(|| false);
     let sentence_guides_expanded=use_signal(||!matches!(web_sys::window().and_then(|window|window.local_storage().ok().flatten())
         .and_then(|store|store.get_item("kelios.timeline.sentence-guides").ok().flatten()).as_deref(),Some("collapsed"|"hidden")));
@@ -83,9 +95,13 @@ pub(super) fn use_selection(
             if let Some(previous) = drag.peek().as_ref() {
                 release_capture(previous);
             }
+            if let Some(previous) = marquee.peek().as_ref() {
+                release_marquee_capture(previous);
+            }
             owner.set(next_owner);
             ids.set(Vec::new());
             drag.set(None);
+            marquee.set(None);
         }
         let selectable = active
             .as_ref()
@@ -131,10 +147,15 @@ pub(super) fn use_selection(
                 busy.set(false);
             }
         }
+        if let Some(previous) = marquee.peek().as_ref() {
+            release_marquee_capture(previous);
+        }
     });
     let context = TimelineSelection {
         ids,
+        primary,
         drag,
+        marquee,
         suppress_click,
         session,
         busy,
@@ -337,7 +358,9 @@ pub(super) fn cancel() {
         return;
     }
     let drag = context.drag.peek().clone();
+    let marquee = context.marquee.peek().clone();
     context.drag.set(None);
+    context.marquee.set(None);
     context.suppress_click.set(false);
     if let Some(drag) = drag {
         if let Some(button) = web_sys::window()
@@ -346,6 +369,9 @@ pub(super) fn cancel() {
         {
             let _ = button.release_pointer_capture(drag.pointer);
         }
+    }
+    if let Some(marquee) = marquee {
+        release_marquee_capture(&marquee);
     }
     context.ids.set(Vec::new());
     context.on_select.call(String::new());
@@ -368,6 +394,128 @@ fn toggle_selection(mut selected: Vec<String>, id: &str) -> (Vec<String>, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn area_selection_fixture() -> ProjectManifest {
+        let mut project = ProjectManifest::new("area-selection", 10.0, 30);
+        project.add_recording_track(TrackKind::Screen, "screen.mp4");
+        project.assets.push(kelios_project::ProjectAsset {
+            id: "audio-asset".into(),
+            kind: AssetKind::Audio,
+            is_element: false,
+            generated: false,
+            display_name: None,
+            relative_path: "assets/audio.wav".into(),
+            duration_ticks: 10_000_000,
+            waveform: None,
+        });
+        project.tracks.push(kelios_project::ProjectTrack {
+            id: "audio-lane".into(),
+            kind: TrackKind::Audio,
+            name: "Audio".into(),
+            muted: false,
+            clips: vec![
+                kelios_project::TimelineClip {
+                    id: "audio-1".into(),
+                    asset_id: "audio-asset".into(),
+                    timeline_start_ticks: 1_000_000,
+                    duration_ticks: 1_000_000,
+                    source_start_ticks: 0,
+                    source_duration_ticks: None,
+                    speed_milli: 1000,
+                    visual: Default::default(),
+                    audio: Default::default(),
+                    transition_out: None,
+                },
+                kelios_project::TimelineClip {
+                    id: "audio-2".into(),
+                    asset_id: "audio-asset".into(),
+                    timeline_start_ticks: 4_000_000,
+                    duration_ticks: 1_000_000,
+                    source_start_ticks: 0,
+                    source_duration_ticks: None,
+                    speed_milli: 1000,
+                    visual: Default::default(),
+                    audio: Default::default(),
+                    transition_out: None,
+                },
+            ],
+        });
+        project
+            .apply_edit(EditOperation::AddCaption {
+                start_ticks: 1_000_000,
+                end_ticks: 2_500_000,
+                text: "Caption line".into(),
+            })
+            .unwrap();
+        project
+    }
+
+    #[test]
+    fn marquee_box_normalizes_reverse_drags_and_checks_clip_intersection() {
+        let rect = MarqueeBox::from_points(240.0, 180.0, 80.0, 60.0).unwrap();
+        assert_eq!(
+            rect,
+            MarqueeBox {
+                left: 80.0,
+                top: 60.0,
+                width: 160.0,
+                height: 120.0,
+            }
+        );
+        assert!(rect.intersects(40.0, 70.0, 95.0, 110.0));
+        assert!(rect.intersects(120.0, 80.0, 200.0, 150.0));
+        assert!(!rect.intersects(10.0, 10.0, 79.0, 50.0));
+        assert!(!rect.intersects(250.0, 60.0, 310.0, 120.0));
+        assert!(!rect.intersects(100.0, 70.0, 100.0, 110.0));
+        assert!(MarqueeBox::from_points(f64::NAN, 0.0, 10.0, 10.0).is_none());
+    }
+
+    #[test]
+    fn marquee_drag_requires_four_pixel_movement_before_activating() {
+        assert!(!marquee_exceeds_threshold(100.0, 100.0, 102.0, 103.0));
+        assert!(marquee_exceeds_threshold(100.0, 100.0, 104.0, 100.0));
+        assert!(marquee_exceeds_threshold(100.0, 100.0, 100.0, 96.0));
+        assert!(!marquee_exceeds_threshold(100.0, 100.0, f64::NAN, 100.0));
+    }
+
+    #[test]
+    fn area_selection_replaces_or_adds_tracks_and_expands_linked_groups() {
+        let mut project = area_selection_fixture();
+        let caption = format!("caption-segment:{}", project.transcripts[0].segments[0].id);
+        project
+            .apply_edit(EditOperation::LinkClips {
+                ids: vec!["audio-1".into(), caption.clone()],
+            })
+            .unwrap();
+
+        let (selected, primary) = resolve_marquee_selection(
+            &project,
+            &["audio-1".into()],
+            &["audio-2".into()],
+            "audio-2",
+            false,
+        );
+        assert_eq!(selected, vec!["audio-1".to_owned(), caption.clone()]);
+        assert_eq!(primary, "audio-1");
+
+        let (additive, primary) = resolve_marquee_selection(
+            &project,
+            &["audio-1".into()],
+            &["audio-2".into()],
+            "audio-2",
+            true,
+        );
+        assert_eq!(
+            additive,
+            vec!["audio-1".to_owned(), "audio-2".to_owned(), caption]
+        );
+        assert_eq!(primary, "audio-1");
+
+        let (empty, primary) =
+            resolve_marquee_selection(&project, &[], &["audio-2".into()], "audio-2", false);
+        assert!(empty.is_empty());
+        assert!(primary.is_empty());
+    }
 
     #[test]
     fn resize_readout_uses_the_actual_edge_and_length_without_snapping() {

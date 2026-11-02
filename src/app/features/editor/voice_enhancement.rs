@@ -12,9 +12,12 @@ pub(super) fn VoiceEnhancement(
     mut can_undo: Signal<bool>,
     mut can_redo: Signal<bool>,
 ) -> Element {
-    let track = use_signal(String::new);
-    let backend = use_signal(|| "deepfilternet3".to_owned());
-    let mode = use_signal(|| "standard".to_owned());
+    let mut track = use_signal(String::new);
+    let launch=try_consume_context::<ai_workflows::WorkflowDrafts>();
+    use_effect(move ||{if let Some(mut launch)=launch {if let Some(id)=(launch.enhance_track)(){launch.enhance_track.set(None);track.set(id);}}});
+    let mut backend = use_signal(|| "deepfilternet3".to_owned());
+    let mut mode = use_signal(|| "standard".to_owned());
+    use_effect(move ||{if let Some(mut draft)=launch {if let Some((preset,noise))=(draft.enhance_options)(){draft.enhance_options.set(None);if let Some(preset)=preset{mode.set(preset);}if let Some(noise)=noise{backend.set(noise);}}}});
     let mut request = use_signal(String::new);
     let mut busy = use_signal(|| false);
     let mut applying = use_signal(|| false);

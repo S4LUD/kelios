@@ -15,6 +15,7 @@ pub(super) fn editor_edit_label(operation: &EditOperation) -> String {
         EditOperation::ResetDrawingDocument { .. } => String::from("Restored original drawings"),
         EditOperation::TrimStart { .. } => String::from("Trimmed clip start"),
         EditOperation::TrimEnd { .. } => String::from("Trimmed clip end"),
+        EditOperation::FitMediaToCaptions { .. } => String::from("Fit media to captions"),
         EditOperation::Split { .. } => String::from("Split clip"),
         EditOperation::Move { .. } => String::from("Moved clip"),
         EditOperation::MoveElementToTrack { .. } => String::from("Moved element between tracks"),

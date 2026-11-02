@@ -183,6 +183,9 @@ async fn start_editor_export(
             };
             let result = kelios_encode::export_editor_project(request, control)
                 .map_err(|error| format!("{error:#}"));
+            if let Err(ref err) = result {
+                record_release_error(err);
+            }
             *outcome.lock().unwrap() = Some(result);
         })
     {

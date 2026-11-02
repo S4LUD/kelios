@@ -27,12 +27,32 @@ fn confident_foreground_does_not_fade_in_and_uncertain_edges_remain_smoothed() {
     let rgb = vec![0.2; count * 3];
     let mut filter = MaskStabilizer::default();
     filter.update(vec![0.0; count].into_iter(), &rgb, Duration::ZERO);
+    // Real image change: the person moved in, so foreground appears at once.
+    let mut moved = rgb.clone();
+    for value in &mut moved {
+        *value += 0.3;
+    }
+    filter.update(
+        vec![1.0; count].into_iter(),
+        &moved,
+        Duration::from_millis(16),
+    );
+    assert_eq!(filter.alpha[count / 2], 1.0);
+    // No image change: a one-update flip is held back, a second one confirms.
+    filter.clear();
+    filter.update(vec![0.0; count].into_iter(), &rgb, Duration::ZERO);
     filter.update(
         vec![1.0; count].into_iter(),
         &rgb,
         Duration::from_millis(16),
     );
-    assert_eq!(filter.alpha[count / 2], 1.0);
+    assert_eq!(filter.alpha[count / 2], 0.0, "A single unsupported flip is noise");
+    filter.update(
+        vec![1.0; count].into_iter(),
+        &rgb,
+        Duration::from_millis(16),
+    );
+    assert_eq!(filter.alpha[count / 2], 1.0, "A persistent flip must not fade in");
     filter.clear();
     filter.update(vec![0.6; count].into_iter(), &rgb, Duration::ZERO);
     filter.update(
@@ -42,6 +62,50 @@ fn confident_foreground_does_not_fade_in_and_uncertain_edges_remain_smoothed() {
     );
     assert!(filter.alpha[count / 2] > clean_alpha(0.55));
     assert!(filter.alpha[count / 2] < clean_alpha(0.6));
+}
+
+#[test]
+fn one_update_background_to_foreground_blip_without_image_change_never_reaches_the_mask() {
+    let count = MODEL_WIDTH * MODEL_HEIGHT;
+    let rgb = vec![0.2; count * 3];
+    let mut filter = MaskStabilizer::default();
+    filter.update(vec![0.0; count].into_iter(), &rgb, Duration::ZERO);
+    let mut blip = vec![0.0; count];
+    for y in 100..140 {
+        for x in 180..230 {
+            blip[y * MODEL_WIDTH + x] = 1.0;
+        }
+    }
+    let probe = 120 * MODEL_WIDTH + 200;
+    filter.update(blip.into_iter(), &rgb, Duration::from_millis(33));
+    assert_eq!(filter.alpha[probe], 0.0);
+    filter.update(vec![0.0; count].into_iter(), &rgb, Duration::from_millis(33));
+    assert_eq!(filter.alpha[probe], 0.0, "A one-update chair blip must never show");
+}
+
+#[test]
+fn a_chair_that_merges_with_the_shirt_for_one_update_only_shows_a_thin_edge_band() {
+    let count = MODEL_WIDTH * MODEL_HEIGHT;
+    let rgb = vec![0.2; count * 3];
+    let person = |extra_to: usize| {
+        let mut mask = vec![0.0; count];
+        for y in 80..256 {
+            for x in 60..extra_to {
+                mask[y * MODEL_WIDTH + x] = 1.0;
+            }
+        }
+        mask
+    };
+    let mut filter = MaskStabilizer::default();
+    filter.update(person(140).into_iter(), &rgb, Duration::ZERO);
+    filter.update(person(140).into_iter(), &rgb, Duration::from_millis(33));
+    // The chair appears 100 px to the right of the body for one update.
+    filter.update(person(240).into_iter(), &rgb, Duration::from_millis(33));
+    let row = 200 * MODEL_WIDTH;
+    assert!(filter.alpha[row + 200] < 0.05, "Far chair pixels are held back");
+    filter.update(person(140).into_iter(), &rgb, Duration::from_millis(33));
+    assert!(filter.alpha[row + 200] < 0.05, "The blip never persists");
+    assert!(filter.alpha[row + 100] > 0.95, "The real body is untouched");
 }
 
 #[test]

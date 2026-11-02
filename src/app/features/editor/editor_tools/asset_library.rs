@@ -41,6 +41,7 @@ pub(super) fn EditorAssetLibrary(
     let audio = kind == "audio";
     let import_busy = use_signal(|| false);
     let mut preview_id=use_signal(||None::<String>);
+    let visual_focus=try_consume_context::<ai_visual_context::VisualFocus>();
     let assets = session
         .read()
         .as_ref()
@@ -163,7 +164,7 @@ pub(super) fn EditorAssetLibrary(
                                 }
                                 } else {
                                     button {r#type:"button",class:"editor-asset-preview editor-media-thumbnail",title:"Preview {name}",aria_label:"Preview {name}",disabled:path.is_none(),
-                                        onclick:move |_|preview_id.set(Some(preview_asset_id.clone())),
+                                        onclick:move |_|{if let Some(mut focus)=visual_focus {focus.asset.set(Some(preview_asset_id.clone()));}preview_id.set(Some(preview_asset_id.clone()));},
                                         if let Some(source)=thumbnail {img {src:source,alt:"",loading:"lazy",decoding:"async"}}
                                         else if asset.kind==AssetKind::Video {Clapperboard {size:32,stroke_width:2}}
                                         else {Image {size:32,stroke_width:2}}

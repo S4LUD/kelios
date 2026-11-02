@@ -6,6 +6,7 @@ use editor_import_recording::stage_kelios_recording_import;
 async fn import_editor_assets(
     kind: String,
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<OpResult<EditorEditResult>, String> {
     let expected = match kind.as_str() {
@@ -26,7 +27,7 @@ async fn import_editor_assets(
     };
     let recording_directory = default_out_dir(&app);
     let files = tauri::async_runtime::spawn_blocking(move || {
-        let mut dialog = rfd::FileDialog::new();
+        let mut dialog = rfd::FileDialog::new().set_parent(&window);
         if expected == "recording" {
             return dialog
                 .set_title("Import a Kelios recording folder")

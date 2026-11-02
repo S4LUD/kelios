@@ -1,6 +1,12 @@
 #[derive(Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum EditorBatchStep {
+    CaptionMediaAlignment {settings:kelios_ai_contract::CaptionMediaAlignment},
+    // Only native recognition evidence can construct this step.
+    #[serde(skip_deserializing)]
+    CaptionWordSync { track:String, words:Vec<kelios_project::TranscriptWord> },
+    StylePreset { preset:kelios_project::BrandPreset },
+    DesignedElement {settings:kelios_ai_contract::ElementDesignEdit},
     Edit {
         operation: EditOperation,
     },

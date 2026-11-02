@@ -36,7 +36,6 @@ body:has(.editor-window) .app-window-actions { margin-left:auto; }
 .editor-tool-rail button.editor-rail-action:hover { color:var(--text); background:rgba(255,255,255,.06); transform:none; filter:none; }
 .editor-tool-rail button.editor-rail-action.active { color:#b5c8ff; background:rgba(82,121,232,.2); }
 .editor-tool-rail button:focus-visible { box-shadow:inset 0 0 0 2px #7f9fff; }
-.editor-tool-rail .editor-creator-trigger { display:flex; width:100%; height:auto; min-height:58px; padding:9px 2px; flex:none; flex-direction:column; align-items:center; justify-content:center; gap:6px; font-size:10px; background:transparent; border:0; box-shadow:none; }
 .editor-panel-slot > :is(.editor-tools-panel,.editor-ai-panel) { border:0; border-right:1px solid var(--editor-surface-divider); background:var(--editor-surface); border-radius:0; box-shadow:none; backdrop-filter:none; -webkit-backdrop-filter:none; }
 @media (max-width:1100px) {
     body:has(.editor-window) { --editor-dock-width:220px; }
@@ -48,8 +47,7 @@ body:has(.editor-window) .app-window-actions { margin-left:auto; }
 /* Keep navigation and export reachable; only the central tools list scrolls. */
 .editor-tool-rail { --editor-rail-item-height:58px; --editor-rail-gap:4px; overflow-y:hidden; gap:var(--editor-rail-gap); }
 .editor-rail-tools { display:flex; flex:1 1 auto; min-height:0; flex-direction:column; gap:var(--editor-rail-gap); overflow-x:hidden; overflow-y:auto; scrollbar-width:thin; }
-.editor-tool-rail button.editor-rail-action,
-.editor-tool-rail .editor-creator-trigger { min-height:var(--editor-rail-item-height); padding:6px 2px; gap:4px; }
+.editor-tool-rail button.editor-rail-action { min-height:var(--editor-rail-item-height); padding:6px 2px; gap:4px; }
 .editor-tool-rail .editor-rail-assistants { gap:var(--editor-rail-gap); padding-top:6px; }
 :root:not([data-window-maximized="true"]) .editor-tool-rail { --editor-rail-item-height:44px; --editor-rail-gap:2px; }
 :root:not([data-window-maximized="true"]) .editor-rail-brand { min-height:38px; flex-basis:38px; }

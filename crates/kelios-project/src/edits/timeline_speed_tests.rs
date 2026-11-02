@@ -159,3 +159,48 @@ fn transitions_and_source_zoom_corrections_survive_audio_added_at_maximum_speed(
     assert_eq!(project.tracks[0].clips[0].transition_out.unwrap().duration_ticks,500_000);
     assert_eq!(project.tracks[0].clips[0].source_duration_ticks(),6_000_000);
 }
+
+fn created_project_with_video() -> ProjectManifest {
+    let mut project=ProjectManifest::blank("created");
+    project.assets.push(ProjectAsset {id:"v".into(),kind:AssetKind::Video,display_name:None,is_element:false,generated:false,
+        relative_path:"v.mp4".into(),duration_ticks:6_000_000,waveform:None});
+    project.apply_edit(EditOperation::AppendAssetToVideoTrack {asset_id:"v".into()}).unwrap();
+    project
+}
+
+#[test]
+fn created_project_video_track_speed_changes_and_restores() {
+    let mut project=created_project_with_video();
+    for rate in [2000,500,3000,1000] {
+        speed(&mut project,rate);
+        project.validate().unwrap();
+        assert_eq!(project.tracks[0].clips[0].duration_ticks,6_000_000*1000/u64::from(rate));
+        assert!(project.whole_track_speed_is_uniform(rate));
+    }
+}
+
+#[test]
+fn created_project_with_many_kinds_of_content_changes_speed_for_every_track() {
+    let mut project=ProjectManifest::blank("created");
+    for (id,kind) in [("v1",AssetKind::Video),("v2",AssetKind::Video),("img",AssetKind::Image)] {
+        project.assets.push(ProjectAsset {id:id.into(),kind,display_name:Some(id.into()),is_element:false,generated:false,
+            relative_path:format!("{id}.bin"),duration_ticks:6_000_000,waveform:None});
+        project.apply_edit(EditOperation::AppendAssetToVideoTrack {asset_id:id.into()}).unwrap();
+    }
+    project.apply_edit(EditOperation::SetTransitions {scope:TransitionEditScope::AllCuts {track_id:"track-screen".into()},
+        transition:Some(ClipTransition {kind:TransitionKind::Fade,duration_ticks:500_000,inserted:true,speed_base_duration_ticks:None})}).unwrap();
+    let audio=add(&mut project,"music",AssetKind::Audio,9_000_000,1_000_000,false);
+    let overlay=add(&mut project,"overlay",AssetKind::Video,3_000_000,2_000_000,false);
+    let element=add(&mut project,"el",AssetKind::Image,3_000_000,2_000_000,true);
+    for rate in [2000,250,3000,500,1000] {
+        speed(&mut project,rate);
+        project.validate().unwrap();
+        for id in ["clip-v1-1","clip-v2-1","clip-img-1"] {
+            assert_eq!(clip(&project,id).speed_milli,rate,"{id} at {rate}");
+            assert_eq!(clip(&project,id).duration_ticks,6_000_000*1000/u64::from(rate),"{id} at {rate}");
+        }
+        for id in [&audio,&overlay,&element] {
+            assert_eq!(clip(&project,id).source_duration_ticks()*1000/u64::from(rate),clip(&project,id).duration_ticks,"{id} at {rate}");
+        }
+    }
+}

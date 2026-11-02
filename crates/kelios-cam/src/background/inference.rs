@@ -48,6 +48,7 @@ pub(super) fn run_inference(
     let mut input = vec![0.0; 3 * MODEL_WIDTH * MODEL_HEIGHT];
     let mut resizer = MaskResizer::default();
     let mut feather = super::feather::MaskFeather::default();
+    let mut contour = super::contour::ContourSmoother::default();
     let mut recycle = Vec::<Arc<Vec<u8>>>::with_capacity(2);
     let mut smoothed_at = None::<Instant>;
     let mut last_report = Instant::now();
@@ -121,8 +122,13 @@ pub(super) fn run_inference(
         let mut alpha = reusable
             .and_then(|index| Arc::try_unwrap(recycle.swap_remove(index)).ok())
             .unwrap_or_default();
-        resizer.resize_into(&stabilizer.alpha, frame.width, frame.height, &mut alpha);
-        feather.apply(&mut alpha, frame.width, frame.height);
+        resizer.resize_into(
+            contour.smooth(&stabilizer.alpha),
+            frame.width,
+            frame.height,
+            &mut alpha,
+        );
+        feather.apply_guided(&mut alpha, &frame);
         let finished = Instant::now();
         let old = masks.lock().unwrap().replace(PersonMask {
             alpha: Arc::new(alpha),

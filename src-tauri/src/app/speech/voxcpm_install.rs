@@ -27,6 +27,11 @@ impl InstallJob {
     pub fn finish(&self,result:Result<(),String>){
         let mut state=self.state.lock().unwrap();
         self.finished_seconds.store(self.started.elapsed().as_secs().saturating_add(1),Ordering::Release);
+        if let Err(ref e)=result {
+            if !self.cancel.load(Ordering::Acquire) {
+                crate::record_release_error(e);
+            }
+        }
         *state=match result {Ok(())=>("ready".into(),None),Err(_) if self.cancel.load(Ordering::Acquire)=>("canceled".into(),None),Err(e)=>("failed".into(),Some(e))};
     }
     pub fn snapshot(&self)->InstallStatus {

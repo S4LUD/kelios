@@ -190,7 +190,7 @@ pub(super) async fn start_live_transcript(
             let outcome=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||process::run(&speech,&root,&options,&task_control,&task_state,&task_id)));
             let mut current=task_state.lock().unwrap();
             if current.document.as_ref().is_some_and(|d|d.id==task_id){
-                match outcome {Ok(Ok(()))=>current.phase="stopped".into(),Ok(Err(error))=>{current.phase="error".into();current.error=Some(error);},Err(_)=>{current.phase="error".into();current.error=Some("Live transcription stopped unexpectedly. Your finalized text was kept.".into());}}
+                match outcome {Ok(Ok(()))=>current.phase="stopped".into(),Ok(Err(error))=>{crate::record_release_error(&error);current.phase="error".into();current.error=Some(error);},Err(_)=>{let msg=String::from("Live transcription stopped unexpectedly. Your finalized text was kept.");crate::record_release_error(&msg);current.phase="error".into();current.error=Some(msg);}}
                 current.mic_level=0.0;current.system_level=0.0;current.revision+=1;
             }
             task_control.stop.store(true,Ordering::Release);task_control.finished.store(true,Ordering::Release);

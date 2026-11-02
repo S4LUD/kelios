@@ -80,7 +80,10 @@ fn restore_camera_avatar(app: &tauri::AppHandle, preferences: &AppPreferences) {
         }
         match ready {
             Ok(config) => effects.avatar = Some(config),
-            Err(error) => waiting.tracking.lock().unwrap().error = Some(error),
+            Err(error) => {
+                record_release_error(&error);
+                waiting.tracking.lock().unwrap().error = Some(error);
+            }
         }
     });
 }

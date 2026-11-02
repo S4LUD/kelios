@@ -14,9 +14,30 @@ fn published_registry_matches_executable_allowlist() {
     }
 }
 
+#[test]
+fn bundled_editing_skills_are_discoverable_read_only_and_closed_to_arbitrary_files() {
+    let project = ProjectManifest::new("skills", 5.0, 30);
+    let catalog = editing_skill_catalog();
+    assert_eq!(catalog.as_array().unwrap().len(), 6);
+    for skill in catalog.as_array().unwrap() {
+        let call = validate_call("get_editing_skill", json!({"skill":skill["id"]})).unwrap();
+        assert!(instruction(call.clone()).is_err());
+        let result = read(&project, call, &Default::default()).unwrap();
+        assert_eq!(result["version"],2);
+        assert_eq!(result["saved_project_changed"],false);
+        assert!(result["instructions"].as_str().unwrap().len()>500);
+    }
+    for args in [json!({"skill":"../../private"}),json!({"skill":"caption_alignment","path":"secret.md"}),json!({"skill":"shell"})] {
+        assert!(validate_call("get_editing_skill", args).is_err());
+    }
+}
+
 fn samples() -> Vec<(&'static str, Value)> {
     vec![
+        ("fit_media_to_captions",json!({"clip":"clip-screen","transcript":"t","first":"s","adjust_neighbors":true})),
+        ("align_media_to_caption",json!({"track":"track-screen","transcript":"captions","segment":"sentence","items":[{"clip":"image-3","phrase":"Nico was a kind boy"}]})),
         ("get_project", json!({})),
+        ("get_editing_skill", json!({"skill":"caption_alignment"})),
         ("select_tools",json!({"names":["set_canvas"]})),
         ("get_zooms", json!({"offset":0,"limit":50})),
         (
@@ -134,7 +155,7 @@ fn samples() -> Vec<(&'static str, Value)> {
 
 #[test]
 fn every_registered_tool_has_valid_and_unknown_field_cases() {
-    let cases = samples();
+    let cases = samples().into_iter().chain(crate::editing_tests::samples()).collect::<Vec<_>>();
     assert_eq!(cases.len(), capabilities().len());
     let mut names = std::collections::HashSet::new();
     for (name, mut arguments) in cases {
@@ -239,6 +260,70 @@ fn reads_do_not_leak_file_names_paths_or_transcript_without_permission() {
 }
 
 #[test]
+fn timeline_reads_exclude_unused_assets_and_number_clips_by_time() {
+    let mut project=ProjectManifest::new("timeline-order",10.0,30);
+    project.add_recording_track(TrackKind::Screen,"private.mp4");
+    let mut unused=project.assets[0].clone();
+    unused.id="unused-import".into();
+    project.assets.insert(0,unused);
+    let track=&mut project.tracks[0];
+    let mut early=track.clips[0].clone();
+    early.id="z-early".into();
+    early.duration_ticks=1_000_000;
+    track.clips[0].id="a-later".into();
+    track.clips[0].timeline_start_ticks=4_000_000;
+    track.clips.push(early);
+    let read_tool=|name,args|read(&project,validate_call(name,args).unwrap(),&ReadPermission::default()).unwrap();
+    let timeline=read_tool("get_assets",json!({"offset":0,"limit":10}));
+    assert_eq!(timeline["scope"],"timeline");
+    assert_eq!(timeline["total"],1);
+    assert!(!timeline.to_string().contains("unused-import"));
+    let library=read_tool("get_assets",json!({"offset":0,"limit":10,"scope":"library"}));
+    assert_eq!(library["total"],2);
+    assert_eq!(library["items"][0]["id"],"unused-import");
+    let page=read_tool("get_assets",json!({"offset":1,"limit":1}));
+    assert_eq!(page["items"].as_array().unwrap().len(),0);
+    let clips=read_tool("get_clips",json!({"offset":0,"limit":10}));
+    assert_eq!(clips["items"][0]["id"],"z-early");
+    assert_eq!(clips["items"][0]["timeline_ordinal"],1);
+    assert_eq!(clips["items"][0]["track_kind"],"screen");
+    assert_eq!(clips["items"][1]["timeline_ordinal"],2);
+    let page=read_tool("get_clips",json!({"offset":1,"limit":1}));
+    assert_eq!(page["items"][0]["timeline_ordinal"],2);
+    assert!(validate_call("get_assets",json!({"offset":0,"limit":1,"scope":"filesystem"})).is_err());
+}
+
+#[test]
+fn caption_reads_return_measured_phrase_times_or_a_sync_requirement() {
+    let mut project=ProjectManifest::new("phrase-boundaries",8.0,30);
+    project.add_recording_track(TrackKind::Microphone,"private.wav");
+    project.apply_edit(EditOperation::AddCaption{start_ticks:0,end_ticks:4_000_000,text:"Hello, world!".into()}).unwrap();
+    let args=json!({"offset":0,"limit":5});
+    let read_segments=|p:&ProjectManifest,allowed|read(p,validate_call("get_caption_segments",args.clone()).unwrap(),&ReadPermission{project_transcripts:allowed,..Default::default()}).unwrap();
+    let before=read_segments(&project,true);
+    assert_eq!(before["items"][0]["phrase_timing"]["status"],"word_sync_required");
+    assert_eq!(before["items"][0]["phrase_timing"]["exact"],false);
+    assert_eq!(before["items"][0]["phrase_timing"]["action"],"sync_caption_words");
+    assert!(before["items"][0]["phrase_timing"]["words"].is_null());
+    let track=project.tracks[0].id.clone();
+    project.sync_caption_words(&track,&[
+        TranscriptWord{id:"measured-1".into(),text:"hello".into(),start_ticks:500_000,end_ticks:1_000_000},
+        TranscriptWord{id:"measured-2".into(),text:"world".into(),start_ticks:2_000_000,end_ticks:2_500_000}
+    ]).unwrap();
+    let after=read_segments(&project,true);
+    let timing=&after["items"][0]["phrase_timing"];
+    assert_eq!(timing["status"],"aligned");
+    assert_eq!(timing["words"][0]["text"],"Hello,");
+    assert_eq!(timing["words"][0]["start_ticks"],"500000");
+    assert_eq!(timing["words"][1]["end_ticks"],"2500000");
+    let redacted=read_segments(&project,false);
+    assert!(redacted["items"][0]["phrase_timing"]["words"].is_null());
+    assert!(!redacted.to_string().contains("Hello"));
+    project.caption_word_sync.values_mut().next().unwrap().outdated=true;
+    assert_eq!(read_segments(&project,true)["items"][0]["phrase_timing"]["status"],"word_sync_required");
+}
+
+#[test]
 fn deterministic_fake_provider_only_proposes_and_matches_manual_operations() {
     let script = vec![
         (
@@ -271,7 +356,7 @@ fn transcript_consent_is_range_bounded_and_pagination_is_explicit() {
         })
         .unwrap();
     let id = project.transcripts[0].id.clone();
-    let permission = ReadPermission {
+    let permission = ReadPermission { project_transcripts:false,
         transcript: Some((id.clone(), 0, 1_000_000)),
     };
     let args = json!({"transcript":id,"start":"0","end":"1000000","offset":0,"limit":1});
@@ -295,7 +380,7 @@ fn transcript_consent_is_range_bounded_and_pagination_is_explicit() {
 
 #[test]
 fn every_tool_rejects_wrong_argument_types_and_missing_required_fields() {
-    for (name, args) in samples() {
+    for (name, args) in samples().into_iter().chain(crate::editing_tests::samples()) {
         let capability = capabilities().iter().find(|c| c.name == name).unwrap();
         for field in capability.parameters["required"]
             .as_array()
@@ -570,6 +655,7 @@ fn all_direct_edit_fixtures_succeed_on_the_shared_manual_project_path() {
             if name == "add_caption" {
                 manual.transcripts.clear();
             }
+            if name == "fit_media_to_captions" {manual.assets[0].kind=AssetKind::Image;}
             let mut grouped = manual.clone();
             manual
                 .apply_edit(operation.clone())
@@ -579,5 +665,5 @@ fn all_direct_edit_fixtures_succeed_on_the_shared_manual_project_path() {
             manual.validate().unwrap();
         }
     }
-    assert_eq!(direct, 26);
+    assert_eq!(direct, 27);
 }

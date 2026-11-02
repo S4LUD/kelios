@@ -10,6 +10,11 @@ mod captions;
 mod clip_timing;
 #[path = "edits/helpers.rs"]
 mod helpers;
+#[path = "edits/fit_captions.rs"]
+mod fit_captions;
+#[cfg(test)]
+#[path = "edits/fit_captions_tests.rs"]
+mod fit_captions_tests;
 #[cfg(test)]
 #[path = "edits/image_duration_tests.rs"]
 mod image_duration_tests;
@@ -176,6 +181,9 @@ impl ProjectManifest {
         operation: EditOperation,
     ) -> Result<(), ProjectEditError> {
         match operation {
+            EditOperation::FitMediaToCaptions {clip_id,transcript_id,first_segment_id,last_segment_id,adjust_neighbors} => {
+                self.fit_media_to_captions(&clip_id,&transcript_id,&first_segment_id,last_segment_id.as_deref(),adjust_neighbors)?;
+            }
             EditOperation::SetTimelinePause {pause}=>self.set_timeline_pause(pause)?,
             EditOperation::RemoveTimelinePause {id}=>{
                 let owned_tail=self.timeline_content_end_ticks().is_some_and(|end|end<self.duration_ticks)
@@ -382,6 +390,11 @@ impl ProjectManifest {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjectEditError {
+    CaptionFitRequiresImage,
+    CaptionFitRange,
+    CaptionFitLinked,
+    CaptionFitOverlap,
+    CaptionFitWouldRemoveClip,
     AudioTrackRequired,
     AudioTrackOccupied,
     AudioStartsAfterVideo,
@@ -409,6 +422,11 @@ pub enum ProjectEditError {
 impl std::fmt::Display for ProjectEditError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::CaptionFitRequiresImage => formatter.write_str("Fit to captions requires an image on a media track."),
+            Self::CaptionFitRange => formatter.write_str("Choose the first and last captions in timeline order."),
+            Self::CaptionFitLinked => formatter.write_str("A clip that needs a timing change is linked. Unlink it first to fit independently."),
+            Self::CaptionFitOverlap => formatter.write_str("The caption span overlaps neighboring media. Enable Adjust neighboring edges to fit it."),
+            Self::CaptionFitWouldRemoveClip => formatter.write_str("Fitting this span would completely cover another clip. Choose a smaller caption span or move that clip first; no clips were removed."),
             Self::AudioTrackRequired => {
                 formatter.write_str("imported audio can only move between imported audio tracks")
             }

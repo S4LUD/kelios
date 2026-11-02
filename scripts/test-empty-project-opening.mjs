@@ -9,8 +9,16 @@ import {resolve, extname, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import {exerciseLiveTranscriptUI} from './test-live-transcript-ui.mjs';
+import {exerciseAiWorkflows} from './test-ai-workflows-ui.mjs';
+import {exerciseAiChatStreaming} from './test-ai-chat-streaming-ui.mjs';
+import {exerciseCaptionFit} from './test-caption-fit-ui.mjs';
 const require = createRequire(import.meta.url);
 const {chromium} = require(process.env.KELIOS_PLAYWRIGHT_MODULE || 'playwright');
+const aiOnly=process.argv.includes('--ai-workflows-only');
+const chatOnly=process.argv.includes('--ai-chat-streaming-only');
+const fitOnly=process.argv.includes('--caption-fit-only');
+const menusOnly=process.argv.includes('--track-menu-only');
+const spacingOnly=process.argv.includes('--track-spacing-only');
 const guidesOnly=process.argv.includes('--guides-only');
 const liveOnly=process.argv.includes('--live-transcript-only');
 const captionsOnly=process.argv.includes('--caption-scrub-only');
@@ -48,7 +56,10 @@ try {
       tracks:[{id:'track-screen', kind:'screen', name:'Video', muted:false, clips:[]}]};
     const session = {output_path:'C:/kelios-test/project', project, asset_paths:[],
       source_aspect_ratio:null, edit_revision:{session_id:'test', revision:'0'}, recovery_notice:null};
-    window.openingTest = {created:0, opened:0, sessionReads:0, failOpen:false, edits:[],history:[],redo:[],storyRuntime:false,gpuRuntime:false,packRequests:[],voiceJob:null,voiceRequests:[],voiceCanceled:0,voiceApplied:0};
+    if(localStorage.getItem('test-history-project')){
+      session.output_path=localStorage.getItem('test-history-project');session.edit_revision.session_id='test-'+session.output_path;
+    }
+    window.openingTest = {session,created:0, opened:0, sessionReads:0, failOpen:false, edits:[],history:[],redo:[],storyRuntime:false,gpuRuntime:false,packRequests:[],voiceJob:null,voiceRequests:[],voiceCanceled:0,voiceApplied:0};
     window.openingTest.live={id:null,phase:'idle',created_ms:Date.now(),elapsed_ms:0,segments:[],total:0,partial_mic:'',partial_system:'',error:null,warning:null,visible:false,revision:0,mic_level:0,system_level:0,saved:true};
     window.openingTest.liveExports=[];
     if(location.hash==='#live-transcript')Object.assign(window.openingTest.live,{id:'meeting',phase:'listening',visible:true,
@@ -116,6 +127,72 @@ try {
         Array.isArray(value)?value.map(plain):value&&typeof value==='object'?Object.fromEntries(Object.entries(value).map(([key,v])=>[key,plain(v)])):value;
       args=plain(args);
       const state = window.openingTest;
+      state.aiBegins ||= [];
+      if(['get_editor_ai_chat_history','save_editor_ai_chat_history','export_editor_ai_chat_history','import_editor_ai_chat_history'].includes(command)){
+        (state.chatCalls||=[]).push(command);
+        if(args.sessionId!==session.edit_revision.session_id)return {ok:false,error:'Project changed'};
+        const key='test-native-chat:'+session.output_path;
+        let entries=JSON.parse(localStorage.getItem(key)||'[]');
+        const merge=messages=>{for(const entry of messages){const index=entries.findIndex(old=>old[2].history_id===entry[2].history_id);if(index<0)entries.push(entry);else entries[index]=entry;}localStorage.setItem(key,JSON.stringify(entries));};
+        if(command==='save_editor_ai_chat_history'){merge(args.messages);state.chatSaves=(state.chatSaves||0)+1;return {ok:true,data:null};}
+        if(command==='export_editor_ai_chat_history'){state.chatExport={format:'kelios-chat-history',version:1,messages:entries};return {ok:true,data:true};}
+        if(command==='import_editor_ai_chat_history'){if(!state.chatImport)return {ok:true,data:null};merge(state.chatImport.messages);}
+        const end=args.before?entries.findIndex(entry=>entry[2].history_id===args.before):entries.length;
+        return {ok:true,data:{messages:entries.slice(Math.max(0,end-128),end),has_earlier:end>128}};
+      }
+      if(command==='get_ai_edit_approval')return {ok:true,data:state.approvalMode||'review_first'};
+      if(command==='set_ai_edit_approval'){state.approvalMode=args.mode;return {ok:true,data:args.mode};}
+      if(command==='get_ai_connection')return {ok:true,data:{has_key:true,model:'test-model',state:'connection_verified',message:'',active_profile:'test-model',profiles:[{id:'test-model',name:'Local test',model:'test-model',config:{protocol:'compatible',endpoint:'https://example.invalid/chat',context_tokens:32768,output_tokens:4096}}]}};
+      if(command==='save_ai_connection'){
+        state.savedAiModels ||= [];state.savedAiModels.push(args);
+        return {ok:true,data:{has_key:true,model:args.model,state:'configured',message:'',active_profile:'test-model',profiles:[{id:'test-model',name:args.name,model:args.model,config:args.config}]}};
+      }
+      if(['begin_ai_connection_test','test_ai_connection','cancel_ai_connection_test'].includes(command)){
+        state.aiConnectionProbes=(state.aiConnectionProbes||0)+1;
+        return {ok:false,error:'Saving must not test the provider.'};
+      }
+      if(command==='begin_ai_editor_request'){state.aiBegins.push(args);return {ok:true,data:'ai-'+state.aiBegins.length};}
+      if(command==='run_ai_editor_request'){
+        const complete=()=>({ok:true,data:{auto_apply:!!state.testAiProposal&&state.approvalMode==='auto_apply',request_id:args.requestId,message:state.testAiProposal?'The timeline edit is ready.':'The requested actions are ready.',thinking:'',
+          proposal:state.testAiProposal?{proposal_id:'proposal-'+args.requestId,approval_token:'test-token',revision:{...session.edit_revision}}:null,
+          workflows:state.aiWorkflows||[],workflow_revision:session.edit_revision}});
+        if(state.holdAi)return await new Promise(resolve=>{
+          state.pendingAi={requestId:args.requestId,
+            complete:()=>{const result=complete();result.data.message=state.finalText||'Done.';result.data.thinking=state.finalThinking||'';result.data.tool_activity=state.finalActivity||[];result.data.response_rounds=state.finalRounds||[];if(result.data.response_rounds.length)result.data.response_rounds.at(-1).text=result.data.message;resolve(result);},
+            fail:(error='Request canceled')=>resolve({ok:false,error})};
+        });
+        if(state.testVisualApproval){
+          if(state.approvalMode==='auto_apply'){state.visualUploads=(state.visualUploads||0)+1;return complete();}
+          return await new Promise(resolve=>{
+            state.pendingVisual={requestId:args.requestId,approvalId:'approval-'+args.requestId,complete:()=>resolve(complete())};
+            setTimeout(()=>state.emit('kelios-ai-stream',{request_id:args.requestId,sequence:'1',text:'',thinking:'',visual_approval:{id:state.pendingVisual.approvalId,description:'Send the selected video frames at timeline times 2.000s, 2.300s to your AI model?'}}),50);
+          });
+        }
+        return complete();
+      }
+      if(command==='reply_ai_visual_approval'){
+        state.visualReplies ||= [];state.visualReplies.push(args);
+        if(args.allow)state.visualUploads=(state.visualUploads||0)+1;
+        const pending=state.pendingVisual;state.pendingVisual=null;
+        state.emit('kelios-ai-stream',{request_id:args.requestId,sequence:'2',text:'',thinking:'',visual_approval:null});
+        pending.complete();return {ok:true,data:true};
+      }
+      if(command==='cancel_ai_editor_request'){state.pendingAi?.fail();return {ok:true,data:null};}
+      if(command==='get_ai_proposal_review')return {ok:true,data:{changes:[{target:'/tracks/track-screen/clips/red-clip/timeline_start_ticks',field:'timeline_start_ticks',before:0,after:500000}],total:1,offset:0,before_duration:'6000000',after_duration:'6000000',generated_assets:0,before_canvas:null,after_canvas:null,affected_tracks:[['screen',1]]}};
+      if(command==='get_ai_proposal_preview'){state.aiPreviews=(state.aiPreviews||0)+1;return {ok:true,data:session};}
+      if(command==='apply_editor_proposal'){
+        state.aiApplies ||= [];state.aiApplies.push(args);state.beforeAiEdit=JSON.parse(JSON.stringify(project));
+        project.tracks[0].clips[0].timeline_start_ticks=500000;session.edit_revision.revision=String(Number(session.edit_revision.revision)+1);
+        return {ok:true,data:{session,can_undo:true,can_redo:false,durable_receipt:true}};
+      }
+      if(command==='undo_ai_editor_proposal'){
+        state.aiUndos ||= [];state.aiUndos.push(args);Object.assign(project,state.beforeAiEdit);session.edit_revision.revision=String(Number(session.edit_revision.revision)+1);
+        return {ok:true,data:session};
+      }
+      if(command==='list_brand_presets'){state.presetReads=(state.presetReads||0)+1;return {ok:true,data:[]};}
+      if(command==='import_editor_assets'){state.imports ||= [];state.imports.push(args);return {ok:false,error:'media import was canceled'};}
+      if(command==='export_editor_voice_clip'){state.audioExports ||= [];state.audioExports.push(args);return {ok:true,data:{canceled:true,destination:null}};}
+      state.bumpRevision=()=>{session.edit_revision.revision=String(Number(session.edit_revision.revision)+1);};
       if(command==='get_preferences')return {ok:true,data:{}};
       if(command==='save_preferences')return {ok:true,data:args.preferences};
       if(command==='get_notes_state')return {document:{text:'Notes UI reference.',fontSize:20,opacity:85},visible:false,revision:1};
@@ -176,7 +253,16 @@ try {
         if(args.operation.type==='set_timeline_pause'&&state.pauseSaveError)return {ok:false,error:'Pause save failed. Try again.'};
         state.edits.push(args.operation);
         state.history.push(structuredClone(project));state.redo=[];
-        if(args.operation.type==='link_clips')project.linked_clips=[args.operation.ids];
+        if(args.operation.type==='fit_media_to_captions') {
+          const op=args.operation,t=project.transcripts.find(t=>t.id===op.transcript_id);
+          const start=t.segments.find(s=>s.id===op.first_segment_id).start_ticks,end=t.segments.find(s=>s.id===(op.last_segment_id||op.first_segment_id)).end_ticks;
+          const track=project.tracks.find(t=>t.clips.some(c=>c.id===op.clip_id));
+          for(const c of track.clips){const finish=c.timeline_start_ticks+c.duration_ticks;
+            if(c.id===op.clip_id){c.timeline_start_ticks=start;c.duration_ticks=end-start;}
+            else if(c.timeline_start_ticks<end&&finish>start){if(c.timeline_start_ticks<start)c.duration_ticks=start-c.timeline_start_ticks;else{c.timeline_start_ticks=end;c.duration_ticks=finish-end;}}
+          }
+        }
+        else if(args.operation.type==='link_clips')project.linked_clips=[args.operation.ids];
         else if(args.operation.type==='set_timeline_pause'){
           project.timeline_pauses??=[];const pause=structuredClone(args.operation.pause);
           pause.at_ticks=Math.round(Math.round(pause.at_ticks*30/1e6)*1e6/30);
@@ -211,8 +297,10 @@ try {
       if (command === 'get_mic_level' || command === 'get_system_level') return 0;
       return {ok:true};
     };
+    const listeners=new Map();
+    window.openingTest.emit=(name,payload)=>{for(const callback of listeners.get(name)||[])callback({payload});};
     window.__TAURI__ = {core:{invoke, convertFileSrc:path => path},
-      event:{listen:async () => () => {}}, window:{getCurrentWindow:() => ({label:'main'})}};
+      event:{listen:async (name,callback) => {if(!listeners.has(name))listeners.set(name,new Set());listeners.get(name).add(callback);return ()=>listeners.get(name).delete(callback);}}, window:{getCurrentWindow:() => ({label:'main'})}};
   });
   await page.goto(`http://127.0.0.1:${server.address().port}`, {waitUntil:'domcontentloaded'});
   if(liveOnly){
@@ -237,7 +325,7 @@ try {
   assert.equal(await page.evaluate(() => window.openingTest.created), 1);
   const output = fileURLToPath(new URL('../target/ui-qa/', import.meta.url));
   mkdirSync(output, {recursive:true});
-  if(!guidesOnly&&!captionsOnly&&!mediaOnly&&!transitionsOnly&&!pausesOnly&&!canvasCaptionsOnly) {
+  if(!aiOnly&&!chatOnly&&!fitOnly&&!menusOnly&&!spacingOnly&&!guidesOnly&&!captionsOnly&&!mediaOnly&&!transitionsOnly&&!pausesOnly&&!canvasCaptionsOnly) {
   const reads = await page.evaluate(() => window.openingTest.sessionReads);
   // Let real background session polling republish unchanged empty projects.
   await page.waitForFunction(previous => window.openingTest.sessionReads >= previous + 3, reads);
@@ -259,6 +347,25 @@ try {
   console.log('PASS: full WASM new-project opening, clickable editor, unchanged-session polling, reopen, and failed-open recovery/retry. Native commands mocked; live desktop window behavior remains separate.');
   }
   await page.evaluate(flag => window.openingTest.seedClips(flag),captionsOnly);
+  if(spacingOnly)await page.evaluate(()=>{
+    const p=window.openingTest.session.project;
+    const triple=(prefix,asset)=>[[0,2_000_000],[2_000_000,2_000_000],[5_000_000,1_000_000]].map(([start,duration],i)=>({id:prefix==='main'&&i===0?'red-clip':prefix+'-'+i,asset_id:asset,timeline_start_ticks:start,source_start_ticks:0,duration_ticks:duration}));
+    p.tracks[0].clips=triple('main','red');p.tracks[1].clips=triple('audio','voice');
+    p.assets.push({...p.assets[0],id:'element',is_element:true});
+    for(const [kind,asset] of [['media','red'],['microphone','voice'],['system_audio','voice'],['generated_voice','voice'],['sound_effects','voice'],['stickers','element']])p.tracks.push({id:'spacing-'+kind,kind,name:kind,muted:false,clips:triple(kind,asset)});
+    p.transcripts[0].segments=[[0,2_000_000],[2_000_000,4_000_000],[5_000_000,6_000_000]].map(([start,end],i)=>({id:'spacing-caption-'+i,start_ticks:start,end_ticks:end,linked_media:false,words:[{id:'spacing-word-'+i,text:'Caption '+(i+1),start_ticks:start,end_ticks:end}]}));
+    window.openingTest.beforeSpacing=JSON.stringify(p);window.openingTest.session.edit_revision.revision='1';
+  });
+  if(fitOnly)await page.evaluate(()=>{
+    // Native mutation is mocked; the dialog preview uses the real Rust project implementation.
+    const s=window.openingTest.session,p=s.project;
+    p.duration_ticks=83_200_000;for(const a of p.assets)a.duration_ticks=p.duration_ticks;
+    const template=p.tracks[0].clips[0];
+    p.tracks[0].clips=[[0,7200000],[7200000,14560000],[14560000,18866000],[18866000,20546000],[20546000,23040000],[24610000,25914000],[28419999,31140000],[31140000,36420000],[36420000,48420000],[48420000,67779999]].map(([start,end],i)=>({...template,id:i?'media-'+(i+1):'red-clip',timeline_start_ticks:start,duration_ticks:end-start}));
+    p.tracks[1].clips[0].duration_ticks=p.duration_ticks;
+    p.transcripts[0].segments=[[0,3840000],[3840000,7200000],[7200000,14560000],[14560000,23040000],[23040000,29760000]].map(([start,end],i)=>({id:'fit-caption-'+(i+1),start_ticks:start,end_ticks:end,linked_media:false,words:[{id:'fit-word-'+i,text:'Caption '+(i+1),start_ticks:start,end_ticks:end}]}));
+    s.edit_revision.revision='1';
+  });
   if(mediaOnly)await page.evaluate(()=>window.openingTest.seedMediaLibrary());
   if(transitionsOnly)await page.evaluate(()=>window.openingTest.seedTransitionCut());
   if(pausesOnly){
@@ -267,7 +374,44 @@ try {
     await page.evaluate(video=>window.openingTest.seedPauseAudio(video),'data:video/mp4;base64,'+movie.stdout.toString('base64'));
   }
   await page.locator('#timeline-clip-red-clip').waitFor();
-  if(canvasCaptionsOnly) {
+  if(spacingOnly) {
+    await page.locator('[id="caption-segment:spacing-caption-2"]').waitFor({state:'attached'});
+    const rows=await page.locator('.timeline-lane').evaluateAll(lanes=>lanes.map(lane=>[...lane.querySelectorAll(':scope > .timeline-clip')].map(clip=>{
+      const style=getComputedStyle(clip),rect=clip.getBoundingClientRect();return {left:rect.left,right:rect.right,before:style.getPropertyValue('--clip-selection-start').trim(),after:style.getPropertyValue('--clip-selection-end').trim(),guide:clip.classList.contains('timeline-story-cue')};
+    })).filter(items=>items.length));
+    const tracks=rows.filter(items=>!items[0].guide);assert.equal(tracks.length,9);
+    for(const clips of tracks){
+      assert.deepEqual(clips.map(c=>[c.before,c.after]),[['0px','2px'],['2px','0px'],['0px','0px']],'Every clip type uses the main media touching-edge gutter');
+      assert(Math.abs(clips[0].right-clips[1].left)<0.1,'Logical bounds stay adjacent');
+      assert(clips[2].left>clips[1].right,'Actual timing gaps are preserved');
+    }
+    assert(rows.some(items=>items[0].guide),'Narration guides are covered too');
+    for(const clips of rows.filter(items=>items[0].guide))assert(clips.some(c=>c.before==='2px')&&clips.some(c=>c.after==='2px'));
+    assert.equal(await page.evaluate(()=>JSON.stringify(window.openingTest.session.project)===window.openingTest.beforeSpacing),true,'Rendering gutters does not edit project timing');
+    assert.deepEqual(errors,[]);console.log('PASS: common 4px touching gutters across main/overlay media, audio, microphone, system audio, generated voice, sound effects, elements, captions and narration guides; real gaps and project data unchanged. Actual WASM UI.');
+  } else if(menusOnly) {
+    const targets=['#timeline-clip-red-clip','#timeline-clip-voice-clip','[id="caption-segment:line"]'];
+    for(const selector of targets)await page.locator(selector).click({modifiers:['Control']});
+    await page.waitForFunction(()=>document.querySelectorAll('.timeline-clip.selected').length===3);
+    for(const selector of targets){
+      await page.evaluate(()=>document.addEventListener('contextmenu',event=>{window.lastMenuPoint={x:event.clientX,y:event.clientY};},{capture:true,once:true}));
+      await page.locator(selector).click({button:'right'});
+      const point=await page.evaluate(()=>window.lastMenuPoint);
+      const menu=page.getByRole('menu',{name:'Selection actions',exact:true}).and(page.locator('[data-bubble-closing="false"]'));
+      try{await menu.waitFor();}catch(error){console.log('Menu position failure',selector,await page.evaluate(()=>({selected:[...document.querySelectorAll('.timeline-clip.selected')].map(e=>e.id),menus:[...document.querySelectorAll('#editor-video-clip-menu,#editor-element-context-menu')].map(e=>({label:e.getAttribute('aria-label'),style:e.getAttribute('style'),text:e.textContent}))})));throw error;}
+      await menu.evaluate(async element=>{await Promise.all(element.getAnimations().map(a=>a.finished.catch(()=>{})));});
+      const rect=await menu.boundingBox(),view=page.viewportSize();
+      const gap=Math.min(Math.abs(rect.y-(point.y+6)),Math.abs(rect.y+rect.height-(point.y-6)));
+      assert(gap<2,`Menu stays 6px from ${selector}'s right-click, rather than using a fixed assumed height`);
+      assert(rect.x>=11&&rect.y>=11&&rect.x+rect.width<=view.width-11&&rect.y+rect.height<=view.height-11,'Measured menu stays inside viewport');
+      await page.screenshot({path:resolve(output,'track-menu-position-'+targets.indexOf(selector)+'.png')});
+      await menu.press('Escape');await menu.waitFor({state:'hidden'});
+    }
+    assert.deepEqual(errors,[]);console.log('PASS: measured media/audio/caption multi-selection menus stay beside the pointer and inside the viewport. Actual WASM UI; native commands mocked.');
+  } else if(fitOnly) {await exerciseCaptionFit(page,output,errors);
+  } else if(chatOnly) {await exerciseAiChatStreaming(page,output,errors);
+  } else if(aiOnly) {await exerciseAiWorkflows(page,output,errors);
+  } else if(canvasCaptionsOnly) {
     const measure=async()=>page.locator('#editor-preview-caption').evaluate(caption=>{
       const canvas=caption.parentElement.getBoundingClientRect(),box=caption.getBoundingClientRect();
       return {width:canvas.width,height:canvas.height,font:parseFloat(getComputedStyle(caption).fontSize),

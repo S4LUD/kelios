@@ -87,9 +87,9 @@ impl MaskMotion {
                 let distinct = scores.iter().enumerate().all(|(i, &score)| {
                     let dx = i as i32 % SEARCH_SIDE as i32 - SEARCH - best.1;
                     let dy = i as i32 / SEARCH_SIDE as i32 - SEARCH - best.2;
-                    dx * dx + dy * dy <= 2 || score > best.0 + (best.0 / 4).max(1)
+                    dx * dx + dy * dy <= 4 || score > best.0 + (best.0 / 8).max(1)
                 });
-                let good = best.0 < 75 * 20 && (!moving || distinct) && (moving || zero < 75 * 4);
+                let good = best.0 < 75 * 20 && (!moving || distinct) && (moving || zero < 75 * 14);
                 if good && foreground_near(mask, x + best.1, y + best.2) {
                     seeds[index] = true;
                     if moving {
@@ -121,6 +121,38 @@ impl MaskMotion {
                         };
                         flow[index] = [best.1 as f32 + refine(0), best.2 as f32 + refine(1)];
                     }
+                }
+            }
+        }
+        // Reject isolated or incoherent motion vectors (e.g. a spinning fan
+        // or background movement near the shoulder) that lack spatial consensus
+        // across neighboring subject cells.
+        let raw_flow = flow;
+        for gy in 0..GRID {
+            for gx in 0..GRID {
+                let i = gy * GRID + gx;
+                let v = raw_flow[i];
+                if v[0] == 0.0 && v[1] == 0.0 {
+                    continue;
+                }
+                let mut agreeing = 0usize;
+                for ny in gy.saturating_sub(1)..=(gy + 1).min(GRID - 1) {
+                    for nx in gx.saturating_sub(1)..=(gx + 1).min(GRID - 1) {
+                        if nx == gx && ny == gy {
+                            continue;
+                        }
+                        let u = raw_flow[ny * GRID + nx];
+                        if (u[0] != 0.0 || u[1] != 0.0)
+                            && v[0] * u[0] + v[1] * u[1] > 0.0
+                            && (v[0] - u[0]).abs() <= 3.0
+                            && (v[1] - u[1]).abs() <= 3.0
+                        {
+                            agreeing += 1;
+                        }
+                    }
+                }
+                if agreeing < 1 {
+                    flow[i] = [0.0, 0.0];
                 }
             }
         }

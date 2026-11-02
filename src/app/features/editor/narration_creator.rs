@@ -269,15 +269,32 @@ pub(super) fn NarrationCreator(
     let mut error = use_signal(String::new);
     let mut epoch = use_signal(|| 0u64);
     let mut launch=use_context::<NarrationLaunch>();
+    let mut assistant_draft=try_consume_context::<ai_workflows::WorkflowDrafts>();
     use_effect(move || {
         let Some(segment)=(launch.request)() else {return;};
         launch.request.set(None);
-        if *busy.peek() || *applying.peek() || !request.peek().is_empty() {open.set(true);return;}
+        if *busy.peek() || *applying.peek() || !request.peek().is_empty() {
+            if let Some(drafts)=assistant_draft.as_mut(){drafts.voice.set(None);}
+            open.set(true);return;
+        }
 
         let track=session.peek().as_ref().and_then(|active|voiceover_caption_track(&active.project,segment.as_deref()));
         if segment.is_some() && track.is_none() {return;}
         caption_track.set(track);
         caption_segment.set(segment.and_then(|id|id.strip_prefix("caption-segment:").map(str::to_owned)));
+        if let Some(drafts)=assistant_draft.as_mut() {
+            if let Some(draft)=(drafts.voice)() {
+                drafts.voice.set(None);
+                let advanced=draft.voice_mode.as_deref().is_some_and(|m|m!="narration")||draft.guidance.as_ref().is_some_and(|g|!g.is_empty());
+                engine.set(draft.engine.unwrap_or_else(||if advanced{"voxcpm2".into()}else{"kokoro".into()}));
+                if let Some(script)=draft.script {text.set(script);caption_track.set(None);caption_segment.set(None);}
+                if let Some(id)=draft.voice_id {voice_id.set(id);}
+                if let Some(value)=draft.story {story.set(value);}
+                if let Some(value)=draft.create_captions {create_captions.set(value);}
+                let mode=draft.voice_mode.as_deref().or_else(||draft.guidance.as_ref().filter(|g|!g.is_empty()).map(|_|"voice_design"));
+                vox.apply_assistant_draft(mode,draft.guidance.as_deref());
+            }
+        }
         error.set(String::new());
         open.set(true);
     });

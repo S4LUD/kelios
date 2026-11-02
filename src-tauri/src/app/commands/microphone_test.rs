@@ -120,12 +120,15 @@ fn begin_microphone_test(
                     clip.wav = Some(wav);
                 }
                 Ok(Err(error)) if !cancel.load(Ordering::Acquire) => {
+                    record_release_error(&error);
                     clip.phase = "error";
                     clip.error = Some(error);
                 }
                 Err(_) if !cancel.load(Ordering::Acquire) => {
+                    let msg = String::from("Microphone test failed. Please try again.");
+                    record_release_error(&msg);
                     clip.phase = "error";
-                    clip.error = Some("Microphone test failed. Please try again.".into());
+                    clip.error = Some(msg);
                 }
                 _ => {
                     clip.phase = "cancelled";

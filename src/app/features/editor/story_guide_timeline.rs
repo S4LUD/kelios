@@ -1,5 +1,5 @@
 use super::*;
-use editor_timeline_support::TimelineTimeMap;
+use editor_timeline_support::{TimelineTimeMap,timeline_cut_classes};
 
 /// Project the pending gesture through the audio's source clock. This must
 /// match committed trim semantics; moving a clip never changes its source.
@@ -52,6 +52,7 @@ pub(super) fn render_guides(project:&ProjectManifest,track:&kelios_project::Proj
         let preview=preview_clip(clip,start,duration);
         for (index,cue) in project.story_cues_for_clip(&preview).into_iter().enumerate(){cues.push((clip.id.clone(),index,cue));}
     }
+    let boundaries=cues.iter().map(|(_,_,cue)|(cue.start_ticks,cue.end_ticks)).collect::<Vec<_>>();
     rsx! {div {class:if expanded {"timeline-track-row timeline-recorded-audio-row timeline-story-guide-row"}else{"timeline-track-row timeline-recorded-audio-row timeline-story-guide-row collapsed"},
         button {r#type:"button",class:"timeline-track-label timeline-guide-toggle",aria_expanded:expanded,
             aria_label:if expanded {"Collapse sentence guides"}else{"Expand sentence guides"},
@@ -64,7 +65,7 @@ pub(super) fn render_guides(project:&ProjectManifest,track:&kelios_project::Proj
             if let Some(edge)=trim_edge {span {class:"timeline-trim-guide",style:format!("left:{:.8}%;",map.percent(edge).clamp(0.0,100.0)),aria_hidden:"true"}}
             if let Some(target)=timeline_selection::snap_target() {span {class:"timeline-snap-guide",style:format!("left:{:.8}%;",map.percent(target)),aria_hidden:"true"}}
             for (clip_id,index,cue) in cues {
-                button {r#type:"button",class:if playhead()>=cue.start_ticks as f64/ticks && playhead()<cue.end_ticks as f64/ticks {"timeline-clip timeline-story-cue active"}else{"timeline-clip timeline-story-cue"},
+                button {r#type:"button",class:format!("{}{}",if playhead()>=cue.start_ticks as f64/ticks && playhead()<cue.end_ticks as f64/ticks {"timeline-clip timeline-story-cue active"}else{"timeline-clip timeline-story-cue"},timeline_cut_classes(boundaries.iter().any(|(_,end)|*end==cue.start_ticks),boundaries.iter().any(|(start,_)|*start==cue.end_ticks))),
                     key:"{clip_id}-cue-{index}",
                     style:format!("left:{:.8}%;width:{:.8}%;",map.percent(cue.start_ticks),(map.percent(cue.end_ticks)-map.percent(cue.start_ticks)).max(0.0)),
                     title:format!("{}–{} · Click to seek · {}",fmt_timeline_time(cue.start_ticks as f64/ticks,true),fmt_timeline_time(cue.end_ticks as f64/ticks,true),cue.text),

@@ -11,15 +11,17 @@ pub fn story_installed(root:&Path)->bool {
         .is_some_and(|value|value["story_protocol"].as_u64()==Some(2)) && super::super::packs::worker_update::current(root) && executable(root).is_file()
 }
 pub fn verify_story_runtime(root:&Path,cancel:&AtomicBool)->Result<(),String> {
+    if cancel.load(Ordering::Acquire){return Err("Voice pack operation canceled.".into());}
     if !story_installed(root){return Err("Download the updated voice runtime first. Your installed model is reused.".into());}
-    let (manifest,_)=read_manifest(root)?;
+    let (manifest,bytes)=read_manifest(root)?;
     let canonical=dunce::canonicalize(root).map_err(|_|"Story runtime is unavailable.")?;
+    let mut files=Vec::new();
     for entry in manifest.files.iter().filter(|entry|!entry.path.starts_with("model/")) {
         let file=dunce::canonicalize(root.join(&entry.path)).map_err(|_|"Story runtime is incomplete.")?;
         if !file.starts_with(&canonical){return Err("Invalid story runtime path.".into());}
-        installation::transfer(&file,None,&entry.sha256,cancel,&mut |_|{})?;
+        files.push((file,entry.sha256.clone()));
     }
-    Ok(())
+    verify_cached_entries(&canonical,"story",&bytes,&files,cancel)
 }
 
 pub fn generate_story(root:&Path,runtime:&Path,working:&Path,text:&str,options:&kelios_project::VoxCpmOptions,

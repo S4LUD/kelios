@@ -31,6 +31,21 @@ args!(Page {
     #[schemars(range(min = 1, max = 50))]
     limit: usize
 });
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all="snake_case")]
+pub enum AssetScope {
+    #[default]
+    Timeline,
+    Library,
+}
+args!(AssetPage {
+    #[schemars(range(max = 100000))]
+    offset: usize,
+    #[schemars(range(min = 1, max = 50))]
+    limit: usize,
+    #[serde(default)]
+    scope: AssetScope
+});
 args!(TranscriptPage {
     transcript: Entity,
     start: Ticks,
@@ -153,7 +168,7 @@ args!(Placement {
 args!(Asset { asset: Entity });
 args!(Text { #[schemars(length(min=1,max=80))] text: String, at: Ticks, alias: Entity, replace_clip: Option<Entity> });
 args!(Shape {
-    #[schemars(regex(pattern = "^(rectangle|circle|arrow|star|callout)$"))]
+    #[schemars(regex(pattern = "^(rectangle|circle|arrow|star|callout|blur)$"))]
     kind: String,
     at: Ticks,
     alias: Entity

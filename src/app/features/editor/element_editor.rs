@@ -370,14 +370,20 @@ fn ElementContextMenu(
     let selection_count=timeline_selection::menu_selection_ids(&target).len();
     let multiple=selection_count>1;
     let guide_action=audio && !multiple && timeline_selection::has_sentence_guides(&target);
+    use_effect(use_reactive!(|(x,y,selection_count,caption,audio,can_trim,can_export,guide_action,closing)| {
+        let _=(selection_count,caption,audio,can_trim,can_export,guide_action);
+        if closing{return;}
+        spawn(async move {
+            next_animation_frame().await;
+            super::editor_timeline_support::place_context_menu("editor-element-context-menu",x,y);
+            focus_element_menu_item(0);
+        });
+    }));
     rsx! {
         div { id:"editor-element-context-menu", class:"dropdown-menu element-context-menu", role:"menu", aria_label:if multiple {"Selection actions"}else if caption {"Caption actions"}else if audio {"Audio clip actions"}else{"Element actions"},
             "data-bubble-closing":closing.to_string(),
             inert:closing.then_some(""),
-            style:format!("left:clamp(8px,{x}px,calc(100vw - 198px));top:clamp(8px,{y}px,calc(100dvh - {}px));",(if audio && can_trim {216}else{176})+if can_export {40}else{0}+if guide_action {40}else{0}),
-            onmounted:move |_| {
-                spawn(async move { next_animation_frame().await; focus_element_menu_item(0); });
-            },
+            style:format!("left:{x}px;top:{y}px;visibility:hidden;"),
             onclick:move |event|event.stop_propagation(),
             onpointerdown:move |event|event.stop_propagation(),
             oncontextmenu:move |event|{event.prevent_default();event.stop_propagation();},

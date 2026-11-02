@@ -1,6 +1,16 @@
 use super::*;
 
+pub enum CreatorAction {
+    RemoveCleanup(CleanupSelection),
+    ApplyStyle(StylePresetId),
+    SaveStyle(StylePresetSave),
+    DeleteStyle(StylePresetId),
+}
+
 pub enum Instruction {
+    CaptionMediaAlignment(CaptionMediaAlignment),
+    Creator(CreatorAction),
+    DesignedElement(ElementDesignEdit),
     Edit(EditOperation),
     Split {
         clip: String,
@@ -27,6 +37,12 @@ fn enum_value<T: serde::de::DeserializeOwned>(value: &str) -> Result<T, String> 
 pub fn instruction(call: ValidatedCall) -> Result<Instruction, String> {
     use ValidatedCall::*;
     let operation = match call {
+        AlignCaptionMedia(args)=>return Ok(Instruction::CaptionMediaAlignment(args)),
+        CleanupRemove(args)=>return Ok(Instruction::Creator(CreatorAction::RemoveCleanup(args))),
+        StyleApply(args)=>return Ok(Instruction::Creator(CreatorAction::ApplyStyle(args))),
+        StyleSave(args)=>return Ok(Instruction::Creator(CreatorAction::SaveStyle(args))),
+        StyleDelete(args)=>return Ok(Instruction::Creator(CreatorAction::DeleteStyle(args))),
+        Design(a)=>return Ok(Instruction::DesignedElement(a)),
         SetZoom(a) => EditOperation::SetZoomOverride {
             zoom: ZoomOverride {
                 id: a.id.0,
@@ -241,7 +257,7 @@ pub fn instruction(call: ValidatedCall) -> Result<Instruction, String> {
         CaptionStyle(a) => EditOperation::SetCaptionStyle {
             style: enum_value(&a.style)?,
         },
-        _ => return Err("read-only tool cannot produce an edit".into()),
+        other => editing_operations::operation(other)?,
     };
     Ok(Instruction::Edit(operation))
 }

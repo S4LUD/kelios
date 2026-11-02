@@ -45,6 +45,8 @@ pub(super) fn AutomaticCaptions(
     #[props(default)] sync_words:bool,
     #[props(default)] launch:Option<Signal<bool>>,
 ) -> Element {
+    let launch=launch.or_else(||(!sync_words).then(||try_consume_context::<ai_workflows::WorkflowDrafts>().map(|d|d.generate_captions)).flatten());
+    let requested=try_consume_context::<ai_workflows::WorkflowDrafts>();
     let mut open = use_signal(|| false);
     let mut track = use_signal(String::new);
     let mut busy = use_signal(|| false);
@@ -60,6 +62,7 @@ pub(super) fn AutomaticCaptions(
     use_effect(move || {
         if let Some(mut launch)=launch {if launch() {
             launch.set(false);open.set(true);
+            if let Some(mut requested)=requested {if let Some(id)=(requested.caption_track)(){requested.caption_track.set(None);track.set(id);}}
             if track.peek().is_empty() {
                 if let Some(id)=session.peek().as_ref().and_then(|s|s.project.tracks.iter().find(|t|matches!(t.kind,TrackKind::Audio|TrackKind::Microphone|TrackKind::SystemAudio|TrackKind::GeneratedVoice|TrackKind::SoundEffects)&&!t.clips.is_empty()).map(|t|t.id.clone())) {track.set(id);}
             }

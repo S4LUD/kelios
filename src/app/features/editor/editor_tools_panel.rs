@@ -106,7 +106,6 @@ pub(super) fn EditorToolsPanel(
             if active_tool().is_empty() {
             div { class: "editor-tools-heading",
                 strong { "Tools" }
-                creator_tools::CreatorTools {session,can_undo,can_redo,playing,playhead_seconds}
                 button { class:"editor-panel-collapse", r#type:"button", title:"Close editor tools", aria_label:"Close editor tools panel",
                     onclick:move |_|on_collapse.call(()), PanelLeftClose {size:17,stroke_width:2}
                 }

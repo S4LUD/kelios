@@ -4,6 +4,36 @@ use super::*;
 mod time_map;
 pub(super) use time_map::{TimelineTimeMap, current_timeline_time_map};
 
+pub(super) fn timeline_cut_classes(before:bool,after:bool)->&'static str {
+    match (before,after) {
+        (true,true)=>" cut-before cut-after",
+        (true,false)=>" cut-before",
+        (false,true)=>" cut-after",
+        (false,false)=>"",
+    }
+}
+
+pub(super) fn context_menu_position(x:f64,y:f64,width:f64,height:f64,menu_width:f64,menu_height:f64)->(f64,f64) {
+    let left=x.clamp(12.0,(width-menu_width-12.0).max(12.0));
+    let below=y+6.0;
+    let top=if below+menu_height<=height-12.0 {below}else{y-menu_height-6.0};
+    (left,top.clamp(12.0,(height-menu_height-12.0).max(12.0)))
+}
+
+pub(super) fn place_context_menu(id:&str,x:f64,y:f64) {
+    let Some(window)=web_sys::window() else{return;};
+    let Some(menu)=window.document().and_then(|d|d.get_element_by_id(id)).and_then(|e|e.dyn_into::<web_sys::HtmlElement>().ok()) else{return;};
+    let width=window.inner_width().ok().and_then(|v|v.as_f64()).unwrap_or(800.0);
+    let height=window.inner_height().ok().and_then(|v|v.as_f64()).unwrap_or(600.0);
+    let _=menu.style().set_property("max-height","calc(100dvh - 24px)");
+    let _=menu.style().set_property("overflow-y","auto");
+    // offset dimensions exclude the scale used by the entrance animation.
+    let (left,top)=context_menu_position(x,y,width,height,f64::from(menu.offset_width()),f64::from(menu.offset_height()));
+    let _=menu.style().set_property("left",&format!("{left}px"));
+    let _=menu.style().set_property("top",&format!("{top}px"));
+    let _=menu.style().set_property("visibility","visible");
+}
+
 /// Returns an exact edge alignment within a screen-space tolerance. Bounds
 /// and gap checks are applied before ranking, so an invalid nearby edge never
 /// wins over a valid destination. Frame snapping remains the fallback.

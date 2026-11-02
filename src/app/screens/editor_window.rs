@@ -215,6 +215,7 @@ pub(super) fn EditorWindow(
     let mut session = use_signal(move || initial_session.read().clone());
     let mut error = use_signal(String::new);
     let mut selected_clip = use_signal(String::new);
+    ai_visual_context::use_visual_focus(session,selected_clip);
     let notice=use_signal(String::new);
     let reveal=use_signal(||None::<(String,Vec<String>)>);
     let mut narration_feedback=use_context_provider(move ||narration_creator::NarrationFeedback {notice,reveal});
@@ -237,12 +238,16 @@ pub(super) fn EditorWindow(
     let voiceover_launch=use_signal(||None::<Option<String>>);
     use_context_provider(move ||narration_creator::NarrationLaunch {request:voiceover_launch});
     let mut feedback_owner=use_signal(String::new);
+    // Owned here, not by TimelineView: the mutation queue resets it after an
+    // edit is saved, which can happen after the timeline has unmounted.
+    let mut dragging_clip=use_signal(||None::<TimelineClipDrag>);
     use_effect(move || {
         let owner=session.read().as_ref().map(|active|format!("{}:{:?}",active.output_path,active.native_session_id())).unwrap_or_default();
         if *feedback_owner.peek()!=owner {
             feedback_owner.set(owner);
             narration_feedback.notice.set(String::new());
             narration_feedback.reveal.set(None);
+            dragging_clip.set(None);
         }
     });
     let mut element_settings_open = use_signal(|| false);
@@ -299,6 +304,8 @@ pub(super) fn EditorWindow(
     });
     editor_audio_playback::use_editor_audio_graph(error);
     editor_commands::use_editor_mutation_queue(session, error, can_undo, can_redo, preview_playing, preview_time);
+    let ai_batch_launch=ai_workflows::use_editor_workflows(session,error,edit_busy,can_undo,can_redo,selected_clip,
+        active_tool,tools_panel_open,ai_panel_open,export_launch,voiceover_launch,caption_sync_open,preview_playing,preview_time);
     let magnetic_snapping=use_signal(||true);
     let select_timeline_clip=use_callback(move |id:String|selected_clip.set(id));
     timeline_selection::use_selection(selected_clip,session,edit_busy,error,can_undo,can_redo,
@@ -403,7 +410,6 @@ pub(super) fn EditorWindow(
                                     onclick:move |_|{tools_panel_open.set(false);ai_panel_open.set(!ai_panel_open());},
                                     lucide_dioxus::Sparkles {size:19,stroke_width:2} span {"AI"}
                                 }
-                                creator_tools::CreatorTools {compact:true,session,can_undo,can_redo,playing:preview_playing,playhead_seconds:preview_time}
                                 button {r#type:"button",class:"editor-rail-action editor-rail-export",title:"Export video",aria_label:"Export video",
                                     disabled:!active.project.has_timeline_content(),onclick:move |_|export_launch.set(true),
                                     lucide_dioxus::Download {size:18,stroke_width:2} span {"Export"}
@@ -496,6 +502,7 @@ pub(super) fn EditorWindow(
                             session,can_undo,can_redo,sync_words:true,launch:caption_sync_open}
                         TimelineView {
                             timeline_expanded,
+                            dragging_clip,
                             project: active.project.clone(),
                             asset_paths: active.asset_paths.clone(),
                             selected_clip: selected_clip(),
@@ -511,6 +518,7 @@ pub(super) fn EditorWindow(
                                 selected_clip.set(clip_id);
                             }
                         }
+                        batch_export::BatchExport {paths:vec![active.output_path.clone()],disabled:edit_busy(),launch:ai_batch_launch,hide_trigger:true}
                     }
                 } else {
                     section { class: "editor-no-project",

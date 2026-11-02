@@ -45,6 +45,7 @@ pub(super) fn EditorExportControl(project_path: String,has_content:bool,mut laun
     let mut show_quality_picker = use_signal(|| false);
     let mut selected_quality = use_signal(|| String::from("high"));
     let mut export_starting = use_signal(|| false);
+    let drafts=try_consume_context::<ai_workflows::WorkflowDrafts>();
     // The rail owns only the trigger. Modal/progress controls stay outside the
     // inert workspace so Cancel and completion actions remain usable mid-export.
     use_effect(move || {
@@ -52,6 +53,7 @@ pub(super) fn EditorExportControl(project_path: String,has_content:bool,mut laun
         launch.set(false);
         if export_starting() || !has_content || matches!(status.peek().state.as_str(),"running"|"busy_other") { return; }
         show_quality_picker.set(true);
+        if let Some(mut drafts)=drafts {if let Some(quality)=(drafts.export_quality)(){drafts.export_quality.set(None);selected_quality.set(quality);return;}}
         spawn(async move {
             if let Ok(Some(quality))=automatic_captions::caption_call::<Option<String>>("get_brand_export_quality",serde_json::json!({})).await {
                 if show_quality_picker.try_read().ok().is_some_and(|open|*open)

@@ -38,7 +38,6 @@ pub(super) struct ReferenceInfo {id:String,name:String}
 pub(super) async fn get_editor_voice_devices(app:tauri::AppHandle,window:tauri::WebviewWindow)->OpResult<Vec<local_speech::voxcpm::VoiceGpu>> {
     if !editor_proposal_caller_allowed(&window){return OpResult::err("Trusted editor required.");}
     let root=match local_speech::packs::root(&app,"voxcpm2-gpu"){Ok(root)=>root,Err(e)=>return OpResult::err(e)};
-    if !local_speech::voxcpm::gpu_installed(&root){return OpResult::ok(Vec::new());}
     match tauri::async_runtime::spawn_blocking(move||local_speech::voxcpm::probe_devices(&root)).await {
         Ok(Ok(devices))=>OpResult::ok(devices),Ok(Err(error))=>OpResult::err(error),Err(_)=>OpResult::err("GPU detection failed. You can still try the selected device."),
     }

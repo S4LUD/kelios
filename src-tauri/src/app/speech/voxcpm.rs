@@ -2,6 +2,7 @@
 use super::*;
 use serde::{Deserialize,Serialize};
 use sha2::{Digest,Sha256};
+use std::sync::Mutex;
 #[path="voxcpm_install.rs"]
 pub mod installation;
 #[path="voxcpm_longform.rs"]
@@ -59,9 +60,229 @@ pub fn device_runtime(app:&tauri::AppHandle,options:&kelios_project::VoxCpmOptio
     if story_installed(&runtime){return Ok(Some(runtime));}
     Err("Update the voice runtime first. Your installed VoxCPM2 model is reused.".into())
 }
-#[derive(Serialize,Deserialize)]
+#[derive(Clone,Serialize,Deserialize,PartialEq,Debug)]
 pub struct VoiceGpu {pub index:u16,pub name:String,pub total_mb:u64,pub free_mb:u64}
+
+type FileStamp = (PathBuf, u64, Option<std::time::SystemTime>, String);
+#[derive(Serialize, Deserialize)]
+struct PersistedStamp {
+    path: String,
+    len: u64,
+    mtime_secs: Option<u64>,
+    mtime_nanos: Option<u32>,
+    sha256: String,
+}
+#[derive(Serialize, Deserialize)]
+struct PersistedVerifyCache {
+    manifest_sha256: String,
+    files: Vec<PersistedStamp>,
+}
+fn system_time_parts(t: Option<std::time::SystemTime>) -> (Option<u64>, Option<u32>) {
+    let Some(d) = t.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()) else {
+        return (None, None);
+    };
+    (Some(d.as_secs()), Some(d.subsec_nanos()))
+}
+fn verified_packs() -> &'static Mutex<std::collections::HashMap<(PathBuf, &'static str), (String, Vec<FileStamp>)>> {
+    static CACHE: std::sync::OnceLock<Mutex<std::collections::HashMap<(PathBuf, &'static str), (String, Vec<FileStamp>)>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+pub(super) fn verify_cached_entries(
+    canonical: &Path,
+    scope: &'static str,
+    manifest_bytes: &[u8],
+    entries: &[(PathBuf, String)],
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    if cancel.load(Ordering::Acquire) {
+        return Err("Voice pack operation canceled.".into());
+    }
+    let manifest_hash = format!("{:x}", Sha256::digest(manifest_bytes));
+    let mut stamps = Vec::with_capacity(entries.len());
+    for (file, expected) in entries {
+        let meta = std::fs::metadata(file).map_err(|_| "Voice pack is incomplete.")?;
+        if !meta.is_file() {
+            return Err("Invalid voice pack file.".into());
+        }
+        stamps.push((file.clone(), meta.len(), meta.modified().ok(), expected.clone()));
+    }
+    let key = (canonical.to_path_buf(), scope);
+    if verified_packs()
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(&key).cloned())
+        .is_some_and(|(cached_hash, cached_stamps)| cached_hash == manifest_hash && cached_stamps == stamps)
+    {
+        return Ok(());
+    }
+    let stamp_file = canonical.join(format!(".kelios-verified-{scope}.json"));
+    let persisted_expected: Vec<PersistedStamp> = stamps
+        .iter()
+        .map(|(file, len, mtime, sha256)| {
+            let (mtime_secs, mtime_nanos) = system_time_parts(*mtime);
+            PersistedStamp {
+                path: file.to_string_lossy().into_owned(),
+                len: *len,
+                mtime_secs,
+                mtime_nanos,
+                sha256: sha256.clone(),
+            }
+        })
+        .collect();
+    if let Ok(bytes) = std::fs::read(&stamp_file) {
+        if bytes.len() <= 512 * 1024 {
+            if let Ok(saved) = serde_json::from_slice::<PersistedVerifyCache>(&bytes) {
+                if saved.manifest_sha256 == manifest_hash
+                    && saved.files.len() == persisted_expected.len()
+                    && saved.files.iter().zip(&persisted_expected).all(|(a, b)| {
+                        a.path == b.path
+                            && a.len == b.len
+                            && a.mtime_secs == b.mtime_secs
+                            && a.mtime_nanos == b.mtime_nanos
+                            && a.sha256 == b.sha256
+                    })
+                {
+                    if let Ok(mut cache) = verified_packs().lock() {
+                        cache.insert(key, (manifest_hash, stamps));
+                    }
+                    return Ok(());
+                }
+            }
+        }
+    }
+    for (file, _, _, expected) in &stamps {
+        installation::transfer(file, None, expected, cancel, &mut |_| {})?;
+    }
+    save_verified_cache(canonical, scope, manifest_hash, stamps, persisted_expected);
+    Ok(())
+}
+
+fn save_verified_cache(
+    canonical: &Path,
+    scope: &'static str,
+    manifest_hash: String,
+    stamps: Vec<FileStamp>,
+    persisted: Vec<PersistedStamp>,
+) {
+    let stamp_file = canonical.join(format!(".kelios-verified-{scope}.json"));
+    if let Ok(bytes) = serde_json::to_vec(&PersistedVerifyCache {
+        manifest_sha256: manifest_hash.clone(),
+        files: persisted,
+    }) {
+        let _ = std::fs::write(&stamp_file, bytes);
+    }
+    if let Ok(mut cache) = verified_packs().lock() {
+        cache.insert((canonical.to_path_buf(), scope), (manifest_hash, stamps));
+    }
+}
+
+pub(super) fn record_verified_entries(
+    canonical: &Path,
+    scope: &'static str,
+    manifest_bytes: &[u8],
+    entries: &[(PathBuf, String)],
+) {
+    let manifest_hash = format!("{:x}", Sha256::digest(manifest_bytes));
+    let mut stamps = Vec::with_capacity(entries.len());
+    let mut persisted = Vec::with_capacity(entries.len());
+    for (file, expected) in entries {
+        let Ok(meta) = std::fs::metadata(file) else { return; };
+        if !meta.is_file() { return; }
+        let mtime = meta.modified().ok();
+        let (mtime_secs, mtime_nanos) = system_time_parts(mtime);
+        persisted.push(PersistedStamp {
+            path: file.to_string_lossy().into_owned(),
+            len: meta.len(),
+            mtime_secs,
+            mtime_nanos,
+            sha256: expected.clone(),
+        });
+        stamps.push((file.clone(), meta.len(), mtime, expected.clone()));
+    }
+    save_verified_cache(canonical, scope, manifest_hash, stamps, persisted);
+}
+
+fn parse_nvidia_smi_csv(output: &str) -> Option<Vec<VoiceGpu>> {
+    let mut devices = Vec::new();
+    for line in output.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let (index_str, rest) = line.split_once(',')?;
+        let (rest, free_str) = rest.rsplit_once(',')?;
+        let (name_str, total_str) = rest.rsplit_once(',')?;
+        let index: u16 = index_str.trim().parse().ok()?;
+        let name = name_str.trim().to_owned();
+        let total_mb: u64 = total_str.trim().parse().ok()?;
+        let free_mb: u64 = free_str.trim().parse().ok()?;
+        if index >= 16 || name.is_empty() || name.len() > 256 || free_mb > total_mb {
+            return None;
+        }
+        devices.push(VoiceGpu {
+            index,
+            name,
+            total_mb,
+            free_mb,
+        });
+        if devices.len() > 16 {
+            return None;
+        }
+    }
+    (!devices.is_empty()).then_some(devices)
+}
+
+fn probe_devices_nvidia_smi() -> Option<Vec<VoiceGpu>> {
+    let candidates = [
+        PathBuf::from("nvidia-smi"),
+        #[cfg(windows)]
+        PathBuf::from(r"C:\Windows\System32\nvidia-smi.exe"),
+    ];
+    for candidate in candidates {
+        let mut command = Command::new(candidate);
+        command
+            .args([
+                "--query-gpu=index,name,memory.total,memory.free",
+                "--format=csv,noheader,nounits",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        let Ok(output) = command.output() else {
+            continue;
+        };
+        if !output.status.success() || output.stdout.len() > 16384 {
+            continue;
+        }
+        let Ok(text) = std::str::from_utf8(&output.stdout) else {
+            continue;
+        };
+        if let Some(devices) = parse_nvidia_smi_csv(text) {
+            return Some(devices);
+        }
+    }
+    None
+}
+
+fn probed_devices_cache() -> &'static Mutex<std::collections::HashMap<PathBuf, (Instant, Vec<VoiceGpu>)>> {
+    static CACHE: std::sync::OnceLock<Mutex<std::collections::HashMap<PathBuf, (Instant, Vec<VoiceGpu>)>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
 pub fn probe_devices(runtime:&Path)->Result<Vec<VoiceGpu>,String> {
+    let canonical=dunce::canonicalize(runtime).unwrap_or_else(|_|runtime.to_path_buf());
+    if let Some(devices)=probed_devices_cache().lock().ok().and_then(|cache|cache.get(&canonical).and_then(|(at,list)|(at.elapsed()<Duration::from_secs(30)).then(||list.clone()))) {
+        return Ok(devices);
+    }
+    if let Some(devices)=probe_devices_nvidia_smi() {
+        if let Ok(mut cache)=probed_devices_cache().lock() {
+            cache.insert(canonical,(Instant::now(),devices.clone()));
+        }
+        return Ok(devices);
+    }
+    if !gpu_installed(runtime) {
+        return Ok(Vec::new());
+    }
     let cancel=AtomicBool::new(false);verify_story_runtime(runtime,&cancel)?;
     let directory=tempfile::tempdir().map_err(|_|"Cannot prepare device detection.")?;
     let output=directory.path().join("devices.json");
@@ -73,6 +294,9 @@ pub fn probe_devices(runtime:&Path)->Result<Vec<VoiceGpu>,String> {
     if bytes.len()>16384{return Err("Invalid GPU information.".into());}
     let devices:Vec<VoiceGpu>=serde_json::from_slice(&bytes).map_err(|_|"Invalid GPU information.")?;
     if devices.len()>16 || devices.iter().any(|d|d.index>=16||d.name.len()>256||d.free_mb>d.total_mb) {return Err("Invalid GPU information.".into());}
+    if let Ok(mut cache)=probed_devices_cache().lock() {
+        cache.insert(canonical,(Instant::now(),devices.clone()));
+    }
     Ok(devices)
 }
 
@@ -150,15 +374,17 @@ fn read_manifest(root:&Path)->Result<(Manifest,Vec<u8>),String> {
     Ok((manifest,bytes))
 }
 pub fn verify(root:&Path,cancel:&AtomicBool)->Result<(),String> {
+    if cancel.load(Ordering::Acquire) {return Err("Voice pack operation canceled.".into());}
     if !installed(root) {return Err("VoxCPM2 offline pack is not installed. Choose Kokoro or install the matching VoxCPM2 pack.".into());}
-    let (manifest,_)=read_manifest(root)?;
+    let (manifest,bytes)=read_manifest(root)?;
     let canonical=dunce::canonicalize(root).map_err(|_|"VoxCPM2 pack is unavailable.")?;
+    let mut files=Vec::with_capacity(manifest.files.len());
     for entry in manifest.files {
         let resolved=dunce::canonicalize(root.join(&entry.path)).map_err(|_|"VoxCPM2 pack is incomplete.")?;
         if !resolved.starts_with(&canonical){return Err("VoxCPM2 pack points outside its installation.".into());}
-        installation::transfer(&resolved,None,&entry.sha256,cancel,&mut |_|{})?;
+        files.push((resolved,entry.sha256));
     }
-    Ok(())
+    verify_cached_entries(&canonical,"full",&bytes,&files,cancel)
 }
 pub fn install(source:&Path,destination:&Path,job:&installation::InstallJob)->Result<(),String> {
     job.check_cancel()?;
@@ -194,10 +420,21 @@ fn install_manifest(source:&Path,destination:&Path,job:&installation::InstallJob
         // 5.7 GB source, copying it, then reading the entire destination again.
         installation::transfer(&source,Some(&target),&file.sha256,&job.cancel,&mut |bytes|{job.completed.fetch_add(bytes,Ordering::Relaxed);})?;
     }
-    std::fs::write(pack.join("bundle.json"),bytes).map_err(|_|"Cannot write the voice pack manifest.")?;
+    std::fs::write(pack.join("bundle.json"),&bytes).map_err(|_|"Cannot write the voice pack manifest.")?;
     job.check_cancel()?;
     job.phase("finishing");
     std::fs::rename(&pack,destination).map_err(|_|"Cannot publish the voice pack. The previous installation was not changed.")?;
+    if let Ok(canonical)=dunce::canonicalize(destination) {
+        let mut entries=Vec::with_capacity(manifest.files.len());
+        for entry in &manifest.files {
+            if let Ok(resolved)=dunce::canonicalize(destination.join(&entry.path)) {
+                entries.push((resolved,entry.sha256.clone()));
+            }
+        }
+        if entries.len()==manifest.files.len() {
+            record_verified_entries(&canonical,"full",&bytes,&entries);
+        }
+    }
     Ok(())
 }
 #[derive(Serialize)]
@@ -259,9 +496,32 @@ mod install_tests {
         assert!(install_manifest(&source,&dest,&job,manifest,bytes).is_err());assert!(!dest.exists());
     }
     #[test]
+    fn cached_verification_skips_redundant_reads_and_rehashes_on_modification(){
+        let root=tempfile::tempdir().unwrap();let canonical=dunce::canonicalize(root.path()).unwrap();
+        let file=canonical.join("payload.bin");std::fs::write(&file,b"initial contents").unwrap();
+        let expected=format!("{:x}",Sha256::digest(b"initial contents"));
+        let entries=vec![(file.clone(),expected.clone())];
+        let cancel=AtomicBool::new(false);
+        verify_cached_entries(&canonical,"full",b"manifest-v1",&entries,&cancel).unwrap();
+        assert!(canonical.join(".kelios-verified-full.json").is_file());
+        // Simulate process restart by clearing the in-memory map: persisted stamp still hits.
+        verified_packs().lock().unwrap().clear();
+        verify_cached_entries(&canonical,"full",b"manifest-v1",&entries,&cancel).unwrap();
+        // Modifying the file size or mtime invalidates both caches and detects corruption.
+        std::fs::write(&file,b"corrupted contents with different length").unwrap();
+        assert!(verify_cached_entries(&canonical,"full",b"manifest-v1",&entries,&cancel).is_err());
+    }
+    #[test]
     fn parent_folder_is_rejected_with_actionable_error(){
         let root=tempfile::tempdir().unwrap();let dest=root.path().join("unused");let job=installation::InstallJob::new();
         assert!(install(root.path(),&dest,&job).unwrap_err().contains("not its parent folder"));assert!(!dest.exists());
+    }
+    #[test]
+    fn nvidia_smi_csv_parser_extracts_gpu_names_and_vram_bounds(){
+        let parsed=parse_nvidia_smi_csv("0, NVIDIA GeForce GTX 1660 Ti, 6144, 4569\r\n").unwrap();
+        assert_eq!(parsed,vec![VoiceGpu{index:0,name:"NVIDIA GeForce GTX 1660 Ti".into(),total_mb:6144,free_mb:4569}]);
+        assert!(parse_nvidia_smi_csv("").is_none());
+        assert!(parse_nvidia_smi_csv("0, Bad GPU, 4096, 8192").is_none());
     }
     #[test]
     #[ignore="Explicit read-only integrity check of an already installed real pack"]

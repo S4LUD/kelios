@@ -18,6 +18,15 @@ cost money. See [AI privacy](docs/AI_PRIVACY.md) for outgoing data and key stora
 - Offline Kokoro narration and optional multilingual VoxCPM2 generation/cloning.
 - Optional reactive image and VRM 1.0 camera avatars on Windows.
 - Optional AI-assisted editing with native validation and reviewable changes.
+  Timeline/effect/caption tools share the manual editor. Cleanup and saved style
+  presets run directly through the assistant using Ask for approval / Full access.
+  Generation, imports and exports retain their existing controls.
+  Project chat history stays on this device; Export chat / Import chat transfers
+  conversations manually between computers.
+  Bundled editing skills guide multi-step tasks. A local timeline inspection is
+  reused between messages and refreshed after manual edits, AI edits or Undo/Redo.
+  Type `@` in chat to search and attach exact timeline clips or captions.
+  See the [executable capability inventory](docs/AI_TOOL_CAPABILITIES.md).
 
 Windows is the currently released platform. macOS source and signed-build tooling
 exist, but installed releases and Windows feature parity still require

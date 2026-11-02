@@ -18,6 +18,8 @@ pub(super) fn EditorAiPanel(
     selected_clip: Signal<String>,
 ) -> Element {
     let mut show_setup = use_signal(|| false);
+    let mut history=use_context_provider(||chat::HistoryActions {action:Signal::new(None),busy:Signal::new(true),has_messages:Signal::new(false)});
+    let mut history_selection=use_signal(||"history".to_owned());
     rsx! {
         aside { class: "editor-ai-panel", aria_label: "Kelios AI assistant",
             header { class: "editor-ai-header",
@@ -31,6 +33,11 @@ pub(super) fn EditorAiPanel(
                     }
                 }
                 strong { "Assistant" }
+                if !show_setup() {
+                    div {class:"editor-ai-history-picker",
+                        SettingsSelect {aria_label:"Chat history".to_owned(),selected:history_selection,disabled:(history.busy)(),leading_icon:Some(rsx!{Clock3 {size:17,stroke_width:2}}),options:vec![("export".into(),"Export chat".into()),("import".into(),"Import chat".into())],on_change:move|action|{history_selection.set("history".into());history.action.set(Some(action));}}
+                    }
+                }
                 if !show_setup() {
                     button {
                         class: "editor-panel-collapse",

@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 //! Kelios — Tauri shell (kz-app equivalent): hosts the Dioxus UI and drives
 //! the recording engine via IPC commands. The main UI never handles frames;
 //! a dedicated capture-excluded monitor window receives a throttled,
@@ -40,16 +42,20 @@ impl<T: Serialize> OpResult<T> {
             error: None,
         }
     }
+    #[track_caller]
     fn err(error: impl Into<String>) -> Self {
+        let error = error.into();
+        record_release_error(&error);
         Self {
             ok: false,
             data: None,
-            error: Some(error.into()),
+            error: Some(error),
         }
     }
 }
 
 // Platform integration and native application state.
+include!("app/support/release_error_log.rs");
 include!("app/support/platform.rs");
 include!("app/core/state.rs");
 #[path = "app/core/state/audio_meters.rs"]
@@ -92,8 +98,20 @@ include!("app/commands/editor_ai_analysis.rs");
 include!("app/commands/ai_connection.rs");
 #[path = "app/commands/ai_editor/sandbox.rs"]
 mod editor_ai_sandbox;
+#[path = "app/commands/ai_editor/timeline_memory.rs"]
+mod editor_ai_timeline_memory;
+#[path = "app/commands/ai_editor/timeline_mentions.rs"]
+mod editor_ai_timeline_mentions;
+#[path = "app/commands/ai_editor/visual_context.rs"]
+mod editor_ai_visual;
+#[path = "app/commands/ai_editor/visual_approval.rs"]
+mod editor_ai_visual_approval;
+#[path = "app/commands/ai_editor/creator.rs"]
+mod editor_ai_creator;
 #[path = "app/commands/ai_editor/request.rs"]
 mod editor_ai_request;
+#[path = "app/commands/ai_editor/word_sync.rs"]
+mod editor_ai_word_sync;
 #[path = "app/commands/ai_editor/review.rs"]
 mod editor_ai_review;
 #[cfg(test)]
@@ -101,6 +119,7 @@ use editor_ai_sandbox::AiPlanEngine;
 #[cfg(test)]
 use editor_ai_review::ai_changes;
 include!("app/commands/ai_editor.rs");
+include!("app/commands/ai_chat_history.rs");
 include!("app/commands/ai_edit_approval.rs");
 include!("app/commands/ai_markdown.rs");
 include!("app/commands/editor_transaction_tests.rs");
@@ -192,6 +211,7 @@ include!("app/support/dev_recording_visibility.rs");
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    install_release_error_logger();
     let builder = tauri::Builder::default();
     // Must be registered first: duplicate launches exit before other plugins,
     // app setup, tray registration or recording/device initialization.
@@ -234,7 +254,9 @@ pub fn run() {
             }
             if let Some(main) = app.get_webview_window("main") {
                 use_default_native_window_border(&main);
-                set_window_capture_excluded(&main, true);
+                // The main window hosts the project library and editor, which
+                // users need to screenshot. Only recording UI is capture-excluded.
+                set_window_capture_excluded(&main, false);
                 sync_main_window_frame(&main);
             }
             if let Some(splash) = app.get_webview_window("splashscreen") {
@@ -373,6 +395,10 @@ pub fn run() {
             get_editor_session,
             get_editor_ai_capabilities,
             get_ai_connection,
+            get_editor_ai_chat_history,
+            save_editor_ai_chat_history,
+            export_editor_ai_chat_history,
+            import_editor_ai_chat_history,
             save_ai_connection,
             update_ai_profile_selection,
             remove_ai_key,
@@ -388,6 +414,7 @@ pub fn run() {
             load_ai_markdown_image,
             cancel_ai_editor_request,
             get_ai_editor_request_status,
+            reply_ai_visual_approval,
             get_ai_proposal_review,
             get_ai_proposal_preview,
             undo_ai_editor_proposal,

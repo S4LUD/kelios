@@ -342,7 +342,10 @@ async fn begin_editor_narration(
             }
             Ok(voices)
         }))
-        .unwrap_or_else(|_| Err("Voice creation stopped. Your project was not changed.".into()));
+        .unwrap_or_else(|_| Err(String::from("Voice creation stopped. Your project was not changed.")));
+        if let Err(err) = &result {
+            record_release_error(err.as_str());
+        }
         *outcome.lock().unwrap() = Some(result);
     });
     OpResult::ok(id)

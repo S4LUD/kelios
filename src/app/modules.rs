@@ -101,8 +101,10 @@ mod editor_tools_panel;
 mod element_editor;
 #[path = "features/editor/automatic_captions.rs"]
 mod automatic_captions;
-#[path = "features/editor/creator_tools.rs"]
-mod creator_tools;
+#[path = "features/editor/ai_workflows.rs"]
+mod ai_workflows;
+#[path = "features/editor/ai_visual_context.rs"]
+mod ai_visual_context;
 #[path = "features/editor/batch_export.rs"]
 mod batch_export;
 #[path = "features/editor/voice_enhancement.rs"]

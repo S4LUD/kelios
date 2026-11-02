@@ -20,6 +20,20 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
     #[test]
+    fn token_limits_large_reasoning_and_text_do_not_fail_at_the_ui_preview_limit() {
+        let mut stream=StreamReply::new(Protocol::Compatible);
+        for _ in 0..512 {stream.feed(frame(chunk(json!({"reasoning_content":"r".repeat(1024)}),Value::Null)).as_bytes(),&|_|{}).unwrap();}
+        assert_eq!(stream.thinking().len(),16384);
+        let preview=RefCell::new(String::new());
+        for _ in 0..40 {stream.feed(frame(chunk(json!({"content":"x".repeat(1024)}),Value::Null)).as_bytes(),&|text|*preview.borrow_mut()=text.into()).unwrap();}
+        stream.feed(frame(chunk(json!({}),json!("stop"))).as_bytes(),&|_|{}).unwrap();
+        stream.feed(b"data: [DONE]\n\n",&|_|{}).unwrap();
+        let response=stream.finish().unwrap();
+        assert_eq!(response["choices"][0]["message"]["reasoning_content"].as_str().unwrap().len(),512*1024);
+        assert_eq!(response["choices"][0]["message"]["content"].as_str().unwrap().len(),40*1024);
+        assert!(preview.borrow().len()<=16384);assert!(preview.borrow().contains("shortened for display"));
+    }
+    #[test]
     fn repeated_complete_tool_name_does_not_corrupt_arguments_stream() {
         let mut stream=StreamReply::new(Protocol::Compatible);
         stream.feed(frame(chunk(json!({"tool_calls":[{"index":0,"id":"speed","type":"function","function":{"name":"set_track_speed","arguments":"{"}}]}),Value::Null)).as_bytes(),&|_|{}).unwrap();
@@ -102,7 +116,7 @@ mod tests {
                 &|_| {},
             )
             .unwrap();
-        assert_eq!(stream.finish().unwrap_err(), AiError::Malformed);
+        assert_eq!(stream.finish().unwrap_err(), AiError::IncompleteStream);
         let mut stream = StreamReply::new(Protocol::OpenAi);
         assert_eq!(
             stream
@@ -117,7 +131,7 @@ mod tests {
         assert_eq!(
             stream
                 .feed(
-                    frame(chunk(json!({"content":"x".repeat(16385)}), Value::Null)).as_bytes(),
+                    frame(chunk(json!({"content":"x".repeat(1024*1024+1)}), Value::Null)).as_bytes(),
                     &|_| {}
                 )
                 .unwrap_err(),
@@ -348,9 +362,6 @@ impl StreamReply {
         for key in ["content", "refusal", "reasoning", "reasoning_content"] {
             append(&mut message[key], &delta[key])?;
         }
-        if message["content"].as_str().is_some_and(|s| s.len() > 16384) {
-            return Err(AiError::TooLarge);
-        }
         if let Some(details) = delta["reasoning_details"].as_array() {
             for detail in details {
                 let index = detail["index"].as_u64().ok_or(AiError::Malformed)?;
@@ -394,7 +405,7 @@ impl StreamReply {
         }
         // Answer sink never includes reasoning, refusal or tool arguments.
         if !delta["content"].is_null() {
-            text(message["content"].as_str().unwrap_or(""));
+            text(&super::provider::bounded_reply(message["content"].as_str().unwrap_or("")));
         }
         Ok(())
     }
@@ -460,10 +471,7 @@ impl StreamReply {
                     .filter(|(b, _, _)| b["type"] == "text")
                     .filter_map(|(b, _, _)| b["text"].as_str())
                     .collect::<String>();
-                if visible.len() > 16384 {
-                    return Err(AiError::TooLarge);
-                }
-                text(&visible);
+                text(&super::provider::bounded_reply(&visible));
             }
             "content_block_stop" => {
                 let index = event["index"].as_u64().ok_or(AiError::Malformed)?;
@@ -503,7 +511,7 @@ impl StreamReply {
 
     pub fn finish(mut self) -> Result<Value, AiError> {
         if !self.done || !self.data.is_empty() || !self.line.is_empty() {
-            return Err(AiError::Malformed);
+            return Err(AiError::IncompleteStream);
         }
         if self.protocol == Protocol::Anthropic {
             self.value["content"] = json!(
@@ -514,7 +522,7 @@ impl StreamReply {
             );
         } else {
             if self.value["choices"][0]["finish_reason"].is_null() {
-                return Err(AiError::Malformed);
+                return Err(AiError::IncompleteStream);
             }
             let message = &mut self.value["choices"][0]["message"];
             if !self.calls.is_empty() {

@@ -264,6 +264,39 @@ fn stationary_sensor_noise_does_not_warp_the_contour() {
 }
 
 #[test]
+fn localized_background_fan_motion_near_shoulder_does_not_warp_stationary_head() {
+    let (reference, alpha) = pose(1, 0, 0);
+    let mask = PersonMask {
+        frame: reference,
+        alpha: Arc::new(alpha),
+        updated_at: Instant::now(),
+    };
+    let (mut raw, _) = pose(2, 0, 0);
+    let mut pixels = raw.data.to_vec();
+    // Realistic indoor sensor noise (+-6 levels) across the stationary frame,
+    // plus a localized moving object (e.g. spinning fan) near the lower-left shoulder.
+    for (index, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let x = index % 256;
+        let y = index / 256;
+        let noise = ((index as u64 * 31 + 19) % 13) as i16 - 6;
+        for channel in &mut pixel[..3] {
+            *channel = (i16::from(*channel) + noise).clamp(0, 255) as u8;
+        }
+        if (68..84).contains(&x) && (88..104).contains(&y) {
+            pixel[0] = 200;
+            pixel[1] = 210;
+            pixel[2] = 220;
+        }
+    }
+    raw.data = pixels.into();
+    let mut motion = MaskMotion::default();
+    assert!(
+        motion.align(&raw, &mask).is_none(),
+        "Localized fan/shoulder disturbance must not warp a stationary head silhouette"
+    );
+}
+
+#[test]
 fn all_effects_share_the_same_corrected_mask_and_cache_repeated_frames() {
     let (reference, alpha) = pose(1, 0, 0);
     let mask = PersonMask {

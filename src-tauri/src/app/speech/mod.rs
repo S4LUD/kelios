@@ -757,6 +757,15 @@ mod tests {
         }
     }
     #[test]
+    fn a_zero_length_word_is_skipped_without_failing_neighboring_words() {
+        // "B" shares an onset with "C", so it has no measurable length.
+        let json = br#"{"text":"A B C","tokens":[" A"," B"," C"],"timestamps":[0.2,0.8,0.8],"durations":[0.3,0.2,0.2]}"#;
+        let words = aligned_words(json, 0, 2_000_000, 1_000_000).unwrap();
+        assert_eq!(words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["A", "C"]);
+        assert!(words.iter().all(|w| w.end > w.start));
+        assert!(words.windows(2).all(|w| w[0].end <= w[1].start));
+    }
+    #[test]
     fn cancel_before_pack_validation_never_loads_a_model() {
         assert!(
             Recognizer::open_cancellable(PathBuf::from("unused"), &AtomicBool::new(true))

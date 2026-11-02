@@ -325,6 +325,12 @@ async fn run_editor_local_analysis(
                     "source_end_seconds":w.source_end_seconds,"rms_dbfs":w.rms_dbfs,"peak_dbfs":w.peak_dbfs,
                     "low_amplitude":w.low_amplitude})).collect::<Vec<_>>(),
                 "limitations":"Not speech, silence, mistake detection or LUFS. No cuts are recommended."})
+        } else if asset.kind==AssetKind::Image {
+            let image=kelios_encode::extract_local_image(&path,&request.cancel).map_err(|_|"selected image could not be decoded within preview limits")?;
+            use base64::Engine;
+            serde_json::json!({"kind":"local_still_image","frames":[{"kind":"image","bytes":image.bytes.len(),
+                "data_url":format!("data:{};base64,{}",image.mime_type,base64::engine::general_purpose::STANDARD.encode(&image.bytes))}],
+                "limitations":"One original still image, not the edited composition or desktop."})
         } else {
             let timestamps = (0..4).map(|index| start + duration * index as f64 / 4.0).collect::<Vec<_>>();
             let frames = kelios_encode::extract_local_frames(&path, start, duration, &timestamps, &request.cancel)
@@ -338,6 +344,7 @@ async fn run_editor_local_analysis(
         let clip=session.project.tracks.iter().flat_map(|t|&t.clips).find(|c|c.id==request.range.clip).ok_or("analysis clip changed")?;
         if let Some(frames)=evidence["frames"].as_array_mut() {
             for frame in frames {
+                if frame["kind"]=="image" {frame["timeline_ticks"]=serde_json::json!(request.range.start);continue;}
                 let source=(frame["decoded_source_seconds"].as_f64().ok_or("frame timestamp missing")?*ticks).round() as u64;
                 frame["timeline_ticks"]=serde_json::json!((clip.timeline_start_ticks+clip.timeline_offset_at(source.saturating_sub(clip.source_start_ticks))).to_string());
             }

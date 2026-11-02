@@ -39,6 +39,113 @@ pub struct LocalFrameEvidence {
     pub jpeg: Vec<u8>,
 }
 
+pub struct LocalImageEvidence {
+    pub mime_type: &'static str,
+    pub bytes: Vec<u8>,
+}
+
+/// Decode a single local image without loading URLs or following SVG image
+/// references. Only the normalized, bounded preview leaves the native process.
+pub fn extract_local_image(source: &Path, cancel: &AtomicBool) -> Result<LocalImageEvidence> {
+    if cancel.load(Ordering::Acquire) {
+        bail!("image inspection canceled");
+    }
+    if source
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+    {
+        let mut input = std::fs::File::open(source)?;
+        let mut bytes = Vec::new();
+        Read::by_ref(&mut input)
+            .take(4 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > 4 * 1024 * 1024 {
+            bail!("vector preview exceeds limits");
+        }
+        let mut options = resvg::usvg::Options::default();
+        options.fontdb = system_element_fonts().clone();
+        let rejected = Arc::new(AtomicBool::new(false));
+        let external = rejected.clone();
+        let embedded = rejected.clone();
+        options.image_href_resolver.resolve_string = Box::new(move |_, _| {
+            external.store(true, Ordering::Release);
+            None
+        });
+        options.image_href_resolver.resolve_data = Box::new(move |_, _, _| {
+            embedded.store(true, Ordering::Release);
+            None
+        });
+        let tree = resvg::usvg::Tree::from_data(&bytes, &options)?;
+        if rejected.load(Ordering::Acquire) {
+            bail!("vector image references are not authorized; use a raster image");
+        }
+        let size = tree.size();
+        let scale = (1024.0 / size.width().max(size.height())).min(1.0);
+        let mut pixels = resvg::tiny_skia::Pixmap::new(
+            (size.width() * scale).round().max(1.0) as u32,
+            (size.height() * scale).round().max(1.0) as u32,
+        )
+        .context("invalid vector canvas")?;
+        resvg::render(
+            &tree,
+            resvg::tiny_skia::Transform::from_scale(scale, scale),
+            &mut pixels.as_mut(),
+        );
+        if cancel.load(Ordering::Acquire) {
+            bail!("image inspection canceled");
+        }
+        let bytes = pixels.encode_png()?;
+        if bytes.len() > FRAME_BYTES {
+            bail!("vector preview exceeds limits");
+        }
+        return Ok(LocalImageEvidence {
+            mime_type: "image/png",
+            bytes,
+        });
+    }
+    let mut command = ffmpeg_command();
+    command
+        .args([
+            "-v",
+            "error",
+            "-nostdin",
+            "-threads",
+            "2",
+            "-filter_threads",
+            "1",
+            "-max_alloc",
+            "268435456",
+            "-protocol_whitelist",
+            "file,pipe",
+            "-i",
+        ])
+        .arg(source)
+        .args([
+            "-map",
+            "0:v:0",
+            "-an",
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=1024:1024:force_original_aspect_ratio=decrease",
+            "-c:v",
+            "mjpeg",
+            "-q:v",
+            "3",
+            "-f",
+            "image2pipe",
+            "pipe:1",
+        ]);
+    let bytes = decode_bounded(command, FRAME_BYTES, cancel, Duration::from_secs(10))?.0;
+    if !bytes.starts_with(&[0xff, 0xd8]) || !bytes.ends_with(&[0xff, 0xd9]) {
+        bail!("invalid image preview");
+    }
+    Ok(LocalImageEvidence {
+        mime_type: "image/jpeg",
+        bytes,
+    })
+}
+
 fn validate_range(start: f64, duration: f64) -> Result<()> {
     if !start.is_finite()
         || !duration.is_finite()
@@ -427,6 +534,37 @@ mod tests {
             .arg(&source)
             .args(["-f", "s16le", "-ac", "1", "-ar", "16000", "pipe:1"]);
         assert!(decode_bounded(slow, AUDIO_BYTES, &cancel, Duration::from_millis(20)).is_err());
+    }
+    #[test]
+    fn still_images_are_bounded_and_svg_references_fail_closed() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("image.svg");
+        let cancel = AtomicBool::new(false);
+        std::fs::write(&path,r##"<svg xmlns="http://www.w3.org/2000/svg" width="4000" height="2000"><rect width="4000" height="2000" fill="#f00"/></svg>"##).unwrap();
+        let image = extract_local_image(&path, &cancel).unwrap();
+        assert_eq!(image.mime_type, "image/png");
+        let raster = resvg::tiny_skia::Pixmap::decode_png(&image.bytes).unwrap();
+        assert_eq!((raster.width(), raster.height()), (1024, 512));
+        assert!(
+            raster
+                .pixels()
+                .iter()
+                .all(|p| p.red() == 255 && p.green() == 0)
+        );
+        let png = root.path().join("image.png");
+        std::fs::write(&png, &image.bytes).unwrap();
+        let raster = extract_local_image(&png, &cancel).unwrap();
+        assert_eq!(raster.mime_type, "image/jpeg");
+        assert!(raster.bytes.len() <= FRAME_BYTES);
+        for href in [
+            "file:///private/picture.png",
+            "https://example.invalid/picture.png",
+            "data:image/png;base64,aGVsbG8=",
+        ] {
+            std::fs::write(&path,format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><image href="{href}" width="100" height="100"/></svg>"#)).unwrap();
+            assert!(extract_local_image(&path, &cancel).is_err(), "{href}");
+        }
+        assert!(extract_local_image(&png, &AtomicBool::new(true)).is_err());
     }
     #[test]
     fn range_limits_fail_closed() {

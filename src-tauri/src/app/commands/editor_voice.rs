@@ -164,8 +164,11 @@ async fn begin_editor_voice(
                 })
             }))
             .unwrap_or_else(|_| {
-                Err("Voice enhancement stopped unexpectedly. Original audio was kept.".into())
+                Err(String::from("Voice enhancement stopped unexpectedly. Original audio was kept."))
             });
+        if let Err(err) = &result {
+            record_release_error(err.as_str());
+        }
         *outcome.lock().unwrap() = Some(result);
         if cancel.load(Ordering::Acquire) {
             let mut slot = voice_job_slot().lock().unwrap();

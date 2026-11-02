@@ -10,8 +10,6 @@ pub(super) struct Status {
     pub(super) has_key: bool,
     #[serde(default)]
     pub(super) model: String,
-    pub(super) state: String,
-    message: String,
 }
 #[derive(Clone, Default, PartialEq, Deserialize)]
 pub(super) struct Profile {
@@ -26,7 +24,10 @@ pub(super) struct ApiConfig {
     pub(super) endpoint: String,
     pub(super) context_tokens: u64,
     pub(super) output_tokens: u64,
+    #[serde(default="default_thinking")]
+    pub(super) thinking: String,
 }
+fn default_thinking()->String {"default".into()}
 impl Default for ApiConfig {
     fn default() -> Self {
         Self {
@@ -34,12 +35,23 @@ impl Default for ApiConfig {
             endpoint: String::new(),
             context_tokens: 32768,
             output_tokens: 4096,
+            thinking: default_thinking(),
         }
     }
 }
 
 fn displayed_api_format(protocol: &str) -> String {
     if protocol == "anthropic" {"anthropic"} else {"open_ai"}.into()
+}
+
+fn token_input(context:&str,output:&str)->Result<(u64,u64),&'static str> {
+    const MAX_SAFE_INTEGER:u64=9_007_199_254_740_991;
+    let context=context.trim().parse::<u64>().map_err(|_|"Context tokens must be a whole number.")?;
+    let output=output.trim().parse::<u64>().map_err(|_|"Output tokens must be a whole number.")?;
+    if !(4096..=MAX_SAFE_INTEGER).contains(&context){return Err("Context tokens must be at least 4,096 and within the supported integer range.");}
+    if !(128..=MAX_SAFE_INTEGER).contains(&output){return Err("Output tokens must be at least 128 and within the supported integer range.");}
+    if output>=context{return Err("Output tokens must be smaller than context tokens to leave room for input.");}
+    Ok((context,output))
 }
 
 fn saved_api_format(selected: &str, endpoint: &str, original: &ApiConfig) -> String {
@@ -72,26 +84,21 @@ mod api_format_tests {
         assert_eq!(saved_api_format("anthropic","https://provider.example/messages",&original),"anthropic");
     }
 }
-#[derive(Deserialize)]
-struct Response<T> {
-    ok: bool,
-    data: Option<T>,
-    error: Option<String>,
-}
 pub(super) async fn call<T: serde::de::DeserializeOwned>(
     name: &str,
     args: serde_json::Value,
 ) -> Result<T, String> {
     let args = serde_wasm_bindgen::to_value(&args)
         .map_err(|_| "Could not prepare connection settings.".to_owned())?;
-    let response: Response<T> = serde_wasm_bindgen::from_value(invoke(name, args).await)
+    let response: serde_json::Value = serde_wasm_bindgen::from_value(invoke(name, args).await)
         .map_err(|_| "Unexpected connection response.".to_owned())?;
-    if response.ok {
-        response.data.ok_or("Connection response was empty.".into())
+    if response["ok"]==true {
+        // Explicit null is a valid result for () and Option<T>; a missing
+        // data field remains a protocol error.
+        let data=response.get("data").ok_or("The action returned no result.")?;
+        serde_json::from_value(data.clone()).map_err(|_|"Unexpected action response.".into())
     } else {
-        Err(response
-            .error
-            .unwrap_or("Connection operation failed.".into()))
+        Err(response["error"].as_str().unwrap_or("The action failed.").to_owned())
     }
 }
 
@@ -193,34 +200,22 @@ fn AiModelEditor(
     on_close: EventHandler<()>,
 ) -> Element {
     let new = seed.id.is_empty();
-    let mut profile_id = use_signal(|| seed.id.clone());
+    let profile_id = use_signal(|| seed.id.clone());
     let mut name = use_signal(|| seed.name.clone());
     let mut model = use_signal(|| seed.model.clone());
     let protocol = use_signal(|| displayed_api_format(&seed.config.protocol));
     let original_config = use_signal(|| seed.config.clone());
+    let thinking = use_signal(|| seed.config.thinking.clone());
     let mut endpoint = use_signal(|| seed.config.endpoint.clone());
-    let mut context = use_signal(|| seed.config.context_tokens);
-    let mut output = use_signal(|| seed.config.output_tokens);
+    let mut context = use_signal(|| seed.config.context_tokens.to_string());
+    let mut output = use_signal(|| seed.config.output_tokens.to_string());
     let mut key = use_signal(String::new);
     let mut error = use_signal(String::new);
     let mut saving = use_signal(|| false);
-    let mut testing = use_signal(|| false);
-    let request = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(None::<String>)));
     let disposed = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(false)));
-    let drop_request = request.clone();
     let drop_disposed = disposed.clone();
     use_drop(move || {
         drop_disposed.set(true);
-        let id = drop_request.borrow().clone();
-        if let Some(id) = id {
-            wasm_bindgen_futures::spawn_local(async move {
-                let _ = call::<()>(
-                    "cancel_ai_connection_test",
-                    serde_json::json!({"requestId":id}),
-                )
-                .await;
-            });
-        }
     });
     let close_disposed = disposed.clone();
     let close = use_callback(move |()| {
@@ -231,19 +226,20 @@ fn AiModelEditor(
         }
     });
     let submit = move |_| {
-        if saving() || testing() {
+        if saving() {
             return;
         }
+        let (context_tokens,output_tokens)=match token_input(&context.peek(),&output.peek()) {
+            Ok(limits)=>limits,Err(message)=>{error.set(message.into());return;}
+        };
         saving.set(true);
         error.set(String::new());
         let typed_key = key.peek().clone();
         key.set(String::new());
         let wire_protocol = saved_api_format(&protocol.peek(),endpoint.peek().trim(),&original_config.peek());
-        let args = serde_json::json!({"name":name.peek().trim(),"model":model.peek().trim(),"profileId":if profile_id.peek().is_empty(){None}else{Some(profile_id.peek().clone())},"config":{"protocol":wire_protocol,"endpoint":endpoint.peek().trim(),"context_tokens":context(),"output_tokens":output()},"apiKey":if typed_key.is_empty(){None}else{Some(typed_key)},"routingPolicy":"standard","acceptStandardRouting":true});
+        let args = serde_json::json!({"name":name.peek().trim(),"model":model.peek().trim(),"profileId":if profile_id.peek().is_empty(){None}else{Some(profile_id.peek().clone())},"config":{"protocol":wire_protocol,"endpoint":endpoint.peek().trim(),"context_tokens":context_tokens,"output_tokens":output_tokens,"thinking":thinking.peek().clone()},"apiKey":if typed_key.is_empty(){None}else{Some(typed_key)},"routingPolicy":"standard","acceptStandardRouting":true});
         let disposed = disposed.clone();
-        let request = request.clone();
-        // Complete the cancel handshake even if the dialog closes before the
-        // native begin response returns. Never update disposed UI signals.
+        // Saving is local. Provider validation happens when sending a message.
         wasm_bindgen_futures::spawn_local(async move {
             let response = call::<Status>("save_ai_connection", args).await;
             if disposed.get() {
@@ -257,73 +253,28 @@ fn AiModelEditor(
                     return;
                 }
             };
-            if saved.state == "connection_verified" {
-                saving.set(false);
-                on_saved.call(saved);
-                return;
-            }
-            profile_id.set(saved.active_profile.clone().unwrap_or_default());
             saving.set(false);
-            testing.set(true);
-            match call::<String>(
-                "begin_ai_connection_test",
-                serde_json::json!({"consentToBillableProbe":true}),
-            )
-            .await
-            {
-                Ok(id) => {
-                    if disposed.get() {
-                        let _ = call::<()>(
-                            "cancel_ai_connection_test",
-                            serde_json::json!({"requestId":id}),
-                        )
-                        .await;
-                        return;
-                    }
-                    *request.borrow_mut() = Some(id.clone());
-                    let response =
-                        call::<Status>("test_ai_connection", serde_json::json!({"requestId":id}))
-                            .await;
-                    *request.borrow_mut() = None;
-                    if disposed.get() {
-                        return;
-                    }
-                    match response {
-                        Ok(s) if s.state == "connection_verified" => {
-                            testing.set(false);
-                            on_saved.call(s);
-                            return;
-                        }
-                        Ok(s) => error.set(s.message),
-                        Err(e) => error.set(e),
-                    }
-                }
-                Err(e) => {
-                    if disposed.get() {
-                        return;
-                    }
-                    error.set(e);
-                }
-            }
-            testing.set(false);
+            on_saved.call(saved);
         });
     };
     rsx! {AiModelDialog {title:if new{"Add model".to_owned()}else{"Edit model".to_owned()},busy:saving(),on_close:move |_|close.call(()),
         section {class:"ai-model-fields",
-            label {r#for:"ai-profile-name","Name"}input {id:"ai-profile-name",value:"{name}",autofocus:true,maxlength:"80",disabled:saving()||testing(),oninput:move |e|name.set(e.value())}
+            label {r#for:"ai-profile-name","Name"}input {id:"ai-profile-name",value:"{name}",autofocus:true,maxlength:"80",disabled:saving(),oninput:move |e|name.set(e.value())}
             span {class:"editor-ai-field-label","API format"}
-            SettingsSelect {aria_label:"API format".to_owned(),selected:protocol,disabled:saving()||testing(),options:vec![("open_ai".into(),"OpenAI".into()),("anthropic".into(),"Claude".into())],on_change:move |_|endpoint.set(if protocol.peek().as_str()=="anthropic"{"https://api.anthropic.com/v1/messages"}else{"https://api.openai.com/v1/chat/completions"}.into())}
-            label {r#for:"ai-endpoint","API endpoint"}input {id:"ai-endpoint",r#type:"url",value:"{endpoint}",placeholder:"https://your-provider/v1/chat/completions",maxlength:"512",autocomplete:"off",spellcheck:"false",disabled:saving()||testing(),oninput:move |e|endpoint.set(e.value())}
-            label {r#for:"ai-model-id","Model ID"}input {id:"ai-model-id",value:"{model}",maxlength:"256",autocomplete:"off",spellcheck:"false",disabled:saving()||testing(),oninput:move |e|model.set(e.value())}
-            label {r#for:"ai-api-key","API key"}input {id:"ai-api-key",r#type:"password",value:"{key}",placeholder:if profile_id().is_empty(){"Paste your key"}else{"Leave blank to keep your key"},maxlength:"512",autocomplete:"new-password",disabled:saving()||testing(),oninput:move |e|key.set(e.value())}
+            SettingsSelect {aria_label:"API format".to_owned(),selected:protocol,disabled:saving(),options:vec![("open_ai".into(),"OpenAI".into()),("anthropic".into(),"Claude".into())],on_change:move |_|endpoint.set(if protocol.peek().as_str()=="anthropic"{"https://api.anthropic.com/v1/messages"}else{"https://api.openai.com/v1/chat/completions"}.into())}
+            label {r#for:"ai-endpoint","API endpoint"}input {id:"ai-endpoint",r#type:"url",value:"{endpoint}",placeholder:"https://your-provider/v1/chat/completions",maxlength:"512",autocomplete:"off",spellcheck:"false",disabled:saving(),oninput:move |e|endpoint.set(e.value())}
+            label {r#for:"ai-model-id","Model ID"}input {id:"ai-model-id",value:"{model}",maxlength:"256",autocomplete:"off",spellcheck:"false",disabled:saving(),oninput:move |e|model.set(e.value())}
+            label {r#for:"ai-api-key","API key"}input {id:"ai-api-key",r#type:"password",value:"{key}",placeholder:if profile_id().is_empty(){"Paste your key"}else{"Leave blank to keep your key"},maxlength:"512",autocomplete:"new-password",disabled:saving(),oninput:move |e|key.set(e.value())}
+            span {class:"editor-ai-field-label","Thinking"}
+            SettingsSelect {aria_label:"Thinking level".to_owned(),selected:thinking,disabled:saving(),options:vec![("default".into(),"Default".into()),("off".into(),"Off".into()),("low".into(),"Light".into()),("medium".into(),"Medium".into()),("high".into(),"High".into())],on_change:move |_|{}}
+            if endpoint().starts_with("https://api.xiaomimimo.com/")&&model().starts_with("mimo-v2.") {p {class:"editor-ai-help","MiMo supports On/Off. Light, Medium and High use the same thinking mode."}}
             details {class:"ai-model-limits",summary {"Request limits"},div {class:"editor-ai-transcript-range",
-                label {"Context tokens" input {r#type:"number",min:"4096",max:"1000000",value:"{context}",disabled:saving()||testing(),oninput:move |e|if let Ok(v)=e.value().parse::<u64>(){context.set(v);}}}
-                label {"Output tokens" input {r#type:"number",min:"128",max:"16384",value:"{output}",disabled:saving()||testing(),oninput:move |e|if let Ok(v)=e.value().parse::<u64>(){output.set(v);}}}
+                label {"Context tokens" input {r#type:"number",min:"4096",max:"9007199254740991",step:"1",value:"{context}",disabled:saving(),oninput:move |e|context.set(e.value())}}
+                label {"Output tokens" input {r#type:"number",min:"128",max:"9007199254740991",step:"1",value:"{output}",disabled:saving(),oninput:move |e|output.set(e.value())}}
             }}
         }
-        p {class:"editor-ai-help","Save & test selects this model. Provider policies and charges apply."}
         if !error.read().is_empty(){p {class:"editor-ai-setup-error",role:"alert","{error}"}}
-        footer {button {class:"editor-ai-secondary",disabled:saving(),onclick:move |_|close.call(()),if testing(){"Cancel test"}else{"Cancel"}}button {class:"editor-tool-import",disabled:saving()||testing()||name.read().trim().is_empty()||model.read().trim().is_empty()||endpoint.read().trim().is_empty()||(profile_id().is_empty()&&key.read().is_empty()),onclick:submit,if saving(){"Saving…"}else if testing(){"Testing…"}else{"Save & test"}}}
+        footer {button {class:"editor-ai-secondary",disabled:saving(),onclick:move |_|close.call(()),"Cancel"}button {class:"editor-tool-import",disabled:saving()||name.read().trim().is_empty()||model.read().trim().is_empty()||endpoint.read().trim().is_empty()||(profile_id().is_empty()&&key.read().is_empty()),onclick:submit,if saving(){"Saving…"}else{"Save"}}}
     }}
 }
 

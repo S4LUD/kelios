@@ -68,7 +68,7 @@ try {
     await page.setViewportSize({ width: 480, height: 650 });
     const sections = ['General', 'Recording', 'Audio', 'Camera', 'Cursor', 'Smart Zoom', 'License', 'Feedback'];
     await page.setContent(`<html data-theme="dark"><head><style>${css}</style></head><body>
-      <main class="settings-page"><header class="settings-screen-header"><div class="settings-back-area"><h1>Settings</h1></div><span class="settings-version">Kelios v0.1.1</span></header>
+      <main class="settings-page"><header class="settings-screen-header"><div class="settings-back-area"><h1>Settings</h1></div><span class="settings-version">Kelios v0.2.0</span></header>
       <div class="settings-page-content"><nav class="settings-menu">${sections.map(label => `<button class="settings-menu-button"><span>${label}</span><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 6 6 6-6 6"/></svg></button>`).join('')}</nav></div></main></body></html>`);
     assert.equal(await page.locator('.settings-menu-button').count(), 8);
     assert.equal(await page.locator('.settings-menu-button').first().evaluate(button => getComputedStyle(button).backgroundColor), 'rgba(255, 255, 255, 0.07)');

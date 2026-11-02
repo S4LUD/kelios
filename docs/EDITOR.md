@@ -18,6 +18,14 @@ show the canvas background while independent audio, overlays and captions keep
 their own timing. Close gaps explicitly when wanted. Removing the last main-video
 clip leaves other independent content usable rather than making the project invalid.
 
+For a still image, right-click its timeline clip → **Fit to captions…** and choose
+the first/last captions. **Adjust neighboring edges** trims only overlapping edges
+on that media track. Later clips, audio and caption timing stay in place. The action
+never removes covered clips or changes linked clips silently; resolve those conflicts
+first. This is one normal undoable edit and is also available to the AI assistant.
+Touching items on media, audio, caption and narration-guide lanes share the same
+4px visual separation (2px per edge). Actual timing gaps and clip durations are unchanged.
+
 ## Selection, links and speed
 
 Ctrl-click across tracks to select media, audio, elements and captions.

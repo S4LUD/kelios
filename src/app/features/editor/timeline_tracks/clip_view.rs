@@ -37,8 +37,7 @@ pub(super) fn render_timeline_clip(
     let layer_audio = track.kind == TrackKind::Audio;
     let image_clip=asset.is_some_and(|asset|asset.kind==AssetKind::Image);
     let resizable_image=image_clip && matches!(track.kind,TrackKind::Screen|TrackKind::Media);
-    let has_cut_before = ripple_drag
-        && track.clips.iter().any(|other| {
+    let has_cut_before = track.clips.iter().any(|other| {
             other.id != clip.id
                 && other
                     .timeline_start_ticks
@@ -46,8 +45,7 @@ pub(super) fn render_timeline_clip(
                     .saturating_add(other.transition_out.filter(|effect|effect.inserted).map_or(0,|effect|effect.duration_ticks))
                     == clip.timeline_start_ticks
         });
-    let has_cut_after = ripple_drag
-        && track.clips.iter().any(|other| {
+    let has_cut_after = track.clips.iter().any(|other| {
             other.id != clip.id
                 && clip
                     .timeline_start_ticks
@@ -55,6 +53,7 @@ pub(super) fn render_timeline_clip(
                     .saturating_add(clip.transition_out.filter(|effect|effect.inserted).map_or(0,|effect|effect.duration_ticks))
                     == other.timeline_start_ticks
         });
+    let cut_classes=timeline_cut_classes(has_cut_before,has_cut_after);
     let directly_dragged = drag_snapshot
         .as_ref()
         .is_some_and(|drag| drag.clip_id == clip.id);
@@ -188,7 +187,7 @@ pub(super) fn render_timeline_clip(
     rsx! {
         if matches!(track.kind,TrackKind::Microphone|TrackKind::SystemAudio) {
             div {
-                class:if track.muted || clip.audio.muted {"timeline-clip timeline-recorded-audio-clip muted"}else{"timeline-clip timeline-recorded-audio-clip"},
+                class:format!("timeline-clip timeline-recorded-audio-clip{}{cut_classes}",if track.muted||clip.audio.muted{" muted"}else{""}),
                 key:"{clip.id}",
                 style:format!("left:{left:.5}%;width:{width:.5}%;"),
                 title:format!("{} · Follows video timing",track.name),
@@ -203,13 +202,12 @@ pub(super) fn render_timeline_clip(
         button {
             id: "{element_id}",
             class: format!(
-                "timeline-clip timeline-clip-{}{}{}{}{}{}",
+                "timeline-clip timeline-clip-{}{}{}{}{}",
                 timeline_track_class(track.kind),
                 if selected { " selected" } else { "" },
                 if dragging { " dragging" } else { "" },
                 if track.muted || clip.audio.muted { " muted" } else { "" },
-                if has_cut_before { " cut-before" } else { "" },
-                if has_cut_after { " cut-after" } else { "" }
+                cut_classes
             ),
             key: "{clip.id}",
             style: format!("left: {left:.5}%; width: {width:.5}%;"),
@@ -230,12 +228,8 @@ pub(super) fn render_timeline_clip(
                 if !main_visual && !is_imported_audio {return;}
                 let Some(owner) = session.peek().as_ref().map(|owner| (owner.output_path.clone(), owner.native_session_id())) else { return; };
                 let point = event.data().client_coordinates();
-                let window = web_sys::window();
-                let width = window.as_ref().and_then(|window| window.inner_width().ok()).and_then(|value| value.as_f64()).unwrap_or(800.0);
-                let height = window.as_ref().and_then(|window| window.inner_height().ok()).and_then(|value| value.as_f64()).unwrap_or(600.0);
-                let (x, y) = clip_speed_menu_position(point.x, point.y, width, height);
                 on_select.call(context_clip_id.clone());
-                clip_speed_menu.set(Some(ClipSpeedMenu { audio:is_imported_audio, show_speed:false,can_speed:can_change_clip_speed,clip_id: context_clip_id.clone(), owner_path: owner.0, owner_session: owner.1, x, y }));
+                clip_speed_menu.set(Some(ClipSpeedMenu { audio:is_imported_audio, show_speed:false,can_speed:can_change_clip_speed,clip_id: context_clip_id.clone(), owner_path: owner.0, owner_session: owner.1, x:point.x, y:point.y }));
             },
             onclick: move |event| {
                 event.stop_propagation();

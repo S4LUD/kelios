@@ -229,6 +229,9 @@ async fn begin_editor_captions(
         .unwrap_or_else(|_| {
             Err("Caption generation stopped unexpectedly. Existing captions were kept.".into())
         });
+        if let Err(ref err) = result {
+            record_release_error(err);
+        }
         *outcome.lock().unwrap() = Some(result);
     });
     OpResult::ok(id)

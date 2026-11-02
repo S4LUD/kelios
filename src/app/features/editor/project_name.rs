@@ -14,6 +14,8 @@ pub(super) fn use_project_name_header(
     playing:Signal<bool>,playhead:Signal<f64>,
 ) {
     let mut renaming=use_signal(||false);
+    let mut bridge=use_context::<project_name_editor::ProjectNameBridge>();
+    let mut published_owner=use_signal(String::new);
     let rename=use_callback(move |name:String|{
         if busy()||renaming(){return;}
         let Some(expected)=session.peek().clone() else{return;};
@@ -41,14 +43,28 @@ pub(super) fn use_project_name_header(
         });
     });
     use_effect(move ||{
+        let request=bridge.pending.read().clone();
+        if let Some(request)=request {
+            bridge.pending.set(None);
+            if session.peek().as_ref().is_some_and(|active|request.owner==format!("{}:{:?}",active.output_path,active.native_session_id())) {
+                rename.call(request.name);
+            }
+        }
+    });
+    use_effect(move ||{
         let next=session.read().as_ref().map(|active|ProjectNameState {
             owner:format!("{}:{:?}",active.output_path,active.native_session_id()),name:active.project.project_id.clone(),
-            busy:busy()||renaming()||active.edit_revision.is_none(),rename,
+            busy:busy()||renaming()||active.edit_revision.is_none(),rename:bridge.submit,edit_request:Some(bridge.edit),
         });
+        published_owner.set(next.as_ref().map(|state|state.owner.clone()).unwrap_or_default());
         if *header.peek()!=next {header.set(next);}
     });
     use_drop(move ||{
-        if header.peek().as_ref().is_some_and(|current|current.rename==rename){header.set(None);}
+        let owner=published_owner.peek().clone();
+        if header.peek().as_ref().is_some_and(|current|current.owner==owner) {
+            header.set(None);bridge.edit.set(false);
+        }
+        if bridge.pending.peek().as_ref().is_some_and(|request|request.owner==owner) {bridge.pending.set(None);}
     });
 }
 

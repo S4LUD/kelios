@@ -11,7 +11,7 @@ use models::{ModelLimits, model_limits};
 #[cfg(test)]
 use models::price;
 use responses::probe_call;
-pub(crate) use responses::bounded_thinking;
+pub(crate) use responses::{bounded_thinking,bounded_reply};
 pub(super) use responses::{readable_thinking, response_message};
 
 use super::{AiError, Qualification, RoutingPolicy, credentials::ApiKey};
@@ -29,7 +29,33 @@ use std::{
 };
 
 pub const ORIGIN: &str = "https://openrouter.ai";
-pub const MAX_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_BYTES: usize = 32 * 1024 * 1024;
+
+pub(super) fn editor_controls(config:&super::profiles::ApiConfig,model:&str,request:&mut Value) {
+    use super::profiles::Protocol;
+    // MiMo Chat Completions documents an on/off switch, not low/medium effort:
+    // https://mimo.mi.com/static/docs/api/chat/openai-api.md
+    let official=reqwest::Url::parse(&config.endpoint).ok().is_some_and(|url|
+        url.scheme()=="https"&&url.host_str()==Some("api.xiaomimimo.com")
+            &&url.path().trim_end_matches('/')=="/v1/chat/completions");
+    let Some(effort)=config.thinking.effort() else{
+        request.as_object_mut().unwrap().remove("reasoning");
+        return;
+    };
+    if official&&matches!(config.protocol,Protocol::Compatible|Protocol::OpenAi)
+        &&matches!(model,"mimo-v2.6-flash"|"mimo-v2.6-pro"|"mimo-v2.6-pro-ultraspeed") {
+        request["thinking"]=json!({"type":if effort=="none"{"disabled"}else{"enabled"}});
+        request.as_object_mut().unwrap().remove("reasoning");
+    }else if config.protocol==Protocol::OpenRouter&&effort=="none" {
+        request["reasoning"]=json!({"enabled":false});
+    }else {
+        request["reasoning"]=json!({"effort":effort});
+    }
+}
+
+fn network_error(error:reqwest::Error)->AiError {
+    if error.is_timeout(){AiError::Timeout}else{AiError::Connection}
+}
 pub fn validate_model(model: &str) -> Result<(), AiError> {
     let (base, variant) = model
         .split_once(':')
@@ -97,10 +123,19 @@ pub struct Transport {
     used: usize,
     text_sink: Option<Arc<dyn Fn(&str) + Send + Sync>>,
     thinking_sink: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    tool_sink: Option<Arc<dyn Fn(Option<&str>) + Send + Sync>>,
+    round_sink:Option<Arc<dyn Fn()+Send+Sync>>,
     #[cfg(test)]
     test_origin: Option<String>,
 }
 impl Transport {
+    pub(super) fn stream_rounds(&mut self,sink:Arc<dyn Fn()+Send+Sync>){self.round_sink=Some(sink);}
+    pub(super) fn stream_tools(&mut self, sink: Arc<dyn Fn(Option<&str>) + Send + Sync>) {
+        self.tool_sink = Some(sink);
+    }
+    pub(super) fn tool_activity(&self, name: Option<&str>) {
+        if let Some(sink) = &self.tool_sink { sink(name); }
+    }
     pub(super) fn stream_thinking(&mut self, sink: Arc<dyn Fn(&str) + Send + Sync>) {
         self.thinking_sink = Some(sink);
     }
@@ -115,6 +150,8 @@ impl Transport {
             used: 0,
             text_sink: None,
             thinking_sink: None,
+            tool_sink: None,
+            round_sink:None,
             #[cfg(test)]
             test_origin: None,
         })
@@ -148,9 +185,12 @@ impl Transport {
         let mut adapted = body
             .map(|body| super::adapters::request(self.config.protocol, body))
             .transpose()?;
-        if let Some(sink) = &self.thinking_sink {sink("");}
+        if body.is_some() {
+            if let Some(sink)=&self.round_sink {sink();}
+            if let Some(sink)=&self.thinking_sink {sink("");}
+        }
         if let Some(sink) = &self.text_sink {
-            sink(""); // A new tool round replaces provisional narration.
+            if body.is_some(){sink("");}
             if let Some(request) = &mut adapted {
                 request["stream"] = json!(true);
                 if matches!(self.config.protocol, super::profiles::Protocol::OpenAi | super::profiles::Protocol::OpenRouter) {
@@ -195,13 +235,7 @@ impl Transport {
             }
             let mut response = cancelable(
                 async {
-                    request.send().await.map_err(|e| {
-                        if e.is_timeout() {
-                            AiError::Timeout
-                        } else {
-                            AiError::Connection
-                        }
-                    })
+                    request.send().await.map_err(network_error)
                 },
                 cancel,
             )
@@ -234,7 +268,7 @@ impl Transport {
                 if status == 404 && path == "/api/v1/chat/completions" {
                     loop {
                         let chunk = cancelable(
-                            async { response.chunk().await.map_err(|_| AiError::Connection) },
+                            async { response.chunk().await.map_err(network_error) },
                             cancel,
                         )
                         .await;
@@ -261,7 +295,7 @@ impl Transport {
             let mut stream = super::streaming::StreamReply::new(self.config.protocol);
             let mut bytes = Vec::new();
             while let Some(chunk) = cancelable(
-                async { response.chunk().await.map_err(|_| AiError::Connection) },
+                async { response.chunk().await.map_err(network_error) },
                 cancel,
             )
             .await?
@@ -307,8 +341,7 @@ impl Transport {
                 )?;
                 if let Some(sink) = self.text_sink.as_ref().filter(|_| !is_sse) {
                     let text = normalized["choices"][0]["message"]["content"].as_str().unwrap_or("");
-                    if text.len() > 16384 { return Err(AiError::TooLarge); }
-                    sink(text);
+                    sink(&bounded_reply(text));
                 }
                 if let Some(sink)=self.thinking_sink.as_ref().filter(|_| !is_sse) {
                     sink(&readable_thinking(&normalized["choices"][0]["message"]));
@@ -329,14 +362,18 @@ async fn discover_limits(
 ) -> Result<ModelLimits, AiError> {
     if transport.config.protocol == super::profiles::Protocol::OpenRouter {
         let catalog = transport.send(key, "/api/v1/models", None, cancel).await?;
-        return model_limits(&catalog, model);
+        let mut limits=model_limits(&catalog,model)?;
+        limits.context=limits.context.min(transport.config.context_tokens);
+        limits.completion=limits.completion.min(transport.config.output_tokens);
+        if limits.completion<2048&&limits.reasoning.as_ref().is_some_and(|reasoning|reasoning.get("max_tokens").is_some()){limits.reasoning=None;}
+        return Ok(limits);
     }
     // These are explicit request ceilings, not invented model metadata/prices.
     transport.config.validate()?;
     Ok(ModelLimits {
         image_input: None,
         probe_reasoning: None,
-        reasoning: None,
+        reasoning: models::direct_reasoning(&transport.config, model),
         context: transport.config.context_tokens,
         completion: transport.config.output_tokens,
         prompt_price: "unknown".into(),
@@ -383,7 +420,7 @@ pub(super) async fn refresh_limits(
         model: model.into(),
         providers: vec![],
         context_length: limits.context,
-        prompt_budget: (limits.context / 2).min(32000),
+        prompt_budget: limits.context.saturating_sub(limits.completion).saturating_sub(1024).min(64000),
         completion_budget: limits.completion,
         prompt_price: limits.prompt_price,
         completion_price: limits.completion_price,
@@ -466,7 +503,7 @@ async fn verify_with_transport(
         model,
         providers,
         context_length: limits.context,
-        prompt_budget: (limits.context / 2).min(32000),
+        prompt_budget: limits.context.saturating_sub(limits.completion).saturating_sub(1024).min(64000),
         completion_budget: limits.completion,
         prompt_price: limits.prompt_price,
         completion_price: limits.completion_price,
@@ -543,6 +580,91 @@ pub(crate) mod tests {
     }
     pub(crate) fn metadata() -> Value {
         json!({"data":[{"id":"vendor/model","context_length":32000,"supported_parameters":["tools","tool_choice","max_tokens"],"architecture":{"input_modalities":["text"],"output_modalities":["text"],"tokenizer":"test"},"top_provider":{"context_length":32000,"max_completion_tokens":4096},"pricing":{"prompt":"0.000001","completion":"0.000002"}}]})
+    }
+    #[test]
+    fn reasoning_prefers_medium_then_low_and_preserves_unsupported_models() {
+        let mut data=metadata();
+        data["data"][0]["supported_parameters"].as_array_mut().unwrap().push(json!("reasoning"));
+        for (capabilities,expected) in [
+            (json!({"supported_efforts":["high","medium","low"],"supports_max_tokens":true}),json!({"effort":"medium"})),
+            (json!({"supported_efforts":["high","low"]}),json!({"effort":"low"})),
+            (json!({"supported_efforts":null}),json!({"effort":"medium"})),
+            (json!({"supported_efforts":["high"]}),Value::Null),
+            (json!({}),Value::Null),
+        ] {
+            data["data"][0]["reasoning"]=capabilities;
+            assert_eq!(model_limits(&data,"vendor/model").unwrap().reasoning.unwrap_or(Value::Null),expected);
+        }
+        use super::super::profiles::{ApiConfig,Protocol};
+        let mut config=ApiConfig {protocol:Protocol::Compatible,endpoint:"https://api.openai.com/v1/chat/completions".into(),..Default::default()};
+        assert_eq!(models::direct_reasoning(&config,"gpt-5-2025-08-07"),Some(json!({"effort":"medium"})));
+        assert!(models::direct_reasoning(&config,"gpt-5-chat-latest").is_none());
+        assert!(models::direct_reasoning(&config,"gpt-4.1").is_none());
+        config.endpoint="https://api.xiaomimimo.com/v1/chat/completions".into();
+        assert!(models::direct_reasoning(&config,"mimo-v2.6-flash").is_none());
+        assert!(models::direct_reasoning(&config,"gpt-5").is_none());
+    }
+
+    #[test]
+    fn editor_execution_respects_saved_thinking_choice() {
+        use super::super::profiles::{ApiConfig,Protocol,Thinking};
+        let mut config=ApiConfig {protocol:Protocol::Compatible,endpoint:"https://api.xiaomimimo.com/v1/chat/completions".into(),..Default::default()};
+        let original=json!({"model":"mimo-v2.6-flash","messages":[],"tools":[{"type":"function","function":{"name":"get_clips"}}],"max_tokens":128000,"stream":true});
+        for (thinking,mode) in [(Thinking::Off,"disabled"),(Thinking::Low,"enabled"),(Thinking::Medium,"enabled"),(Thinking::High,"enabled")] {
+            config.thinking=thinking;
+            let model="mimo-v2.6-flash";
+            let mut body=original.clone();editor_controls(&config,model,&mut body);
+            let wire=super::super::adapters::request(config.protocol,&body).unwrap();
+            assert_eq!(wire["thinking"],json!({"type":mode}));
+            assert_eq!(wire["tools"],original["tools"]);
+            assert_eq!(wire["max_tokens"],128000);
+            assert!(wire.get("reasoning_effort").is_none());
+        }
+        config.thinking=Thinking::ProviderDefault;
+        for (endpoint,model) in [
+            ("https://api.openai.com/v1/chat/completions","mimo-v2.6-flash"),
+            ("https://api.xiaomimimo.com.evil.test/v1/chat/completions","mimo-v2.6-flash"),
+            ("https://api.xiaomimimo.com/v1/chat/completions","another-model"),
+        ] {
+            let mut other=config.clone();other.endpoint=endpoint.into();
+            let mut body=original.clone();editor_controls(&other,model,&mut body);
+            assert_eq!(body,original);
+        }
+        for (protocol,endpoint) in [(Protocol::OpenAi,"https://api.openai.com/v1/chat/completions"),(Protocol::Compatible,"https://other-provider.test/chat"),(Protocol::Anthropic,"https://api.anthropic.com/v1/messages"),(Protocol::OpenRouter,"https://openrouter.ai/api/v1/chat/completions")] {
+            for thinking in [Thinking::Low,Thinking::Medium,Thinking::High,Thinking::Off] {
+                let mut config=config.clone();config.protocol=protocol;config.endpoint=endpoint.into();config.thinking=thinking;
+                let mut body=original.clone();editor_controls(&config,"test-model",&mut body);
+                let wire=super::super::adapters::request(protocol,&body).unwrap();
+                let effort=thinking.effort().unwrap();
+                match protocol {
+                    Protocol::OpenAi|Protocol::Compatible=>assert_eq!(wire["reasoning_effort"],effort),
+                    Protocol::Anthropic=>if thinking==Thinking::Off {assert_eq!(wire["thinking"]["type"],"disabled")}else{assert_eq!(wire["output_config"]["effort"],effort);assert_eq!(wire["thinking"]["type"],"adaptive")},
+                    Protocol::OpenRouter=>if thinking==Thinking::Off {assert_eq!(wire["reasoning"]["enabled"],false)}else{assert_eq!(wire["reasoning"]["effort"],effort)},
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn editor_execution_body_timeout_is_not_misreported_as_connection_failure() {
+        use std::io::Write;
+        let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address=listener.local_addr().unwrap();
+        let server=std::thread::spawn(move||{
+            let (mut socket,_)=listener.accept().unwrap();let _=read_request(&mut socket);
+            let chunk="data: {\"model\":\"vendor/model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"},\"finish_reason\":null}]}\n\n";
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 10000\r\nConnection: close\r\n\r\n{chunk}").unwrap();
+            socket.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+        });
+        let received=Arc::new(AtomicBool::new(false));let seen=received.clone();
+        let mut transport=mock_transport(address);
+        transport.client=Client::builder().no_proxy().timeout(Duration::from_millis(150)).build().unwrap();
+        transport.stream_text(Arc::new(move|text|{if text=="hello"{seen.store(true,Ordering::Release);}}));
+        let response=transport.send(&ApiKey::new("synthetic-local-test-key".into()).unwrap(),"/api/v1/chat/completions",Some(&json!({"model":"vendor/model","messages":[]})),&AtomicBool::new(false)).await;
+        assert!(received.load(Ordering::Acquire),"Exercise timeout after response headers and first streamed content");
+        assert_eq!(response.unwrap_err(),AiError::Timeout);
+        server.join().unwrap();
     }
     #[test]
     fn fixed_endpoints_models_and_privacy_policy_cannot_be_overridden() {
@@ -679,6 +801,8 @@ pub(crate) mod tests {
             test_origin: Some(format!("http://{address}")),
             text_sink: None,
             thinking_sink: None,
+            tool_sink: None,
+            round_sink:None,
         }
     }
 

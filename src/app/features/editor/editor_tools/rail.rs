@@ -40,7 +40,6 @@ pub(crate) fn EditorToolRailSkeleton() -> Element {
         }
         div {class:"editor-rail-assistants",
             div {class:"editor-opening-tool",Sparkles {size:18} span {"AI"}}
-            div {class:"editor-opening-tool",Sparkles {size:18} span {"Creator"}}
             div {class:"editor-opening-tool",lucide_dioxus::Download {size:18} span {"Export"}}
         }
     }}
